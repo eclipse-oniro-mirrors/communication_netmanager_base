@@ -22,6 +22,7 @@
 | SA profile 变更（与 ext 联动） | [../code_map/sa-architecture.md](../code_map/sa-architecture.md) §4-§5 | `sa_profile/*.json` + `sa_profile/BUILD.gn`；1154/1155/1157 实现在 netmanager_ext 仓，需两仓协同 |
 | 崩溃/竞态/UAF 排查 | [../expert/historical-failures.md](../expert/historical-failures.md) + [../expert/concurrency-failure-modes.md](../expert/concurrency-failure-modes.md) | 优先核对红区清单（4787/4548/3238/2607/2416/2376 行六件套），按历史失效模式比对 |
 | 新增测试用例 | `test/<module>/unittest` 与 `test/fuzztest/` 现有形态 | 单测按模块对号入座；新增 IPC 命令必须补 `netconnclient_fuzzer`/`netpolicyclient_fuzzer`/`netstatsclient_fuzzer`/`netsysclient_fuzzer` 对应 case |
+| 编译/链接门禁失败（fuzz 目标链接器崩溃） | [../expert/historical-failures.md](../expert/historical-failures.md) 编译-链接器 LTO 崩溃条目 | 链接器 SIGSEGV（Stack dump）优先怀疑工具链；检查 fuzz BUILD.gn 是否带 `-flto`（clang 15.0.4 lld LTO bug 触发条件），移除 cflags/ldflags 的 `-flto` |
 | 不确定去处（兜底） | [../code_map/netmanager-base-code-map.md](../code_map/netmanager-base-code-map.md) §3 目录职责表先扫一遍 | 按"管理面进 services/net*、内核面进 services/netmanagernative、客户端进 frameworks/native"三分法归位；仍不确定则按 SA 拆解 |
 | 术语看不懂 | [vocabulary-routing.md](vocabulary-routing.md) | 词条表 + 枚举真实值速查表 |
 

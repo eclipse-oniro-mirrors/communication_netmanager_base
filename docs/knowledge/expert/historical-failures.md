@@ -2,7 +2,7 @@
 
 > 本文件是 netmanager_base 仓已核实的失效模式权威台账：每条含现象/根因/修复文件/验证要点，供改动前"对号入座"与排查时反查。新失效必须按此模板回写本文件（AGENTS.md §8），并同步 [task-routing.md](../routing/task-routing.md)。
 
-## 案例台账（14 条，均经 git 历史核实）
+## 案例台账（15 条，前 14 条经 git 历史核实）
 
 ### 死锁-事件管理器两阶段锁冲突（a98cd919，2025-01-13）
 
@@ -101,6 +101,14 @@
 - 根因：`defaultNetSupplier` 相关读写未完整纳入锁保护。
 - 验证要点：供应商分数并发更新 × 评选触发压测。
 
+### 编译-链接器 LTO 崩溃-fuzz 目标（CI 门禁，2026-11-04）
+
+- 现象：x86_64_virt `make_test` 门禁中 `NetPolicyClientFuzzTest`、`NetSysNetFirewallFuzzTest` 链接段错误（ld.lld SIGSEGV，栈顶 `LiveDebugValues::InstrRefBasedLDV::depthFirstVLocAndEmit`）。
+- 根因：fuzz BUILD.gn（hydra 模板）的 `-g -O0 -flto` 使 fuzz 对象成为带完整调试信息的 LLVM bitcode；OHOS clang 15.0.4 的 lld 在 full-LTO 代码生成的 LiveDebugValues（指令引用式）pass 存在已知崩溃 bug，本地编译重模板红区 stub（`net_policy_service_stub.cpp`、`netsys_native_service_stub.cpp`）即触发。非本仓代码缺陷，其余 fuzz 目标不受影响（此前 core_service/form_fwk 门禁同栈崩溃即同一工具链问题）。
+- 修复文件：`test/fuzztest/netpolicyclient_fuzzer/BUILD.gn`、`test/fuzztest/netsysnetfirewall_fuzzer/BUILD.gn`（移除 cflags/ldflags 中的 `-flto`；libFuzzer 覆盖率来自 `-fsanitize=fuzzer`，不依赖 LTO）。
+- 验证要点：两个 target 单独编译 + `test/fuzztest:fuzztest` 组全量编译通过。
+- 教训：链接器直接 SIGSEGV（Stack dump + "PLEASE submit a bug report"）优先怀疑工具链而非业务代码；fuzz 目标本地编译服务端 stub 大文件后必过 x86_64_virt make_test 门禁；hydra 工具再生成 BUILD.gn 会带回 `-flto`，须复核。
+
 ## TOP 失效模式排行
 
 | 排名 | 失效模式 | 代表提交 | 规避要点 |
@@ -114,6 +122,7 @@
 | 7 | SA 崩溃恢复残留 | `8c973dfb` | SA 重启后客户端状态全量重建 |
 | 8 | 统计丢失 | `9ee4ebbf` | 统计链路改动必跑 bpf stats 用例 |
 | 9 | 硬编码/观测规范 | `2ae80b5e` | 常量只在统一定义处取值 |
+| 10 | 编译/链接门禁失败（工具链） | CI 门禁 2026-11-04 | 链接器 SIGSEGV 优先怀疑工具链；fuzz BUILD.gn 不加 `-flto`（clang 15.0.4 LTO + 调试信息触发 lld bug） |
 
 ## 关联知识
 
