@@ -175,38 +175,12 @@ void DnsParamCache::EnableIpv6(uint16_t netId, bool enable)
 
 bool DnsParamCache::IsIpv6Enable(uint16_t netId)
 {
-    if (netId == 0) {
-        netId = defaultNetId_;
-    }
-
-    std::lock_guard<ffrt::mutex> guard(cacheMutex_);
-    auto it = serverConfigMap_.find(netId);
-    if (it == serverConfigMap_.end()) {
-        DNS_CONFIG_PRINT("get Config failed: netid is not have netid:%{public}d,", netId);
-        return false;
-    }
-
-    return it->second.IsIpv6Enable();
+    return IsIpFamilyEnable(netId, IpFamily::IPv6);
 }
 
 bool DnsParamCache::IsIpv6Enable(uint16_t netId, uint32_t uid)
 {
-    if (netId != 0) {
-        return IsIpv6Enable(netId);
-    }
-
-    std::lock_guard<ffrt::mutex> uidLock(uidRangeMutex_);
-    std::lock_guard<ffrt::mutex> cacheLock(cacheMutex_);
-    for (const auto &range : vpnUidRanges_) {
-        if (static_cast<int64_t>(uid) >= range.begin_ && static_cast<int64_t>(uid) <= range.end_) {
-            auto it = serverConfigMap_.find(range.netId_);
-            if (it != serverConfigMap_.end()) {
-                return it->second.IsIpv6Enable();
-            }
-        }
-    }
-    auto it = serverConfigMap_.find(defaultNetId_);
-    return it != serverConfigMap_.end() && it->second.IsIpv6Enable();
+    return IsIpFamilyEnable(netId, uid, IpFamily::IPv6);
 }
 
 void DnsParamCache::EnableIpv4(uint16_t netId)
@@ -239,6 +213,24 @@ void DnsParamCache::SetClatDnsEnableIpv4(int32_t netId, bool enable)
 
 bool DnsParamCache::IsIpv4Enable(uint16_t netId)
 {
+    return IsIpFamilyEnable(netId, IpFamily::IPv4);
+}
+
+bool DnsParamCache::IsIpv4Enable(uint16_t netId, uint32_t uid)
+{
+    return IsIpFamilyEnable(netId, uid, IpFamily::IPv4);
+}
+
+bool DnsParamCache::IsIpFamilyEnable(DnsResolvConfig &config, IpFamily family)
+{
+    if (family == IpFamily::IPv6) {
+        return config.IsIpv6Enable();
+    }
+    return config.IsIpv4Enable() || config.IsClatIpv4Enable();
+}
+
+bool DnsParamCache::IsIpFamilyEnable(uint16_t netId, IpFamily family)
+{
     if (netId == 0) {
         netId = defaultNetId_;
     }
@@ -246,16 +238,16 @@ bool DnsParamCache::IsIpv4Enable(uint16_t netId)
     std::lock_guard<ffrt::mutex> guard(cacheMutex_);
     auto it = serverConfigMap_.find(netId);
     if (it == serverConfigMap_.end()) {
-        DNS_CONFIG_PRINT("IsIpv4Enable netid:%{public}d,", netId);
+        DNS_CONFIG_PRINT("get Config failed: netid is not have netid:%{public}d,", netId);
         return false;
     }
-    return it->second.IsIpv4Enable() || it->second.IsClatIpv4Enable();
+    return IsIpFamilyEnable(it->second, family);
 }
 
-bool DnsParamCache::IsIpv4Enable(uint16_t netId, uint32_t uid)
+bool DnsParamCache::IsIpFamilyEnable(uint16_t netId, uint32_t uid, IpFamily family)
 {
     if (netId != 0) {
-        return IsIpv4Enable(netId);
+        return IsIpFamilyEnable(netId, family);
     }
 
     std::lock_guard<ffrt::mutex> uidLock(uidRangeMutex_);
@@ -264,12 +256,12 @@ bool DnsParamCache::IsIpv4Enable(uint16_t netId, uint32_t uid)
         if (static_cast<int64_t>(uid) >= range.begin_ && static_cast<int64_t>(uid) <= range.end_) {
             auto it = serverConfigMap_.find(range.netId_);
             if (it != serverConfigMap_.end()) {
-                return it->second.IsIpv4Enable() || it->second.IsClatIpv4Enable();
+                return IsIpFamilyEnable(it->second, family);
             }
         }
     }
     auto it = serverConfigMap_.find(defaultNetId_);
-    return it != serverConfigMap_.end() && (it->second.IsIpv4Enable() || it->second.IsClatIpv4Enable());
+    return it != serverConfigMap_.end() && IsIpFamilyEnable(it->second, family);
 }
 
 int32_t DnsParamCache::SetNetworkDnsFamilyCapability(uint16_t netId, bool ipv4Enable, bool ipv6Enable)

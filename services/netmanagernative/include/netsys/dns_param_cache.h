@@ -129,6 +129,17 @@ public:
     bool IsInIpv6UidBlackList(uint16_t netId, uint32_t uid);
 
 private:
+    enum class IpFamily : uint8_t {
+        IPv4,
+        IPv6,
+    };
+
+    static bool IsIpFamilyEnable(DnsResolvConfig &config, IpFamily family);
+
+    bool IsIpFamilyEnable(uint16_t netId, IpFamily family);
+
+    bool IsIpFamilyEnable(uint16_t netId, uint32_t uid, IpFamily family);
+
     DnsParamCache();
 
     static std::string MakeCacheKey(uint32_t uid, const std::string &hostName)
