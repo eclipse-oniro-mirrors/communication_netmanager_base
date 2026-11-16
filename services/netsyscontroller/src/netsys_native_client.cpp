@@ -2313,6 +2313,27 @@ int32_t NetsysNativeClient::SetInternetAccessByIpForWifiShare(
     return proxy->SetInternetAccessByIpForWifiShare(ipAddr, family, accessInternet, clientNetIfName);
 }
 
+int32_t NetsysNativeClient::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                             int32_t &fd)
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysNativeClient::TproxySocketClose(int32_t tproxyId)
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketClose(tproxyId);
+}
+
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 sptr<NetsysNative::NfqCtx> NetsysNativeClient::NfqOpen()
 {

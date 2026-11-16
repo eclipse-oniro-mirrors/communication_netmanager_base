@@ -1122,6 +1122,9 @@ public:
         const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName);
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid);
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains);
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd);
+    int32_t TproxySocketClose(int32_t tproxyId);
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NetsysNative::NfqCtx> NfqOpen();
     int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx);

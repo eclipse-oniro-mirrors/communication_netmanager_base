@@ -829,6 +829,21 @@ public:
     {
         return 0;
     }
+
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId, int32_t &fd) override
+    {
+        (void)port;
+        (void)family;
+        (void)tproxyId;
+        (void)fd;
+        return 0;
+    }
+
+    int32_t TproxySocketClose(int32_t tproxyId) override
+    {
+        (void)tproxyId;
+        return 0;
+    }
 };
 }
 }

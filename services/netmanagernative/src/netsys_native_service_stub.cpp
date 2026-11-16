@@ -116,6 +116,7 @@ NetsysNativeServiceStub::NetsysNativeServiceStub()
     InitNetVirnicInterfaceMap();
     InitNetStatsInterfaceMap();
     InitStaticIpv6ToInterfaceMap();
+    InitTproxyInterfaceMap();
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     InitNfQueueInterfaceMap();
 #endif
@@ -505,6 +506,14 @@ void NetsysNativeServiceStub::InitNfQueueInterfaceMap()
         &NetsysNativeServiceStub::CmdNfqPktVerdictMark;
 }
 #endif
+
+void NetsysNativeServiceStub::InitTproxyInterfaceMap()
+{
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_OPEN)] =
+        &NetsysNativeServiceStub::CmdTproxySocketOpen;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE)] =
+        &NetsysNativeServiceStub::CmdTproxySocketClose;
+}
 
 #ifdef FEATURE_ENTERPRISE_ROUTE_CUSTOM
 void NetsysNativeServiceStub::InitEnterpriseMap()
@@ -3398,5 +3407,58 @@ int32_t NetsysNativeServiceStub::CmdNfqPktVerdictMark(MessageParcel &data, Messa
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 #endif
+
+int32_t NetsysNativeServiceStub::CmdTproxySocketOpen(MessageParcel &data, MessageParcel &reply)
+{
+    uint16_t port = 0;
+    uint8_t family = 0;
+    if (!data.ReadUint16(port) || !data.ReadUint8(family)) {
+        NETNATIVE_LOGE("CmdTproxySocketOpen read params failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = TproxySocketOpen(port, family, tproxyId, fd);
+    if (!reply.WriteInt32(ret)) {
+        if (fd >= 0) {
+            close(fd);  // Parcel 写失败必须释放 dup 副本，防 fd 泄漏
+        }
+        if (ret == NetManagerStandard::NETMANAGER_SUCCESS) {
+            TproxySocketClose(tproxyId);  // 回滚已建资源，不留半成品
+        }
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    }
+    if (!reply.WriteInt32(tproxyId)) {
+        close(fd);
+        TproxySocketClose(tproxyId);
+        return ERR_FLATTEN_OBJECT;
+    }
+    // fd 经 Binder 过户到调用方；本进程 dup 副本发出即关，原件由 TproxySocketManager 持有
+    if (!reply.WriteFileDescriptor(fd)) {
+        close(fd);
+        TproxySocketClose(tproxyId);
+        return ERR_FLATTEN_OBJECT;
+    }
+    close(fd);
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeServiceStub::CmdTproxySocketClose(MessageParcel &data, MessageParcel &reply)
+{
+    int32_t tproxyId = 0;
+    if (!data.ReadInt32(tproxyId)) {
+        NETNATIVE_LOGE("CmdTproxySocketClose read tproxyId failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    int32_t ret = TproxySocketClose(tproxyId);
+    if (!reply.WriteInt32(ret)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
 } // namespace NetsysNative
 } // namespace OHOS

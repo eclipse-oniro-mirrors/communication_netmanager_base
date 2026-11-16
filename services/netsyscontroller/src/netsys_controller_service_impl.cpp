@@ -1302,5 +1302,16 @@ int32_t NetsysControllerServiceImpl::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx
     return netsysClient_->NfqPktVerdictMark(ctx, qh, packetId, verdict, mark);
 }
 #endif
+
+int32_t NetsysControllerServiceImpl::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                                      int32_t &fd)
+{
+    return netsysClient_->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysControllerServiceImpl::TproxySocketClose(int32_t tproxyId)
+{
+    return netsysClient_->TproxySocketClose(tproxyId);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

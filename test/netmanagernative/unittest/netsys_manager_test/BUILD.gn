@@ -216,7 +216,10 @@ ohos_unittest("netsys_native_manager_netsys_native_service_test") {
 
   branch_protector_ret = "pac_ret"
 
-  sources = [ "netsys_native_service_test.cpp" ]
+  sources = [
+    "netsys_native_service_test.cpp",
+    "tproxy_socket_manager_test.cpp",
+  ]
 
   # The DNS fixture must not clear the board's routing rules while constructing
   # NetManagerNative. All other fixtures still call the real functions.

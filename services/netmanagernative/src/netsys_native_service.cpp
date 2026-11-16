@@ -34,6 +34,7 @@
 #include "netmanager_base_common_utils.h"
 #include "netnative_log_wrapper.h"
 #include "netsys_native_service.h"
+#include "tproxy_socket_manager.h"
 #ifdef SUPPORT_SYSVPN
 #include "system_vpn_wrapper.h"
 #endif // SUPPORT_SYSVPN
@@ -2174,5 +2175,23 @@ int32_t NetsysNativeService::NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<Nfq
     return SendToKernel(ctx->fd, nlh);
 }
 #endif
+
+int32_t NetsysNativeService::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                              int32_t &fd)
+{
+    // 监听 socket 按族单建（family 由 ext 侧按首条 UDP 规则的 dstIp 声明）
+    int32_t ret = TproxySocketManager::GetInstance().TproxySocketOpen(port, family, tproxyId, fd);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETNATIVE_LOGE("TproxySocketOpen failed, port=%{public}u family=%{public}u ret=%{public}d",
+                       port, family, ret);
+        return ret;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeService::TproxySocketClose(int32_t tproxyId)
+{
+    return TproxySocketManager::GetInstance().TproxySocketClose(tproxyId);
+}
 } // namespace NetsysNative
 } // namespace OHOS
