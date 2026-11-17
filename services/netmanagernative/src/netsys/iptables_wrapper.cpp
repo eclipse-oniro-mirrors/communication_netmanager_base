@@ -81,8 +81,14 @@ void IptablesWrapper::ExecuteCommandForResWithOutput(const std::string &command,
     std::string cmdWithWait = command + " -w 5 ";
     NETNATIVE_LOGI("ExecuteCommandForRes %{public}s", CommonUtils::AnonymousIpInStr(cmdWithWait).c_str());
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), IPTABLES_PROCESS_PRIORITY);
-    if (CommonUtils::ForkExec(cmdWithWait, &out) == NETMANAGER_ERROR) {
+    int32_t exitCode = -1;
+    if (CommonUtils::ForkExecWithExitCode(cmdWithWait, &out, &exitCode) == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("run exec faild");
+        exitCode = -1;
+    }
+    if (exitCode != 0) {
+        // 记录失败状态，由 SetIptablesCommandForRes 向上传递，避免命令失败被当作成功。
+        lastRunExitCode_.store(exitCode > 0 ? exitCode : -1);
     }
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), DEFAULT_PROCESS_PRIORITY);
 }
@@ -176,6 +182,7 @@ int32_t IptablesWrapper::RunCommandSync(const IpType &ipType, const std::string 
 
 std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::string &command)
 {
+    lastRunExitCode_.store(0);
     if (!iptablesWrapperFfrtQueue_) {
         NETNATIVE_LOGE("FFRT Init Fail");
         return result_;

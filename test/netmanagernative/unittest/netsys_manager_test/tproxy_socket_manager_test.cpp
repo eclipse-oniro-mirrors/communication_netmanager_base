@@ -84,6 +84,38 @@ bool IsTproxySupportDenied(int32_t ret)
 {
     return ret == NETMANAGER_ERR_TPROXY_SOCKET_CREATE;
 }
+
+/* 用例内 fd 的 RAII 守卫：ASSERT 提前返回时同样会释放，避免失败路径泄漏 fd */
+class ScopedFd {
+public:
+    explicit ScopedFd(int32_t fd = -1) : fd_(fd) {}
+
+    ~ScopedFd()
+    {
+        if (fd_ >= 0) {
+            close(fd_);
+        }
+    }
+
+    ScopedFd(const ScopedFd &) = delete;
+    ScopedFd &operator=(const ScopedFd &) = delete;
+
+    int32_t Get() const
+    {
+        return fd_;
+    }
+
+    /* 交出所有权（如登记到资源表），守卫不再负责关闭 */
+    int32_t Release()
+    {
+        int32_t fd = fd_;
+        fd_ = -1;
+        return fd;
+    }
+
+private:
+    int32_t fd_;
+};
 } // namespace
 
 class TproxySocketManagerTest : public testing::Test {
@@ -188,9 +220,9 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen005, TestSize.Level1)
     int32_t tproxyId = -1;
     int32_t fd = -1;
     int32_t ret = mgr.TproxySocketOpen(TEST_PORT, AF_INET, tproxyId, fd);
+    ScopedFd fdGuard(fd);
     if (IsTproxySupportDenied(ret)) {
-        EXPECT_TRUE(GetTproxyTable().empty());
-        return;
+        GTEST_SKIP() << "Tproxy not supported due to permission";
     }
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
     EXPECT_GT(tproxyId, 0);
@@ -203,7 +235,6 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen005, TestSize.Level1)
 
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
     EXPECT_TRUE(GetTproxyTable().empty());
-    close(fd);
 }
 
 /**
@@ -216,9 +247,9 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen006, TestSize.Level1)
     int32_t tproxyId = -1;
     int32_t fd = -1;
     int32_t ret = mgr.TproxySocketOpen(TEST_PORT_V6, AF_INET6, tproxyId, fd);
+    ScopedFd fdGuard(fd);
     if (IsTproxySupportDenied(ret)) {
-        EXPECT_TRUE(GetTproxyTable().empty());
-        return;
+        GTEST_SKIP() << "Tproxy not supported due to permission";
     }
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
     EXPECT_GT(tproxyId, 0);
@@ -229,7 +260,6 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen006, TestSize.Level1)
 
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
     EXPECT_TRUE(GetTproxyTable().empty());
-    close(fd);
 }
 
 /**
@@ -239,22 +269,22 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen006, TestSize.Level1)
 HWTEST_F(TproxySocketManagerTest, TproxySocketOpen007, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
-    int32_t holder = socket(AF_INET, SOCK_DGRAM, 0);
-    ASSERT_GE(holder, 0);
-    ASSERT_EQ(mgr.BindSpecific(holder, AF_INET, 0), NETMANAGER_SUCCESS);
-    uint16_t occupiedPort = GetBoundPort(holder, false);
+    ScopedFd holder(socket(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_GE(holder.Get(), 0);
+    ASSERT_EQ(mgr.BindSpecific(holder.Get(), AF_INET, 0), NETMANAGER_SUCCESS);
+    uint16_t occupiedPort = GetBoundPort(holder.Get(), false);
     ASSERT_GT(occupiedPort, 0);
 
     int32_t tproxyId = -1;
     int32_t fd = -1;
     int32_t ret = mgr.TproxySocketOpen(occupiedPort, AF_INET, tproxyId, fd);
-    if (!IsTproxySupportDenied(ret)) {
-        EXPECT_EQ(ret, NETMANAGER_ERR_TPROXY_PORT_BIND);
-        EXPECT_EQ(tproxyId, -1);  // 失败路径不修改出参
-        EXPECT_EQ(fd, -1);
-        EXPECT_TRUE(GetTproxyTable().empty());
+    if (IsTproxySupportDenied(ret)) {
+        GTEST_SKIP() << "Tproxy not supported due to permission";
     }
-    close(holder);
+    EXPECT_EQ(ret, NETMANAGER_ERR_TPROXY_PORT_BIND);
+    EXPECT_EQ(tproxyId, -1);  // 失败路径不修改出参
+    EXPECT_EQ(fd, -1);
+    EXPECT_TRUE(GetTproxyTable().empty());
 }
 
 /**
@@ -288,8 +318,10 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketClose004, TestSize.Level1)
     auto &mgr = TproxySocketManager::GetInstance();
     int32_t fd = socket(AF_INET, SOCK_DGRAM, 0);
     ASSERT_GE(fd, 0);
+    ScopedFd fdGuard(fd);
     TproxySocketInfo info;
     int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET, info);
+    fdGuard.Release();  // fd 已移交资源表，由 Close/ResetTable 释放
     ASSERT_EQ(GetTproxyTable().count(tproxyId), 1UL);
 
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
@@ -300,16 +332,24 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketClose004, TestSize.Level1)
 
 /**
  * @tc.name: TproxySocketClose003
- * @tc.desc: 并发 Close 同一 id：资源表互斥保护下全部返回成功
+ * @tc.desc: 并发 Close 同一有效 id：资源表互斥保护下全部返回成功且表项被清理
  */
 HWTEST_F(TproxySocketManagerTest, TproxySocketClose003, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
+    int32_t fd = socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(fd, 0);
+    ScopedFd fdGuard(fd);
+    TproxySocketInfo info;
+    int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET, info);
+    fdGuard.Release();  // fd 已移交资源表，由 Close/ResetTable 释放
+    ASSERT_EQ(GetTproxyTable().count(tproxyId), 1UL);
+
     std::vector<std::thread> threads;
     std::vector<int32_t> results(4, -1);
     for (size_t i = 0; i < results.size(); i++) {
-        threads.emplace_back([&mgr, &results, i]() {
-            results[i] = mgr.TproxySocketClose(INVALID_TPROXY_ID);
+        threads.emplace_back([&mgr, &results, i, tproxyId]() {
+            results[i] = mgr.TproxySocketClose(tproxyId);
         });
     }
     for (auto &th : threads) {
@@ -318,6 +358,8 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketClose003, TestSize.Level1)
     for (auto ret : results) {
         EXPECT_EQ(ret, NETMANAGER_SUCCESS);
     }
+    EXPECT_TRUE(GetTproxyTable().empty());
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);  // 原件仅被关闭一次
 }
 
 /**
@@ -369,11 +411,10 @@ HWTEST_F(TproxySocketManagerTest, RegisterSocketLocked002, TestSize.Level1)
 HWTEST_F(TproxySocketManagerTest, BindSpecific001, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
-    int32_t fd = socket(AF_INET, SOCK_DGRAM, 0);
-    ASSERT_GE(fd, 0);
-    EXPECT_EQ(mgr.BindSpecific(fd, AF_INET, 0), NETMANAGER_SUCCESS);
-    EXPECT_GT(GetBoundPort(fd, false), 0);
-    close(fd);
+    ScopedFd fdGuard(socket(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_GE(fdGuard.Get(), 0);
+    EXPECT_EQ(mgr.BindSpecific(fdGuard.Get(), AF_INET, 0), NETMANAGER_SUCCESS);
+    EXPECT_GT(GetBoundPort(fdGuard.Get(), false), 0);
 }
 
 /**
@@ -383,17 +424,15 @@ HWTEST_F(TproxySocketManagerTest, BindSpecific001, TestSize.Level1)
 HWTEST_F(TproxySocketManagerTest, BindSpecific002, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
-    int32_t fd1 = socket(AF_INET, SOCK_DGRAM, 0);
-    ASSERT_GE(fd1, 0);
-    ASSERT_EQ(mgr.BindSpecific(fd1, AF_INET, 0), NETMANAGER_SUCCESS);
-    uint16_t port = GetBoundPort(fd1, false);
+    ScopedFd fd1(socket(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_GE(fd1.Get(), 0);
+    ASSERT_EQ(mgr.BindSpecific(fd1.Get(), AF_INET, 0), NETMANAGER_SUCCESS);
+    uint16_t port = GetBoundPort(fd1.Get(), false);
     ASSERT_GT(port, 0);
 
-    int32_t fd2 = socket(AF_INET, SOCK_DGRAM, 0);
-    ASSERT_GE(fd2, 0);
-    EXPECT_EQ(mgr.BindSpecific(fd2, AF_INET, port), NETMANAGER_ERR_TPROXY_PORT_BIND);
-    close(fd1);
-    close(fd2);
+    ScopedFd fd2(socket(AF_INET, SOCK_DGRAM, 0));
+    ASSERT_GE(fd2.Get(), 0);
+    EXPECT_EQ(mgr.BindSpecific(fd2.Get(), AF_INET, port), NETMANAGER_ERR_TPROXY_PORT_BIND);
 }
 
 /**
@@ -403,13 +442,12 @@ HWTEST_F(TproxySocketManagerTest, BindSpecific002, TestSize.Level1)
 HWTEST_F(TproxySocketManagerTest, BindSpecific003, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
-    int32_t fd = socket(AF_INET6, SOCK_DGRAM, 0);
-    if (fd < 0) {
+    ScopedFd fdGuard(socket(AF_INET6, SOCK_DGRAM, 0));
+    if (fdGuard.Get() < 0) {
         GTEST_SKIP() << "IPv6 not supported on this device";
     }
-    EXPECT_EQ(mgr.BindSpecific(fd, AF_INET6, 0), NETMANAGER_SUCCESS);
-    EXPECT_GT(GetBoundPort(fd, true), 0);
-    close(fd);
+    EXPECT_EQ(mgr.BindSpecific(fdGuard.Get(), AF_INET6, 0), NETMANAGER_SUCCESS);
+    EXPECT_GT(GetBoundPort(fdGuard.Get(), true), 0);
 }
 
 /**
@@ -419,19 +457,17 @@ HWTEST_F(TproxySocketManagerTest, BindSpecific003, TestSize.Level1)
 HWTEST_F(TproxySocketManagerTest, BindSpecific004, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
-    int32_t fd1 = socket(AF_INET6, SOCK_DGRAM, 0);
-    if (fd1 < 0) {
+    ScopedFd fd1(socket(AF_INET6, SOCK_DGRAM, 0));
+    if (fd1.Get() < 0) {
         GTEST_SKIP() << "IPv6 not supported on this device";
     }
-    ASSERT_EQ(mgr.BindSpecific(fd1, AF_INET6, 0), NETMANAGER_SUCCESS);
-    uint16_t port = GetBoundPort(fd1, true);
+    ASSERT_EQ(mgr.BindSpecific(fd1.Get(), AF_INET6, 0), NETMANAGER_SUCCESS);
+    uint16_t port = GetBoundPort(fd1.Get(), true);
     ASSERT_GT(port, 0);
 
-    int32_t fd2 = socket(AF_INET6, SOCK_DGRAM, 0);
-    ASSERT_GE(fd2, 0);
-    EXPECT_EQ(mgr.BindSpecific(fd2, AF_INET6, port), NETMANAGER_ERR_TPROXY_PORT_BIND);
-    close(fd1);
-    close(fd2);
+    ScopedFd fd2(socket(AF_INET6, SOCK_DGRAM, 0));
+    ASSERT_GE(fd2.Get(), 0);
+    EXPECT_EQ(mgr.BindSpecific(fd2.Get(), AF_INET6, port), NETMANAGER_ERR_TPROXY_PORT_BIND);
 }
 
 /**
@@ -489,9 +525,9 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpenClose001, TestSize.Level1)
     int32_t tproxyId = -1;
     int32_t fd = -1;
     int32_t ret = mgr.TproxySocketOpen(TEST_PORT, AF_INET, tproxyId, fd);
+    ScopedFd fdGuard(fd);
     if (IsTproxySupportDenied(ret)) {
-        EXPECT_TRUE(GetTproxyTable().empty());
-        return;
+        GTEST_SKIP() << "Tproxy not supported due to permission";
     }
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
     int32_t innerFd = GetTproxyTable()[tproxyId].fd;
@@ -501,7 +537,6 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpenClose001, TestSize.Level1)
     // 原件已关闭：对已关闭 fd 做 fcntl 应失败
     EXPECT_EQ(fcntl(innerFd, F_GETFD), -1);
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
-    close(fd);
 }
 
 } // namespace NetManagerStandard

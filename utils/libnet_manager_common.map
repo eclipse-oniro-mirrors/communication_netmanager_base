@@ -71,6 +71,7 @@
       "OHOS::NetManagerStandard::CommonUtils::IpToInt(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, unsigned int&)";
       "OHOS::NetManagerStandard::CommonUtils::ToLower(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::CommonUtils::ForkExec(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>*)";
+      "OHOS::NetManagerStandard::CommonUtils::ForkExecWithExitCode(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>*, int*)";
       "OHOS::NetManagerStandard::CommonUtils::MaskIpv4(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>&, bool)";
       "OHOS::NetManagerStandard::CommonUtils::MaskIpv6(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>&, bool)";
       "OHOS::NetManagerStandard::CommonUtils::ParseInt(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, int*)";

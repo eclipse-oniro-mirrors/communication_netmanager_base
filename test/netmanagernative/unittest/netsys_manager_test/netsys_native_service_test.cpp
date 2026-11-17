@@ -14,8 +14,12 @@
  */
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
 #include <string>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -1536,6 +1540,101 @@ HWTEST_F(NetsysNativeServiceTest, RenewDhcpClientTest003, TestSize.Level1)
     std::string iface = "test0";
     int32_t ret = instance_->RenewDhcpClient(iface, false);
     EXPECT_EQ(ret, ERR_NONE);
+}
+
+/**
+ * @tc.name: TproxySocketOpen001
+ * @tc.desc: Invalid family is rejected by the manager and surfaced unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(service.TproxySocketOpen(60123, AF_UNSPEC, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+}
+
+/**
+ * @tc.name: TproxySocketOpen002
+ * @tc.desc: Port 0 is rejected (port must be allocated by the ext allocator).
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen002, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(service.TproxySocketOpen(0, AF_INET, tproxyId, fd), NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_TRUE(tproxyId == -1 && fd == -1);
+}
+
+/**
+ * @tc.name: TproxySocketOpen003
+ * @tc.desc: Valid parameters reach the manager and a successful open returns id/fd.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen003, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = service.TproxySocketOpen(60124, AF_INET, tproxyId, fd);
+    if (ret == NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE) {
+        GTEST_SKIP() << "Tproxy not supported due to permission";
+    }
+    ASSERT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_GT(tproxyId, 0);
+    ASSERT_GE(fd, 0);
+    close(fd);
+    EXPECT_EQ(service.TproxySocketClose(tproxyId), NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.name: TproxySocketOpen004
+ * @tc.desc: A port already in use is reported as a bind failure without touching out params.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen004, TestSize.Level1)
+{
+    int32_t holder = socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(holder, 0);
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = 0;
+    ASSERT_EQ(bind(holder, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)), 0);
+    socklen_t len = sizeof(addr);
+    ASSERT_EQ(getsockname(holder, reinterpret_cast<struct sockaddr *>(&addr), &len), 0);
+    uint16_t occupiedPort = ntohs(addr.sin_port);
+    ASSERT_GT(occupiedPort, 0);
+
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = service.TproxySocketOpen(occupiedPort, AF_INET, tproxyId, fd);
+    close(holder);
+    if (ret == NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE) {
+        GTEST_SKIP() << "Tproxy not supported due to permission";
+    }
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_TPROXY_PORT_BIND);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+}
+
+/**
+ * @tc.name: TproxySocketClose001
+ * @tc.desc: Closing an unknown id is idempotent and succeeds.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketClose001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    EXPECT_EQ(service.TproxySocketClose(-1), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(service.TproxySocketClose(0), NetManagerStandard::NETMANAGER_SUCCESS);
 }
 } // namespace NetsysNative
 } // namespace OHOS

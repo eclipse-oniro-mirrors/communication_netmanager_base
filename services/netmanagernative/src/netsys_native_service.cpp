@@ -1053,6 +1053,11 @@ int32_t NetsysNativeService::SetIptablesCommandForRes(const std::string &cmd, st
             NETNATIVE_LOGE("IptablesWrapper ipputType is invalid");
             return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
     }
+    if (iptablesWrapper_->GetLastRunExitCode() != 0) {
+        NETNATIVE_LOGE("IptablesWrapper command:[%{public}s] exitCode:%{public}d",
+            cmd.c_str(), iptablesWrapper_->GetLastRunExitCode());
+        return NetManagerStandard::NETMANAGER_ERROR;
+    }
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
@@ -1062,7 +1067,11 @@ int32_t NetsysNativeService::SetIpCommandForRes(const std::string &cmd, std::str
         NETNATIVE_LOGE("SetIpCommandForRes netDiagWrapper is null");
         return NetManagerStandard::NETMANAGER_ERROR;
     }
-    netDiagWrapper->ExecuteCommandForResult(cmd, respond);
+    int32_t ret = netDiagWrapper->ExecuteCommandForResult(cmd, respond);
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        NETNATIVE_LOGE("SetIpCommandForRes command:[%{public}s] failed, ret:%{public}d", cmd.c_str(), ret);
+        return ret;
+    }
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 

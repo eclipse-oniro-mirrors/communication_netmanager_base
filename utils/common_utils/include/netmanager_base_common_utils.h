@@ -108,6 +108,12 @@ int64_t StrToLong(const std::string &value, int64_t defaultErr = -1);
 uint64_t StrToUint64(const std::string &value, uint64_t defaultErr = 0);
 bool CheckIfaceName(const std::string &name);
 int32_t ForkExec(const std::string &command, std::string *out = nullptr);
+/**
+ * 与 ForkExec 行为一致，额外返回子进程退出码。
+ * 供需要区分「命令执行成功」与「命令执行失败」的调用方使用（如 ip rule/route 下发），
+ * 避免子进程非 0 退出却被当作成功。
+ */
+int32_t ForkExecWithExitCode(const std::string &command, std::string *out, int32_t *exitCode);
 bool IsValidDomain(const std::string &domain);
 bool HasInternetPermission();
 std::string Trim(const std::string &str);

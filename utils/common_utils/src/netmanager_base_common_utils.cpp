@@ -681,26 +681,16 @@ int32_t ReadFromChildProcess(const int32_t *pipeFd, pid_t childPid, std::string 
     return result;
 }
 
-int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childPid, std::string *out)
+namespace {
+/* 最近一次 ForkExec 子进程退出码，供 ForkExecWithExitCode 读取。
+ * thread_local 保证 FFRT 并发 fork 时互不串扰；-1 表示未取到有效状态。 */
+thread_local int32_t g_lastChildExitCode = -1;
+} // namespace
+
+/* 等待子进程退出并记录退出码到 g_lastChildExitCode。
+ * 超时/pid 异常返回 NETMANAGER_ERROR；子进程非 0 退出仍算成功返回，退出码供上层判断。 */
+static int32_t WaitChildProcessExit(pid_t childPid)
 {
-    if (count != PIPE_FD_NUM) {
-        NETMGR_LOG_E("fork exec parent process failed");
-        return NETMANAGER_ERROR;
-    }
-    if (close(pipeFd[PIPE_IN]) != 0) {
-        NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
-    }
-    if (out != nullptr) {
-        int32_t res = ReadFromChildProcess(pipeFd, childPid, out);
-        if (res != NETMANAGER_SUCCESS) {
-            close(pipeFd[PIPE_OUT]);
-            return res;
-        }
-    }
-    NETMGR_LOG_D("read done");
-    if (close(pipeFd[PIPE_OUT]) != 0) {
-        NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
-    }
     int status = 0;
     pid_t pidRet;
     int waitCount;
@@ -728,13 +718,40 @@ int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childP
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         // child process abnormal exit
         NETMGR_LOG_E("child process abnormal exit, status:%{public}d", status);
+        g_lastChildExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    } else {
+        g_lastChildExitCode = 0;
     }
     NETMGR_LOG_I("waitpid %{public}d done", childPid);
     return NETMANAGER_SUCCESS;
 }
 
+int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childPid, std::string *out)
+{
+    if (count != PIPE_FD_NUM) {
+        NETMGR_LOG_E("fork exec parent process failed");
+        return NETMANAGER_ERROR;
+    }
+    if (close(pipeFd[PIPE_IN]) != 0) {
+        NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
+    }
+    if (out != nullptr) {
+        int32_t res = ReadFromChildProcess(pipeFd, childPid, out);
+        if (res != NETMANAGER_SUCCESS) {
+            close(pipeFd[PIPE_OUT]);
+            return res;
+        }
+    }
+    NETMGR_LOG_D("read done");
+    if (close(pipeFd[PIPE_OUT]) != 0) {
+        NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
+    }
+    return WaitChildProcessExit(childPid);
+}
+
 int32_t ForkExec(const std::string &command, std::string *out)
 {
+    g_lastChildExitCode = -1;
     const std::vector<std::string> cmd = Split(command, CMD_SEP);
     std::vector<const char *> args = FormatCmd(cmd);
     int32_t pipeFd[PIPE_FD_NUM] = {0};
@@ -756,6 +773,15 @@ int32_t ForkExec(const std::string &command, std::string *out)
         NETMGR_LOG_I("ForkDone %{public}d", pid);
         return ForkExecParentProcess(pipeFd, PIPE_FD_NUM, pid, out);
     }
+}
+
+int32_t ForkExecWithExitCode(const std::string &command, std::string *out, int32_t *exitCode)
+{
+    int32_t ret = ForkExec(command, out);
+    if (exitCode != nullptr) {
+        *exitCode = g_lastChildExitCode;
+    }
+    return ret;
 }
 
 bool IsValidDomain(const std::string &domain)

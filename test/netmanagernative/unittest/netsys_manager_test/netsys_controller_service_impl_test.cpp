@@ -14,9 +14,11 @@
  */
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <sys/socket.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -1311,6 +1313,52 @@ HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceUpMockApiBranchTest001, Te
     EXPECT_TRUE(instance_->adminDownMap_.find("eth0") == instance_->adminDownMap_.end());
     auto ret2 = instance_->SetInterfaceUp("eth0");
     EXPECT_EQ(ret2, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+
+/**
+ * @tc.name: TproxySocketOpenClose001
+ * @tc.desc: Controller impl forwards tproxy open/close to the native client with out params.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysControllerServiceImplTest, TproxySocketOpenClose001, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_CALL(*mockNetsysService_, TproxySocketOpen(60123, AF_INET, testing::_, testing::_))
+        .WillOnce(testing::DoAll(testing::SetArgReferee<2>(3), testing::SetArgReferee<3>(4),
+                                 testing::Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+    EXPECT_EQ(instance_->TproxySocketOpen(60123, AF_INET, tproxyId, fd), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(tproxyId, 3);
+    EXPECT_EQ(fd, 4);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketClose(3))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(instance_->TproxySocketClose(3), NetManagerStandard::NETMANAGER_SUCCESS);
+    instance_->netsysClient_->netsysNativeService_ = nullptr;
+}
+
+/**
+ * @tc.name: TproxySocketOpenClose002
+ * @tc.desc: Service-side failure codes are propagated unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysControllerServiceImplTest, TproxySocketOpenClose002, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_CALL(*mockNetsysService_, TproxySocketOpen(60123, AF_INET6, testing::_, testing::_))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE));
+    EXPECT_EQ(instance_->TproxySocketOpen(60123, AF_INET6, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketClose(3)).WillOnce(testing::Return(-ENOENT));
+    EXPECT_EQ(instance_->TproxySocketClose(3), -ENOENT);
+    instance_->netsysClient_->netsysNativeService_ = nullptr;
 }
 
 } // namespace NetManagerStandard

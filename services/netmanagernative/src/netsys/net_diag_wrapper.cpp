@@ -331,8 +331,13 @@ int32_t NetDiagWrapper::ExecuteCommandForResult(const std::string &command, std:
         return NETMANAGER_ERR_INTERNAL;
     }
     std::string().swap(result);
-    if (CommonUtils::ForkExec(command, &result) == NETMANAGER_ERROR) {
+    int32_t exitCode = -1;
+    if (CommonUtils::ForkExecWithExitCode(command, &result, &exitCode) == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("Execute command:[%{public}s] failed", command.c_str());
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    if (exitCode != 0) {
+        NETNATIVE_LOGE("Execute command:[%{public}s] exitCode:%{public}d", command.c_str(), exitCode);
         return NETMANAGER_ERR_INTERNAL;
     }
     return NETMANAGER_SUCCESS;
