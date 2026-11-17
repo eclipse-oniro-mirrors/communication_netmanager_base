@@ -164,6 +164,11 @@ bool NetsysNativeService::Init()
     dhcpController_ = std::make_unique<OHOS::nmd::DhcpController>();
     fwmarkNetwork_ = std::make_unique<OHOS::nmd::FwmarkNetwork>();
     sharingManager_ = std::make_unique<SharingManager>();
+    if (sharingManager_ != nullptr) {
+        // independent one-shot configuration, kept out of the hotspot setup path and off the startup
+        // thread so that neither the hotspot switch nor the service startup waits for iptables
+        sharingManager_->InitPptpHelperRule();
+    }
     iptablesWrapper_ = IptablesWrapper::GetInstance();
     netDiagWrapper = NetDiagWrapper::GetInstance();
     clatManager_ = std::make_unique<OHOS::nmd::ClatManager>();

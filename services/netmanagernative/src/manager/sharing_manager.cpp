@@ -84,6 +84,13 @@ constexpr const char *MANGLE_TABLE = "*mangle";
 constexpr const char *NAT_TABLE = "*nat";
 constexpr const char *CMD_COMMIT = "COMMIT";
 
+// The 6.6 kernel no longer assigns the conntrack helper automatically, so the pptp helper must be
+// bound to the pptp control connection by an explicit rule, otherwise the GRE call id of a pptp
+// connection that traverses the sharing NAT is not translated and the connection never comes up.
+constexpr const char *PPTP_HELPER_RULE_DUMP = "-t raw -S PREROUTING";
+constexpr const char *PPTP_HELPER_RULE_MATCH = "--dport 1723 -j CT --helper pptp";
+constexpr const char *PPTP_HELPER_RULE_ADD = "-t raw -A PREROUTING -p tcp --dport 1723 -j CT --helper pptp";
+
 const std::string EnableNatCmd(const std::string &down)
 {
     return "-A tetherctrl_nat_POSTROUTING -o " + down + " -j MASQUERADE";
@@ -171,6 +178,34 @@ void SharingManager::InitChildChains()
     ret = (iptablesWrapper_->RunCommand(
         IPTYPE_IPV4V6, CREATE_TETHERCTRL_MANGLE_FORWARD) == NetManagerStandard::NETMANAGER_SUCCESS) && ret;
     inited_ = ret;
+}
+
+int32_t SharingManager::InitPptpHelperRule()
+{
+    // the caller is the service startup path, and running an iptables process here costs tens of
+    // milliseconds, so the whole check and add is moved to a background thread and the startup path
+    // only pays for the thread creation. The rule is not needed before the service is published:
+    // no sharing traffic can exist that early.
+    auto wrapper = iptablesWrapper_;
+    if (wrapper == nullptr) {
+        NETNATIVE_LOGE("InitPptpHelperRule iptablesWrapper_ is null");
+        return -1;
+    }
+    std::thread([wrapper]() {
+        // the rule survives a process restart, so it must not be added twice
+        std::string dump = wrapper->RunCommandForRes(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
+        if (dump.find(PPTP_HELPER_RULE_MATCH) != std::string::npos) {
+            NETNATIVE_LOGI("InitPptpHelperRule pptp helper rule already exists");
+            return;
+        }
+        if (wrapper->RunCommand(IPTYPE_IPV4, PPTP_HELPER_RULE_ADD) !=
+            NetManagerStandard::NETMANAGER_SUCCESS) {
+            NETNATIVE_LOGE("InitPptpHelperRule add pptp helper rule failed");
+            return;
+        }
+        NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");
+    }).detach();
+    return 0;
 }
 
 int32_t SharingManager::IpEnableForwarding(const std::string &requestor)

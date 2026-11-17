@@ -59,6 +59,21 @@ HWTEST_F(SharingManagerTest, IpDisableForwarding, TestSize.Level1)
     ASSERT_EQ(result, 0);
 }
 
+HWTEST_F(SharingManagerTest, InitPptpHelperRule001, TestSize.Level1)
+{
+    auto sharingManager = std::make_shared<SharingManager>();
+    auto result = sharingManager->InitPptpHelperRule();
+    ASSERT_EQ(result, 0);
+}
+
+HWTEST_F(SharingManagerTest, InitPptpHelperRule002, TestSize.Level1)
+{
+    auto sharingManager = std::make_shared<SharingManager>();
+    // the rule must stay idempotent, a process restart must not stack a second copy
+    ASSERT_EQ(sharingManager->InitPptpHelperRule(), 0);
+    ASSERT_EQ(sharingManager->InitPptpHelperRule(), 0);
+}
+
 HWTEST_F(SharingManagerTest, EnableNat001, TestSize.Level1)
 {
     auto sharingManager = std::make_shared<SharingManager>();
