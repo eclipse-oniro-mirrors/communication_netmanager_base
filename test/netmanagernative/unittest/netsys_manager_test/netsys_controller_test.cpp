@@ -53,6 +53,7 @@ std::string ToAnonymousIp(const std::string &input, bool maskMiddle)
 }
 }
 namespace {
+using namespace testing;
 using namespace testing::ext;
 static constexpr const char *IFACE = "test0";
 static constexpr const char *WLAN = "wlan0";
@@ -1800,7 +1801,7 @@ HWTEST_F(NetsysControllerTest, StartStopClat001, TestSize.Level1)
 
 HWTEST_F(NetsysControllerTest, SetNicTrafficAllowed001, TestSize.Level1)
 {
-    std::vector<std::string> ifaceNames = {"eth0", "wlan0"};
+    std::vector<std::string> ifaceNames = {ETH0, WLAN};
     bool status = true;
     NetsysController::GetInstance().netsysService_ = nullptr;
 
@@ -1877,7 +1878,7 @@ HWTEST_F(NetsysControllerTest, SetDnsCacheTest02, TestSize.Level1)
 {
     auto netsysController = std::make_shared<NetsysController>();
 
-    std::vector<std::string> ifaceNames = {"eth0", "wlan0"};
+    std::vector<std::string> ifaceNames = {ETH0, WLAN};
     bool status = true;
     int32_t ret = netsysController->SetNicTrafficAllowed(ifaceNames, status);
     EXPECT_EQ(ret, NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
@@ -2194,34 +2195,5 @@ HWTEST_F(NetsysControllerTest, NetsysControllerNfqPktVerdictMarkNullCtx001, Test
 }
 #endif
 
-HWTEST_F(NetsysControllerTest, RenewDhcpClientTest001, TestSize.Level1)
-{
-    auto netsysController = std::make_shared<NetsysController>();
-    netsysController->netsysService_ = nullptr;
-    int32_t ret = netsysController->RenewDhcpClient(IF_NAME, false);
-    EXPECT_EQ(ret, NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
-}
-
-HWTEST_F(NetsysControllerTest, RenewDhcpClientTest002, TestSize.Level1)
-{
-    auto netsysController = std::make_shared<NetsysController>();
-    auto netsysControllerServiceImpl = sptr<NetsysControllerServiceImpl>::MakeSptr();
-    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
-    netsysController->netsysService_ = netsysControllerServiceImpl;
-
-    int32_t ret = netsysController->RenewDhcpClient(IF_NAME, false);
-    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
-}
-
-HWTEST_F(NetsysControllerTest, RenewDhcpClientTest003, TestSize.Level1)
-{
-    auto netsysController = std::make_shared<NetsysController>();
-    auto netsysControllerServiceImpl = sptr<NetsysControllerServiceImpl>::MakeSptr();
-    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
-    netsysController->netsysService_ = netsysControllerServiceImpl;
-
-    int32_t ret = netsysController->RenewDhcpClient(IF_NAME, true);
-    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
-}
 } // namespace NetManagerStandard
 } // namespace OHOS

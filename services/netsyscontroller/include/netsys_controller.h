@@ -156,12 +156,66 @@ public:
     int32_t SetInterfaceDown(const std::string &iface);
 
     /**
-     * Turn on the device
+     * Query the admin state and link state of all interfaces
+     *
+     * @param statusList Output list of admin + link status for every interface
+     * @return Return the result of this action
+     */
+    int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList);
+
+    /**
+     * Mark the given interface as administratively down (process-local memory flag).
+     *
+     * Guard boundary — **important**: the flag only gates SetInterfaceUp / SetInterfaceConfig
+     * calls that go through this in-process facade (including stub-layer NetConnService::SetInterfaceUp).
+     * Direct callers that IPC netsysnative SA (1158) themselves are **outside this guard** and will
+     * still bring the interface up regardless of the adminDown flag.
+     *
+     * Auto-cleared on: reboot / USB unplug (interface removed) / any physical link-up event
+     * on that interface (kernel IFF_UP transitions).
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t MarkAdminDown(const std::string &iface);
+
+    /**
+     * Clear the administrative down flag of the given interface
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ClearAdminDown(const std::string &iface);
+
+    /**
+     * Check whether the given interface is marked as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return true if administratively down, false otherwise
+     */
+    bool IsAdminDown(const std::string &iface);
+
+    /**
+     * Turn on the device.
+     *
+     * Admin-down guard active here: if the interface is marked admin-down (see MarkAdminDown),
+     * this call returns NETMANAGER_ERR_INTERFACE_ADMIN_DOWN and the interface stays down.
+     * The guard is in-process — it covers SetInterfaceUp / SetInterfaceConfig through this
+     * facade plus the stub-layer NetConnService path. Direct callers that IPC netsysnative
+     * SA (1158) themselves bypass this check. See MarkAdminDown doc for the full boundary.
      *
      * @param iface Network port device name
      * @return Return the result of this action
      */
     int32_t SetInterfaceUp(const std::string &iface);
+
+    /**
+     * Turn on the device bypassing the admin-down guard; EDM recovery use only.
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ForceSetUp(const std::string &iface);
 
     /**
      * Clear the network interface ip address

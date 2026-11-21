@@ -44,6 +44,7 @@ static constexpr const char *CONNECTIVITY_USE_RESTRICTED_NETWORKS =
                                                             "ohos.permission.CONNECTIVITY_USE_RESTRICTED_NETWORKS";
 static constexpr const char *ENTERPRISE_MANAGE_NETWORK = "ohos.permission.ENTERPRISE_MANAGE_NETWORK";
 static constexpr const char *ENTERPRISE_VPN = "ohos.permission.ENTERPRISE_VPN";
+static constexpr const char *MANAGE_EDM_POLICY = "ohos.permission.MANAGE_EDM_POLICY";
 } // namespace Permission
 
 class NetManagerPermission {

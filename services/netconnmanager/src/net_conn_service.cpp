@@ -3394,6 +3394,11 @@ int32_t NetConnService::SetInterfaceDown(const std::string &iface)
     return NetsysController::GetInstance().SetInterfaceDown(iface);
 }
 
+int32_t NetConnService::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    return NetsysController::GetInstance().GetAllInterfaceStatus(statusList);
+}
+
 int32_t NetConnService::NetDetectionForDnsHealth(int32_t netId, bool dnsHealthSuccess)
 {
     int32_t result = NETMANAGER_ERROR;
@@ -3513,6 +3518,10 @@ int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceAddressRemoved(con
 
 int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceAdded(const std::string &iface)
 {
+    int32_t ret = NetsysController::GetInstance().ClearAdminDown(iface);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_W("ClearAdminDown failed for %{public}s, ret=%{public}d", iface.c_str(), ret);
+    }
     std::lock_guard<std::mutex> locker(mutex_);
     for (const auto &callback : ifaceStateCallbacks_) {
         if (callback == nullptr) {
@@ -3526,6 +3535,10 @@ int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceAdded(const std::s
 
 int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceRemoved(const std::string &iface)
 {
+    int32_t ret = NetsysController::GetInstance().ClearAdminDown(iface);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_W("ClearAdminDown failed for %{public}s, ret=%{public}d", iface.c_str(), ret);
+    }
     std::lock_guard<std::mutex> locker(mutex_);
     for (const auto &callback : ifaceStateCallbacks_) {
         if (callback == nullptr) {
@@ -3552,6 +3565,12 @@ int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceChanged(const std:
 
 int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceLinkStateChanged(const std::string &iface, bool up)
 {
+    if (up) {
+        int32_t ret = NetsysController::GetInstance().ClearAdminDown(iface);
+        if (ret != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_W("ClearAdminDown failed for %{public}s, ret=%{public}d", iface.c_str(), ret);
+        }
+    }
     std::lock_guard<std::mutex> locker(mutex_);
     for (const auto &callback : ifaceStateCallbacks_) {
         if (callback == nullptr) {

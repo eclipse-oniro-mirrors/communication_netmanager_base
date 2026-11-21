@@ -1422,6 +1422,18 @@ int32_t NetConnClient::SetInterfaceDown(const std::string &iface)
     return proxy->SetInterfaceDown(iface);
 }
 
+int32_t NetConnClient::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    sptr<INetConnService> proxy = GetProxy();
+    // LCOV_EXCL_START
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    return proxy->GetAllInterfaceStatus(statusList);
+}
+
 int32_t NetConnClient::AddNetworkRoute(int32_t netId, const std::string &ifName, const std::string &destination,
                                        const std::string &nextHop)
 {
