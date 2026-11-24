@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <string>
@@ -40,6 +41,7 @@
 #include "dns_param_cache.h"
 #include "net_stats_constants.h"
 #include "netsys_native_service.h"
+#include "tproxy_socket_manager.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "netfirewall_parcel.h"
 #endif
@@ -1635,6 +1637,20 @@ HWTEST_F(NetsysNativeServiceTest, TproxySocketClose001, TestSize.Level1)
     NetsysNativeService service;
     EXPECT_EQ(service.TproxySocketClose(-1), NetManagerStandard::NETMANAGER_SUCCESS);
     EXPECT_EQ(service.TproxySocketClose(0), NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysNativeServiceTest, TproxySocketCloseAll001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t fd = socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(fd, 0);
+    NetManagerStandard::TproxySocketInfo info;
+    NetManagerStandard::TproxySocketManager::GetInstance().RegisterSocketLocked(fd, 60125, AF_INET,
+        getuid(), info);
+
+    EXPECT_EQ(service.TproxySocketCloseAll(), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(service.TproxySocketCloseAll(), NetManagerStandard::NETMANAGER_SUCCESS);
 }
 } // namespace NetsysNative
 } // namespace OHOS

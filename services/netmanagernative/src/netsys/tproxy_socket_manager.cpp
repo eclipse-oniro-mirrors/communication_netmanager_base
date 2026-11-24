@@ -31,6 +31,8 @@
 #include "net_manager_constants.h"
 #include "netnative_log_wrapper.h"
 
+#include "ipc_skeleton.h"
+
 /*
  * socket 选项常量（以内核 UAPI 实名为准，见设计说明书 §2.5.4）。
  * musl 头文件若缺失，产品代码自带数值定义（不改三方库）；
@@ -147,20 +149,102 @@ int32_t TproxySocketManager::BindSpecific(int32_t fd, uint8_t family, uint16_t p
 }
 
 int32_t TproxySocketManager::RegisterSocketLocked(int32_t fd, uint16_t port, uint8_t family,
-                                                  TproxySocketInfo &info)
+                                                  uid_t uid, TproxySocketInfo &info)
 {
     int32_t tproxyId = nextTproxyId_++;
+    // nextTproxyId_ 只增不重用，回绕后可能与现存表项冲突：拒绝覆盖，避免旧 fd 泄漏
+    // 及后续 Close 误关被覆盖方 socket；返回无效哨兵 -1，fd 由调用方负责释放。
+    if (tproxyTable_.find(tproxyId) != tproxyTable_.end()) {
+        NETNATIVE_LOGE("RegisterSocketLocked id wrap collision, id=%{public}d", tproxyId);
+        return -1;
+    }
     info.tproxyId = tproxyId;
     info.fd = fd;
     info.port = port;
     info.family = family;
+    info.uid = uid;
     tproxyTable_[tproxyId] = info;
     return tproxyId;
+}
+
+/**
+ * 资源配额自检（调用方必须持有 mutex_）。
+ * 全局并发 socket 数或单 uid 并发数任一达到上限即拒绝，防止单个调用方
+ * 循环 Open 无限建 socket 耗尽 netsysnative 进程 fd 与端口资源。
+ */
+int32_t TproxySocketManager::CheckResourceLimitLocked(uid_t uid) const
+{
+    int32_t ownedByUid = 0;
+    for (const auto &entry : tproxyTable_) {
+        if (entry.second.uid == uid) {
+            ++ownedByUid;
+        }
+    }
+    const int32_t total = static_cast<int32_t>(tproxyTable_.size());
+    if (total >= static_cast<int32_t>(MAX_TPROXY_SOCKET_NUM) ||
+        ownedByUid >= static_cast<int32_t>(MAX_TPROXY_SOCKET_NUM_PER_UID)) {
+        NETNATIVE_LOGE("tproxy resource exhausted: total=%{public}d uid=%{public}u owned=%{public}d",
+                       total, static_cast<uint32_t>(uid), ownedByUid);
+        return NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+/** 加锁做资源配额自检（Open 入口提前拒绝，避免无谓的特权 socket 分配） */
+int32_t TproxySocketManager::CheckResourceLimit(uid_t uid)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return CheckResourceLimitLocked(uid);
+}
+
+/** 持锁登记 socket 并 dup 一份给调用方；失败时清理登记，fd 由调用方负责关闭 */
+int32_t TproxySocketManager::RegisterOpenedSocket(int32_t fd, uint16_t port, uint8_t family, uid_t uid,
+                                                  int32_t &tproxyId, int32_t &outFd)
+{
+    TproxySocketInfo info{};
+    std::lock_guard<std::mutex> lock(mutex_);
+    // 锁内判定：建 socket 期间可能有并发 Open 抢占配额，此处为准
+    int32_t ret = CheckResourceLimitLocked(uid);
+    if (ret != NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    tproxyId = RegisterSocketLocked(fd, port, family, uid, info);
+    if (tproxyId < 0) {
+        // id 回绕冲突：拒绝登记，fd 由上层 Open 统一释放
+        return NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED;
+    }
+    outFd = dup(fd);
+    if (outFd < 0) {
+        NETNATIVE_LOGE("dup failed, errno=%{public}d", errno);
+        tproxyTable_.erase(tproxyId);
+        tproxyId = -1;
+        return NETMANAGER_ERR_TPROXY_FD_TRANSFER;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+/** 创建透明 socket 并严格绑定指定端口（任一步失败即关闭 fd，出参置 -1） */
+int32_t TproxySocketManager::CreateBoundSocket(uint8_t family, uint16_t port, int32_t &fd)
+{
+    fd = CreateTransparentSocket(family);
+    if (fd < 0) {
+        return NETMANAGER_ERR_TPROXY_SOCKET_CREATE;
+    }
+    int32_t ret = BindSpecific(fd, family, port);
+    if (ret != NETMANAGER_SUCCESS) {
+        close(fd);
+        fd = -1;
+    }
+    return ret;
 }
 
 int32_t TproxySocketManager::TproxySocketOpen(uint16_t port, uint8_t family,
                                               int32_t &tproxyId, int32_t &outFd)
 {
+    // 出参先置确定值：族/端口校验失败、socket 创建失败等早退路径也必须有确定出参。
+    // tproxyId 全链路统一以 -1 表示无效（与 stub/proxy/netsyscontroller、ext 侧口径一致）
+    tproxyId = -1;
+    outFd = -1;
     // 族合法性前置校验：按族单建，family 由调用方按首条 UDP 规则声明，
     // 非 AF_INET/AF_INET6 直接拒绝（参数错误），不猜测不混传
     if (family != AF_INET && family != AF_INET6) {
@@ -173,39 +257,33 @@ int32_t TproxySocketManager::TproxySocketOpen(uint16_t port, uint8_t family,
         return NETMANAGER_ERR_INVALID_PARAMETER;
     }
 
-    int32_t fd = CreateTransparentSocket(family);
-    if (fd < 0) {
-        return NETMANAGER_ERR_TPROXY_SOCKET_CREATE;
+    // 调用方归属：binder 线程上取真实调用方 uid，用于配额记账与 Close 归属校验
+    const uid_t callerUid = IPCSkeleton::GetCallingUid();
+    // 分配特权 socket 前先做配额判定，超限直接拒绝，避免无谓的内核资源占用
+    int32_t ret = CheckResourceLimit(callerUid);
+    if (ret != NETMANAGER_SUCCESS) {
+        return ret;
     }
-    int32_t ret = BindSpecific(fd, family, port);
+
+    int32_t fd = -1;
+    ret = CreateBoundSocket(family, port, fd);
+    if (ret != NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    ret = RegisterOpenedSocket(fd, port, family, callerUid, tproxyId, outFd);
     if (ret != NETMANAGER_SUCCESS) {
         close(fd);
         return ret;
     }
 
-    TproxySocketInfo info;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        tproxyId = RegisterSocketLocked(fd, port, family, info);
-
-        // dup 一份给调用方：base 持原件管生命周期，副本经 WriteFileDescriptor 转交
-        outFd = dup(fd);
-        if (outFd < 0) {
-            NETNATIVE_LOGE("dup failed, errno=%{public}d", errno);
-            tproxyTable_.erase(tproxyId);
-            close(fd);
-            tproxyId = 0;
-            return NETMANAGER_ERR_TPROXY_FD_TRANSFER;
-        }
-    }
-
-    NETNATIVE_LOGI("TproxySocketOpen ok: id=%{public}d port=%{public}u family=%{public}u",
-                   tproxyId, port, family);
+    NETNATIVE_LOGI("TproxySocketOpen ok: id=%{public}d port=%{public}u family=%{public}u uid=%{public}u",
+                   tproxyId, port, family, static_cast<uint32_t>(callerUid));
     return NETMANAGER_SUCCESS;
 }
 
 int32_t TproxySocketManager::TproxySocketClose(int32_t tproxyId)
 {
+    const uid_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = tproxyTable_.find(tproxyId);
     if (it == tproxyTable_.end()) {
@@ -213,9 +291,25 @@ int32_t TproxySocketManager::TproxySocketClose(int32_t tproxyId)
         NETNATIVE_LOGW("TproxySocketClose id=%{public}d not found, treat as success", tproxyId);
         return NETMANAGER_SUCCESS;
     }
+    // 归属校验：只允许创建者关闭，防按可枚举 tproxyId 误关他人监听 socket
+    if (it->second.uid != callerUid) {
+        NETNATIVE_LOGE("TproxySocketClose id=%{public}d owner=%{public}u caller=%{public}u denied",
+                       tproxyId, static_cast<uint32_t>(it->second.uid), static_cast<uint32_t>(callerUid));
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
     close(it->second.fd);
     tproxyTable_.erase(it);
     NETNATIVE_LOGI("TproxySocketClose ok: id=%{public}d", tproxyId);
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t TproxySocketManager::TproxySocketCloseAll()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto &entry : tproxyTable_) {
+        close(entry.second.fd);
+    }
+    tproxyTable_.clear();
     return NETMANAGER_SUCCESS;
 }
 

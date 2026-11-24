@@ -228,6 +228,7 @@ private:
 
     int32_t CmdTproxySocketOpen(MessageParcel &data, MessageParcel &reply);
     int32_t CmdTproxySocketClose(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdTproxySocketCloseAll(MessageParcel &data, MessageParcel &reply);
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     int32_t CmdNfqOpen(MessageParcel &data, MessageParcel &reply);

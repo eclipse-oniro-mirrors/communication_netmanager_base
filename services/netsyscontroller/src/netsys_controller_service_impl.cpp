@@ -1306,12 +1306,39 @@ int32_t NetsysControllerServiceImpl::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx
 int32_t NetsysControllerServiceImpl::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                                                       int32_t &fd)
 {
+    tproxyId = -1;
+    fd = -1;
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketOpen netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
     return netsysClient_->TproxySocketOpen(port, family, tproxyId, fd);
 }
 
 int32_t NetsysControllerServiceImpl::TproxySocketClose(int32_t tproxyId)
 {
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketClose netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
     return netsysClient_->TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysControllerServiceImpl::TproxySocketCloseAll()
+{
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketCloseAll netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysClient_->TproxySocketCloseAll();
+}
+
+uint64_t NetsysControllerServiceImpl::GetTproxyBackendGeneration() const
+{
+    if (netsysClient_ == nullptr) {
+        return 0;
+    }
+    return netsysClient_->GetTproxyBackendGeneration();
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

@@ -2240,6 +2240,8 @@ HWTEST_F(NetsysControllerTest, TproxySocketOpenClose001, TestSize.Level1)
     EXPECT_EQ(netsysController->TproxySocketOpen(60123, AF_INET, tproxyId, fd),
               NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
     EXPECT_EQ(netsysController->TproxySocketClose(1), NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(netsysController->TproxySocketCloseAll(), NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(netsysController->GetTproxyBackendGeneration(), 0u);
 
     auto service = sptr<NetsysControllerServiceImpl>::MakeSptr();
     service->netsysClient_->netsysNativeService_ = mockNetsysService_;
@@ -2255,6 +2257,14 @@ HWTEST_F(NetsysControllerTest, TproxySocketOpenClose001, TestSize.Level1)
     EXPECT_CALL(*mockNetsysService_, TproxySocketClose(7))
         .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
     EXPECT_EQ(netsysController->TproxySocketClose(7), NetManagerStandard::NETMANAGER_SUCCESS);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketCloseAll())
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(netsysController->TproxySocketCloseAll(), NetManagerStandard::NETMANAGER_SUCCESS);
+    service->netsysClient_->backendGeneration_.store(9, std::memory_order_release);
+    EXPECT_EQ(netsysController->GetTproxyBackendGeneration(), 9u);
+    service->netsysClient_ = nullptr;
+    EXPECT_EQ(service->GetTproxyBackendGeneration(), 0u);
 }
 
 /**

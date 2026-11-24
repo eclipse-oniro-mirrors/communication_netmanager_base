@@ -237,6 +237,7 @@ public:
     int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                              int32_t &fd) override;
     int32_t TproxySocketClose(int32_t tproxyId) override;
+    int32_t TproxySocketCloseAll() override;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NfqCtx> NfqOpen() override;
     int32_t NfqClose(sptr<NfqCtx> &ctx) override;

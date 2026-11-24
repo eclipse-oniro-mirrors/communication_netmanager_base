@@ -682,14 +682,13 @@ int32_t ReadFromChildProcess(const int32_t *pipeFd, pid_t childPid, std::string 
 }
 
 namespace {
-/* 最近一次 ForkExec 子进程退出码，供 ForkExecWithExitCode 读取。
- * thread_local 保证 FFRT 并发 fork 时互不串扰；-1 表示未取到有效状态。 */
-thread_local int32_t g_lastChildExitCode = -1;
+constexpr int32_t CHILD_SIGNAL_EXIT_CODE_BASE = 128;
 } // namespace
 
-/* 等待子进程退出并记录退出码到 g_lastChildExitCode。
- * 超时/pid 异常返回 NETMANAGER_ERROR；子进程非 0 退出仍算成功返回，退出码供上层判断。 */
-static int32_t WaitChildProcessExit(pid_t childPid)
+/* 等待子进程退出，退出码经 exitCode 直接传出，不依赖全局态。
+ * 本函数只反映「等待/回收是否成功」，不解释命令成败：超时或 pid 异常返回 NETMANAGER_ERROR，
+ * 否则返回 NETMANAGER_SUCCESS，命令退出码由 exitCode 单独传出，由上层按语义映射。 */
+static int32_t WaitChildProcessExit(pid_t childPid, int32_t *exitCode)
 {
     int status = 0;
     pid_t pidRet;
@@ -715,18 +714,26 @@ static int32_t WaitChildProcessExit(pid_t childPid)
         NETMGR_LOG_E("waitpid[%{public}d] failed, pidRet:%{public}d", childPid, pidRet);
         return NETMANAGER_ERROR;
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        // child process abnormal exit
-        NETMGR_LOG_E("child process abnormal exit, status:%{public}d", status);
-        g_lastChildExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    } else {
-        g_lastChildExitCode = 0;
+    int32_t code = -1;
+    if (WIFEXITED(status)) {
+        code = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        code = CHILD_SIGNAL_EXIT_CODE_BASE + WTERMSIG(status);
+    }
+    if (exitCode != nullptr) {
+        *exitCode = code;
+    }
+    if (code != 0) {
+        // 信号终止时 exitCode=128+signal，日志可同时保留原始 status 与可辨识的退出码。
+        NETMGR_LOG_E("child process abnormal exit, status:%{public}d, exitCode:%{public}d", status, code);
     }
     NETMGR_LOG_I("waitpid %{public}d done", childPid);
     return NETMANAGER_SUCCESS;
 }
 
-int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childPid, std::string *out)
+/* 非导出共享实现：回收管道、读取输出并等待子进程；退出码经 exitCode 传出，不影响返回值。 */
+static int32_t ForkExecParentProcessInternal(const int32_t *pipeFd, int32_t count, pid_t childPid,
+                                             std::string *out, int32_t *exitCode)
 {
     if (count != PIPE_FD_NUM) {
         NETMGR_LOG_E("fork exec parent process failed");
@@ -739,6 +746,8 @@ int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childP
         int32_t res = ReadFromChildProcess(pipeFd, childPid, out);
         if (res != NETMANAGER_SUCCESS) {
             close(pipeFd[PIPE_OUT]);
+            // 读子进程输出失败也必须回收子进程，否则泄漏为 zombie；此处保留原始读错误码返回。
+            (void)WaitChildProcessExit(childPid, nullptr);
             return res;
         }
     }
@@ -746,12 +755,27 @@ int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childP
     if (close(pipeFd[PIPE_OUT]) != 0) {
         NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
     }
-    return WaitChildProcessExit(childPid);
+    return WaitChildProcessExit(childPid, exitCode);
 }
 
-int32_t ForkExec(const std::string &command, std::string *out)
+/* 保持既有导出符号与签名；恢复旧语义：子进程非 0 退出返回 NETMANAGER_ERROR。
+ * 需要退出码明细的调用方使用 ForkExecWithExitCode。 */
+int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childPid, std::string *out)
 {
-    g_lastChildExitCode = -1;
+    int32_t exitCode = -1;
+    int32_t ret = ForkExecParentProcessInternal(pipeFd, count, childPid, out, &exitCode);
+    if (ret != NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    return (exitCode == 0) ? NETMANAGER_SUCCESS : NETMANAGER_ERROR;
+}
+
+/* 非导出共享实现：fork/exec 命令并回收子进程；exitCode 传出退出码（-1 表示未取到）。 */
+static int32_t ForkExecInternal(const std::string &command, std::string *out, int32_t *exitCode)
+{
+    if (exitCode != nullptr) {
+        *exitCode = -1;
+    }
     const std::vector<std::string> cmd = Split(command, CMD_SEP);
     std::vector<const char *> args = FormatCmd(cmd);
     int32_t pipeFd[PIPE_FD_NUM] = {0};
@@ -769,19 +793,26 @@ int32_t ForkExec(const std::string &command, std::string *out)
     if (pid == 0) {
         ForkExecChildProcess(pipeFd, PIPE_FD_NUM, args);
         return NETMANAGER_SUCCESS;
-    } else {
-        NETMGR_LOG_I("ForkDone %{public}d", pid);
-        return ForkExecParentProcess(pipeFd, PIPE_FD_NUM, pid, out);
     }
+    NETMGR_LOG_I("ForkDone %{public}d", pid);
+    return ForkExecParentProcessInternal(pipeFd, PIPE_FD_NUM, pid, out, exitCode);
+}
+
+/* 旧契约：子进程非 0 退出视为命令执行失败，返回 NETMANAGER_ERROR；
+ * 需要退出码明细的调用方使用 ForkExecWithExitCode。 */
+int32_t ForkExec(const std::string &command, std::string *out)
+{
+    int32_t exitCode = -1;
+    int32_t ret = ForkExecInternal(command, out, &exitCode);
+    if (ret != NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    return (exitCode == 0) ? NETMANAGER_SUCCESS : NETMANAGER_ERROR;
 }
 
 int32_t ForkExecWithExitCode(const std::string &command, std::string *out, int32_t *exitCode)
 {
-    int32_t ret = ForkExec(command, out);
-    if (exitCode != nullptr) {
-        *exitCode = g_lastChildExitCode;
-    }
-    return ret;
+    return ForkExecInternal(command, out, exitCode);
 }
 
 bool IsValidDomain(const std::string &domain)

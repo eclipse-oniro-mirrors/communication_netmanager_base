@@ -513,6 +513,8 @@ void NetsysNativeServiceStub::InitTproxyInterfaceMap()
         &NetsysNativeServiceStub::CmdTproxySocketOpen;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE)] =
         &NetsysNativeServiceStub::CmdTproxySocketClose;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE_ALL)] =
+        &NetsysNativeServiceStub::CmdTproxySocketCloseAll;
 }
 
 #ifdef FEATURE_ENTERPRISE_ROUTE_CUSTOM
@@ -3410,6 +3412,11 @@ int32_t NetsysNativeServiceStub::CmdNfqPktVerdictMark(MessageParcel &data, Messa
 
 int32_t NetsysNativeServiceStub::CmdTproxySocketOpen(MessageParcel &data, MessageParcel &reply)
 {
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdTproxySocketOpen CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
     uint16_t port = 0;
     uint8_t family = 0;
     if (!data.ReadUint16(port) || !data.ReadUint8(family)) {
@@ -3449,12 +3456,32 @@ int32_t NetsysNativeServiceStub::CmdTproxySocketOpen(MessageParcel &data, Messag
 
 int32_t NetsysNativeServiceStub::CmdTproxySocketClose(MessageParcel &data, MessageParcel &reply)
 {
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdTproxySocketClose CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
     int32_t tproxyId = 0;
     if (!data.ReadInt32(tproxyId)) {
         NETNATIVE_LOGE("CmdTproxySocketClose read tproxyId failed");
         return ERR_FLATTEN_OBJECT;
     }
     int32_t ret = TproxySocketClose(tproxyId);
+    if (!reply.WriteInt32(ret)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeServiceStub::CmdTproxySocketCloseAll(MessageParcel &data, MessageParcel &reply)
+{
+    (void)data;
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdTproxySocketCloseAll CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
+    int32_t ret = TproxySocketCloseAll();
     if (!reply.WriteInt32(ret)) {
         return ERR_FLATTEN_OBJECT;
     }

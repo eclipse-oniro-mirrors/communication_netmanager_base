@@ -48,6 +48,7 @@
 // 私有资源表 tproxyTable_，TEST_F 派生用例类走 fixture 的公共 helper 间接访问。
 #include "tproxy_socket_manager.h"
 
+#include "ipc_skeleton.h"
 #include "net_manager_constants.h"
 
 namespace OHOS {
@@ -60,6 +61,12 @@ constexpr uint16_t TEST_PORT_V6 = 39001;
 constexpr int32_t INVALID_TPROXY_ID = 999999;
 constexpr int32_t INVALID_FD = -1;
 constexpr uint8_t INVALID_FAMILY = 99;
+
+/* 当前线程的调用方 uid（非 binder 线程返回进程 uid），与生产 Close 归属校验口径一致 */
+uid_t CallingUid()
+{
+    return IPCSkeleton::GetCallingUid();
+}
 
 /* 取内核实际分配的端口（bind 0 后），失败返回 0 */
 uint16_t GetBoundPort(int32_t fd, bool isV6)
@@ -128,6 +135,26 @@ public:
     static std::map<int32_t, TproxySocketInfo> &GetTproxyTable()
     {
         return TproxySocketManager::GetInstance().tproxyTable_;
+    }
+
+    static int32_t GetNextTproxyId()
+    {
+        return TproxySocketManager::GetInstance().nextTproxyId_;
+    }
+
+    static size_t GetMaxTotal()
+    {
+        return TproxySocketManager::MAX_TPROXY_SOCKET_NUM;
+    }
+
+    static size_t GetMaxPerUid()
+    {
+        return TproxySocketManager::MAX_TPROXY_SOCKET_NUM_PER_UID;
+    }
+
+    static void SetNextTproxyId(int32_t id)
+    {
+        TproxySocketManager::GetInstance().nextTproxyId_ = id;
     }
 
     void SetUp() override
@@ -231,6 +258,7 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen005, TestSize.Level1)
     EXPECT_EQ(GetTproxyTable()[tproxyId].fd >= 0, true);
     EXPECT_EQ(GetTproxyTable()[tproxyId].port, TEST_PORT);
     EXPECT_EQ(GetTproxyTable()[tproxyId].family, AF_INET);
+    EXPECT_EQ(GetTproxyTable()[tproxyId].uid, CallingUid());
     EXPECT_NE(fd, GetTproxyTable()[tproxyId].fd);  // 交给调用方的是 dup 副本
 
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
@@ -257,6 +285,7 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpen006, TestSize.Level1)
     ASSERT_EQ(GetTproxyTable().count(tproxyId), 1UL);
     EXPECT_EQ(GetTproxyTable()[tproxyId].family, AF_INET6);
     EXPECT_EQ(GetTproxyTable()[tproxyId].port, TEST_PORT_V6);
+    EXPECT_EQ(GetTproxyTable()[tproxyId].uid, CallingUid());
 
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
     EXPECT_TRUE(GetTproxyTable().empty());
@@ -320,9 +349,10 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketClose004, TestSize.Level1)
     ASSERT_GE(fd, 0);
     ScopedFd fdGuard(fd);
     TproxySocketInfo info;
-    int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET, info);
-    fdGuard.Release();  // fd 已移交资源表，由 Close/ResetTable 释放
+    int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET, CallingUid(), info);
+    ASSERT_GT(tproxyId, 0);
     ASSERT_EQ(GetTproxyTable().count(tproxyId), 1UL);
+    fdGuard.Release();  // fd 已移交资源表，由 Close/ResetTable 释放
 
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
     EXPECT_TRUE(GetTproxyTable().empty());
@@ -341,9 +371,10 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketClose003, TestSize.Level1)
     ASSERT_GE(fd, 0);
     ScopedFd fdGuard(fd);
     TproxySocketInfo info;
-    int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET, info);
-    fdGuard.Release();  // fd 已移交资源表，由 Close/ResetTable 释放
+    int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET, CallingUid(), info);
+    ASSERT_GT(tproxyId, 0);
     ASSERT_EQ(GetTproxyTable().count(tproxyId), 1UL);
+    fdGuard.Release();  // fd 已移交资源表，由 Close/ResetTable 释放
 
     std::vector<std::thread> threads;
     std::vector<int32_t> results(4, -1);
@@ -363,6 +394,39 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketClose003, TestSize.Level1)
 }
 
 /**
+ * @tc.name: TproxySocketCloseAll001
+ * @tc.desc: CloseAll 关闭全部原始 fd、清表且可重复调用，不重置 nextTproxyId_
+ */
+HWTEST_F(TproxySocketManagerTest, TproxySocketCloseAll001, TestSize.Level1)
+{
+    auto &mgr = TproxySocketManager::GetInstance();
+    EXPECT_EQ(mgr.TproxySocketCloseAll(), NETMANAGER_SUCCESS);
+
+    int32_t fd1 = socket(AF_INET, SOCK_DGRAM, 0);
+    int32_t fd2 = socket(AF_INET, SOCK_DGRAM, 0);
+    ScopedFd fdGuard1(fd1);
+    ScopedFd fdGuard2(fd2);
+    ASSERT_GE(fd1, 0);
+    ASSERT_GE(fd2, 0);
+    TproxySocketInfo info1;
+    TproxySocketInfo info2;
+    int32_t id1 = mgr.RegisterSocketLocked(fd1, TEST_PORT, AF_INET, CallingUid(), info1);
+    int32_t id2 = mgr.RegisterSocketLocked(fd2, TEST_PORT_V6, AF_INET, CallingUid(), info2);
+    fdGuard1.Release();
+    fdGuard2.Release();
+    ASSERT_EQ(GetTproxyTable().size(), 2UL);
+
+    EXPECT_EQ(mgr.TproxySocketCloseAll(), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(GetTproxyTable().empty());
+    EXPECT_EQ(fcntl(fd1, F_GETFD), -1);
+    EXPECT_EQ(fcntl(fd2, F_GETFD), -1);
+    EXPECT_EQ(GetNextTproxyId(), id2 + 1);
+    EXPECT_NE(id2, id1);
+    EXPECT_EQ(mgr.TproxySocketCloseAll(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(GetNextTproxyId(), id2 + 1);
+}
+
+/**
  * @tc.name: RegisterSocketLocked001
  * @tc.desc: 资源表登记：id 自增、fd/port/family 正确写入
  */
@@ -370,15 +434,16 @@ HWTEST_F(TproxySocketManagerTest, RegisterSocketLocked001, TestSize.Level1)
 {
     auto &mgr = TproxySocketManager::GetInstance();
     TproxySocketInfo info1;
-    int32_t id1 = mgr.RegisterSocketLocked(10, 39000, AF_INET, info1);
+    int32_t id1 = mgr.RegisterSocketLocked(10, 39000, AF_INET, CallingUid(), info1);
     EXPECT_GT(id1, 0);
     EXPECT_EQ(info1.tproxyId, id1);
     EXPECT_EQ(info1.fd, 10);
     EXPECT_EQ(info1.port, 39000);
     EXPECT_EQ(info1.family, AF_INET);
+    EXPECT_EQ(info1.uid, CallingUid());
 
     TproxySocketInfo info2;
-    int32_t id2 = mgr.RegisterSocketLocked(11, 39001, AF_INET6, info2);
+    int32_t id2 = mgr.RegisterSocketLocked(11, 39001, AF_INET6, CallingUid(), info2);
     EXPECT_EQ(id2, id1 + 1);
     EXPECT_EQ(GetTproxyTable().size(), 2UL);
     EXPECT_EQ(GetTproxyTable()[id2].family, AF_INET6);
@@ -394,7 +459,8 @@ HWTEST_F(TproxySocketManagerTest, RegisterSocketLocked002, TestSize.Level1)
     std::vector<int32_t> ids;
     for (int32_t i = 0; i < 5; i++) {
         TproxySocketInfo info;
-        ids.push_back(mgr.RegisterSocketLocked(20 + i, static_cast<uint16_t>(39100 + i), AF_INET, info));
+        ids.push_back(mgr.RegisterSocketLocked(20 + i, static_cast<uint16_t>(39100 + i), AF_INET,
+                                               CallingUid(), info));
     }
     for (size_t i = 1; i < ids.size(); i++) {
         EXPECT_EQ(ids[i], ids[i - 1] + 1);
@@ -402,6 +468,28 @@ HWTEST_F(TproxySocketManagerTest, RegisterSocketLocked002, TestSize.Level1)
     EXPECT_EQ(GetTproxyTable().size(), ids.size());
     EXPECT_EQ(GetTproxyTable()[ids.front()].fd, 20);
     EXPECT_EQ(GetTproxyTable()[ids.back()].fd, 24);
+}
+
+/**
+ * @tc.name: RegisterSocketLocked003
+ * @tc.desc: nextTproxyId_ 回绕与现存表项冲突时拒绝覆盖，返回 -1 且原表项保持不变
+ */
+HWTEST_F(TproxySocketManagerTest, RegisterSocketLocked003, TestSize.Level1)
+{
+    auto &mgr = TproxySocketManager::GetInstance();
+    SetNextTproxyId(5);
+    TproxySocketInfo occupied;
+    const int32_t occupiedId = mgr.RegisterSocketLocked(-1, TEST_PORT, AF_INET, CallingUid(), occupied);
+    ASSERT_EQ(occupiedId, 5);
+    ASSERT_EQ(GetTproxyTable().size(), 1UL);
+
+    // 人为回绕 nextTproxyId_ 到已占用 id，触发冲突
+    SetNextTproxyId(occupiedId);
+    TproxySocketInfo conflict;
+    EXPECT_EQ(mgr.RegisterSocketLocked(-1, TEST_PORT_V6, AF_INET6, CallingUid(), conflict), -1);
+    EXPECT_EQ(GetTproxyTable().size(), 1UL);                     // 未新增、未覆盖
+    EXPECT_EQ(GetTproxyTable()[occupiedId].port, TEST_PORT);     // 原表项保持
+    EXPECT_EQ(GetTproxyTable()[occupiedId].family, AF_INET);     // 未被新族覆盖
 }
 
 /**
@@ -537,6 +625,69 @@ HWTEST_F(TproxySocketManagerTest, TproxySocketOpenClose001, TestSize.Level1)
     // 原件已关闭：对已关闭 fd 做 fcntl 应失败
     EXPECT_EQ(fcntl(innerFd, F_GETFD), -1);
     EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.name: TproxySocketClose005
+ * @tc.desc: 非创建者按可枚举 tproxyId 关闭他人 socket 被拒绝，表项与 fd 均保留
+ */
+HWTEST_F(TproxySocketManagerTest, TproxySocketClose005, TestSize.Level1)
+{
+    auto &mgr = TproxySocketManager::GetInstance();
+    int32_t fd = socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(fd, 0);
+    ScopedFd fdGuard(fd);
+    TproxySocketInfo info;
+    // 归属记为他人 uid，模拟跨调用方关闭
+    int32_t tproxyId = mgr.RegisterSocketLocked(fd, TEST_PORT, AF_INET,
+                                                static_cast<uid_t>(CallingUid() + 1), info);
+    ASSERT_GT(tproxyId, 0);
+    fdGuard.Release();  // fd 已移交资源表
+
+    EXPECT_EQ(mgr.TproxySocketClose(tproxyId), NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(GetTproxyTable().count(tproxyId), 1UL);  // 表项未删除
+    EXPECT_NE(fcntl(fd, F_GETFD), -1);                  // fd 未被关闭
+}
+
+/**
+ * @tc.name: TproxySocketOpen008
+ * @tc.desc: 单 uid 并发数达上限时 Open 返回资源耗尽，不创建 socket、不改出参
+ */
+HWTEST_F(TproxySocketManagerTest, TproxySocketOpen008, TestSize.Level1)
+{
+    auto &mgr = TproxySocketManager::GetInstance();
+    for (size_t i = 0; i < GetMaxPerUid(); i++) {
+        TproxySocketInfo info;
+        mgr.RegisterSocketLocked(-1, TEST_PORT, AF_INET, CallingUid(), info);
+    }
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(mgr.TproxySocketOpen(TEST_PORT, AF_INET, tproxyId, fd),
+        NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+    EXPECT_EQ(GetTproxyTable().size(), GetMaxPerUid());
+}
+
+/**
+ * @tc.name: TproxySocketOpen009
+ * @tc.desc: 全局并发数达上限时 Open 返回资源耗尽（配额由其他 uid 占满）
+ */
+HWTEST_F(TproxySocketManagerTest, TproxySocketOpen009, TestSize.Level1)
+{
+    auto &mgr = TproxySocketManager::GetInstance();
+    const uid_t otherUid = static_cast<uid_t>(CallingUid() + 1);
+    for (size_t i = 0; i < GetMaxTotal(); i++) {
+        TproxySocketInfo info;
+        mgr.RegisterSocketLocked(-1, TEST_PORT, AF_INET, otherUid, info);
+    }
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(mgr.TproxySocketOpen(TEST_PORT, AF_INET, tproxyId, fd),
+        NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+    EXPECT_EQ(GetTproxyTable().size(), GetMaxTotal());
 }
 
 } // namespace NetManagerStandard

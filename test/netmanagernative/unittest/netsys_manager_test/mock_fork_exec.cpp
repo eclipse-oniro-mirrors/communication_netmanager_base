@@ -14,14 +14,14 @@
  */
 
 /*
- * 通过 -Wl,--wrap 替换 CommonUtils::ForkExecWithExitCode 的真实实现，
- * 让 UT 可以注入 exitCode 和伪造 stdout，从而在不修改任何产品代码的情况下
- * 覆盖 ExecuteCommandForResult 的所有分支（成功 / fork 失败 / exitCode 非 0）。
+ * 利用 -Wl,--wrap 替换 CommonUtils::ForkExecWithExitCode，
+ * 让 UT 可以注入 exitCode 和伪造 stdout，覆盖 ExecuteCommandForResult
+ * 的所有分支（成功 / fork 失败 / exitCode 非 0），与设备网卡解耦。
  *
- * 使用方式：
- *   SetUp()   SetMockForkExecWithExitCode(handler);
- *   TearDown() ClearMockForkExecWithExitCode();
- *   handler 签名：int32_t(const std::string &, std::string *, int32_t *)
+ * 实现模式参考同目录 netsys_native_service_test.cpp：
+ *   使用 __asm__ 别名让链接器层面出现 __wrap_ / __real_ 符号，
+ *   但 C++ 层面函数名保持普通风格，避免触发 G.EXP01 / G.NAM.03
+ *   保留标识符和命名风格静态检查规则。
  */
 
 #include <functional>
@@ -41,29 +41,39 @@ static MockForkExecFn g_mockForkExec;
 } // namespace NetManagerStandard
 } // namespace OHOS
 
-/* --------- --wrap 重定向入口 ---------
- * 以下符号名来自 OpenHarmony 编译环境（libc++）：
- *   _ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCodeERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi
- * BUILD.gn 中通过 -Wl,--wrap=<这个符号> 把调用重定向到这里。 */
-extern "C++" {
+/* --------- 链接器 --wrap 符号别名 ---------
+ * 以下 mangled 名来自 OpenHarmony 编译环境（libc++）：
+ *   _ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCode...PS8_Pi
+ * BUILD.gn 通过 -Wl,--wrap=<这个符号> 把调用重定向到 __wrap_，
+ * 本文件用 __asm__ 别名让普通 C 函数 WrapForkExecWithExitCode
+ * 在链接时变成 __wrap_ZN...，RealForkExecWithExitCode 变成 __real_ZN...。
+ */
+extern "C" {
+/* 注意：这里用 extern "C" 声明 C 链接，
+ * 否则 C++ name mangling 会让 asm 别名指向错误符号。 */
+int32_t RealForkExecWithExitCode(const std::string &command,
+    std::string *out, int32_t *exitCode)
+    __asm__("__real__ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCode"
+        "ERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi");
 
-/* 注意：函数体里不能用 C++ 函数调用声明，否则符号会变；
- * 直接用 mangled 名调用 __real__ 版本。 */
-int32_t __wrap__ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCodeERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi(
-    const std::string &command, std::string *out, int32_t *exitCode)
+int32_t WrapForkExecWithExitCode(const std::string &command,
+    std::string *out, int32_t *exitCode)
+    __asm__("__wrap__ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCode"
+        "ERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi");
+
+} // extern "C"
+
+/* --------- __wrap 实现 --------- */
+int32_t WrapForkExecWithExitCode(const std::string &command,
+    std::string *out, int32_t *exitCode)
 {
     auto &mockHandler = OHOS::NetManagerStandard::CommonUtils::g_mockForkExec;
     if (mockHandler) {
         return mockHandler(command, out, exitCode);
     }
     /* 没有注册 mock，直接转发到真实实现。 */
-    extern int32_t __real__ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCodeERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi(
-        const std::string &, std::string *, int32_t *);
-    return __real__ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCodeERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi(
-        command, out, exitCode);
+    return RealForkExecWithExitCode(command, out, exitCode);
 }
-
-} // extern "C++"
 
 /* --------- 供测试用例使用的设置 / 清理接口 --------- */
 void SetMockForkExecWithExitCode(OHOS::NetManagerStandard::CommonUtils::MockForkExecFn handler)

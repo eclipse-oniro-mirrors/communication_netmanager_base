@@ -225,6 +225,7 @@ ohos_unittest("netsys_native_manager_netsys_native_service_test") {
   branch_protector_ret = "pac_ret"
 
   sources = [
+    "$NETMANAGER_BASE_ROOT/test/commonduplicatedcode/common_mock_netmanager_permission.cpp",
     "netsys_native_service_test.cpp",
     "tproxy_socket_manager_test.cpp",
     "tproxy_stub_test.cpp",

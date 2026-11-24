@@ -1157,6 +1157,8 @@ public:
     virtual int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                                      int32_t &fd) = 0;
     virtual int32_t TproxySocketClose(int32_t tproxyId) = 0;
+    virtual int32_t TproxySocketCloseAll() = 0;
+    virtual uint64_t GetTproxyBackendGeneration() const = 0;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     virtual sptr<NetsysNative::NfqCtx> NfqOpen() = 0;
     virtual int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx) = 0;

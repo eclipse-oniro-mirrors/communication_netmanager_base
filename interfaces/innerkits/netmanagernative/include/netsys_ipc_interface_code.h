@@ -183,6 +183,7 @@ enum class NetsysInterfaceCode {
     NETSYS_SET_PRESET_DOMAINS,
     NETSYS_TPROXY_SOCKET_OPEN,
     NETSYS_TPROXY_SOCKET_CLOSE,
+    NETSYS_TPROXY_SOCKET_CLOSE_ALL,
 };
 
 enum class NotifyInterfaceCode {

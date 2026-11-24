@@ -17,6 +17,7 @@
 #define NETSYS_NATIVE_CLIENT_H
 
 #include <linux/if.h>
+#include <atomic>
 #include <memory>
 #include <netdb.h>
 #include <string>
@@ -1104,6 +1105,8 @@ public:
     int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                              int32_t &fd);
     int32_t TproxySocketClose(int32_t tproxyId);
+    int32_t TproxySocketCloseAll();
+    uint64_t GetTproxyBackendGeneration() const;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NetsysNative::NfqCtx> NfqOpen();
     int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx);
@@ -1140,6 +1143,7 @@ private:
     uint32_t dnsReportTimeStep = 500;
     sptr<OHOS::NetsysNative::INetsysService> netsysNativeService_ = nullptr;
     sptr<IRemoteObject::DeathRecipient> deathRecipient_ = nullptr;
+    std::atomic<uint64_t> backendGeneration_{1};
     std::list<sptr<NetsysControllerCallback>> cbObjects_;
     std::list<sptr<NetsysDnsReportCallback>> cbDnsReportObjects_;
     std::list<sptr<NetsysDnsQueryReportCallback>> cbDnsQueryReportObjects_;

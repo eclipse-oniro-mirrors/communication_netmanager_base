@@ -87,6 +87,19 @@ constexpr int32_t MIN_FILED_NUM = 8;
 constexpr int32_t MAX_FILED_NUM = 9;
 constexpr int32_t UNIX_MIN_FILED_NUM = 6;
 constexpr int32_t UNIX_MAX_FILED_NUM = 12;
+
+/* ip/ifconfig 清理类命令：删除/刷新不存在的规则时非 0 退出是幂等清理常态。 */
+constexpr const char *CLEANUP_CMD_TOKENS[] = {" del", " delete", " flush", " remove"};
+
+bool IsCleanupCommand(const std::string &command)
+{
+    for (const char *token : CLEANUP_CMD_TOKENS) {
+        if (command.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 NetDiagWrapper::NetDiagWrapper() {}
@@ -337,6 +350,12 @@ int32_t NetDiagWrapper::ExecuteCommandForResult(const std::string &command, std:
         return NETMANAGER_ERR_INTERNAL;
     }
     if (exitCode != 0) {
+        if (IsCleanupCommand(command)) {
+            // 删除/刷新不存在的规则时非 0 退出是幂等清理常态，不判失败，避免存量调用方行为回归。
+            NETNATIVE_LOGW("Cleanup command:[%{public}s] exitCode:%{public}d, treated as success",
+                           command.c_str(), exitCode);
+            return NETMANAGER_SUCCESS;
+        }
         NETNATIVE_LOGE("Execute command:[%{public}s] exitCode:%{public}d", command.c_str(), exitCode);
         return NETMANAGER_ERR_INTERNAL;
     }

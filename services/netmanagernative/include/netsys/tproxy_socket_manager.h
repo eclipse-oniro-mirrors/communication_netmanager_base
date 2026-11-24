@@ -42,18 +42,21 @@
 #ifndef TPROXY_SOCKET_MANAGER_H
 #define TPROXY_SOCKET_MANAGER_H
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <sys/types.h>
 
 namespace OHOS {
 namespace NetManagerStandard {
 
 struct TproxySocketInfo {
-    int32_t tproxyId = 0;   // 资源表键，自增分配
+    int32_t tproxyId = -1;  // 资源表键，自增分配（从 1 起）；-1 为全链路统一无效哨兵，0 不作为失效值
     int32_t fd = -1;        // base 持有的原始 fd（Close 时释放）
     uint16_t port = 0;      // 实际绑定端口（由 ext 分配后传入）
     uint8_t family = 0;     // socket 族：AF_INET / AF_INET6（按族单建）
+    uid_t uid = 0;          // 创建者 uid，用于资源配额归属记账与 Close 归属校验
 };
 
 /**
@@ -71,6 +74,7 @@ public:
      * AF_INET6 路径：socket(AF_INET6) → IPV6_TRANSPARENT → IPV6_ORIGDSTADDR
      *                → IPV6_V6ONLY=1 → bind([::]:port)。
      * family 非 AF_INET/AF_INET6 或 port==0 返回参数错误。
+     * 全局或单 uid 并发数超限返回 NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED。
      * @param port    监听端口（ext 侧 TproxyResourceAllocator 分配，必填）
      * @param family  socket 族，AF_INET / AF_INET6（按首条 UDP 规则的 dstIp 声明）
      * @param tproxyId [out] 资源表键
@@ -79,8 +83,12 @@ public:
     int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                              int32_t &outFd);
 
-    /** 关闭 socket（幂等：不存在的 tproxyId 返回成功，防 double close 误伤复用 fd） */
+    /** 关闭 socket（幂等：不存在的 tproxyId 返回成功，防 double close 误伤复用 fd；
+     *  非创建者调用返回 NETMANAGER_ERR_PERMISSION_DENIED，防跨调用方误关） */
     int32_t TproxySocketClose(int32_t tproxyId);
+
+    /** 关闭并清空全部 socket（幂等，不重置 nextTproxyId_） */
+    int32_t TproxySocketCloseAll();
 
     /**
      * 以下为无状态辅助方法：内部实现与白盒测试复用，无锁、无状态成员读写。
@@ -88,7 +96,8 @@ public:
      */
     int32_t CreateTransparentSocket(uint8_t family);
     int32_t BindSpecific(int32_t fd, uint8_t family, uint16_t port);
-    int32_t RegisterSocketLocked(int32_t fd, uint16_t port, uint8_t family,
+    /** 登记 socket（调用方须持锁）；id 回绕冲突时拒绝覆盖并返回 -1，fd 由调用方释放 */
+    int32_t RegisterSocketLocked(int32_t fd, uint16_t port, uint8_t family, uid_t uid,
                                  TproxySocketInfo &info);
 
     // 白盒访问 tproxyTable_/nextTproxyId_ 状态成员（fixture 经此声明访问）。
@@ -100,6 +109,28 @@ private:
     ~TproxySocketManager() = default;
     TproxySocketManager(const TproxySocketManager &) = delete;
     TproxySocketManager &operator=(const TproxySocketManager &) = delete;
+
+    /**
+     * 资源配额自检（调用方必须持有 mutex_）。
+     * 全局并发数或单 uid 并发数任一达到上限返回
+     * NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED，防止单个调用方循环 Open 耗尽进程 fd/端口。
+     */
+    int32_t CheckResourceLimitLocked(uid_t uid) const;
+
+    /** 加锁做资源配额自检（Open 入口提前拒绝，避免无谓的特权 socket 分配） */
+    int32_t CheckResourceLimit(uid_t uid);
+
+    /** 持锁登记 socket 并 dup 一份给调用方；失败时清理登记，fd 由调用方负责关闭 */
+    int32_t RegisterOpenedSocket(int32_t fd, uint16_t port, uint8_t family, uid_t uid,
+                                 int32_t &tproxyId, int32_t &outFd);
+
+    /** 创建透明 socket 并绑定指定端口（失败时关闭 fd 并置 -1） */
+    int32_t CreateBoundSocket(uint8_t family, uint16_t port, int32_t &fd);
+
+    // 全局并发 socket 上限，兜底 netsysnative 进程 fd 与端口资源
+    static constexpr size_t MAX_TPROXY_SOCKET_NUM = 256;
+    // 单 uid 并发 socket 上限，防止单一调用方独占全局配额
+    static constexpr size_t MAX_TPROXY_SOCKET_NUM_PER_UID = 32;
 
     std::mutex mutex_;
     std::map<int32_t, TproxySocketInfo> tproxyTable_;

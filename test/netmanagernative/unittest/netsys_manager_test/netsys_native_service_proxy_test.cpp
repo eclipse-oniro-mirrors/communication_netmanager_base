@@ -1237,6 +1237,12 @@ public:
             if (writeResult) {
                 reply.WriteInt32(result);
             }
+        } else if (code == static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE_ALL)) {
+            EXPECT_EQ(data.ReadInterfaceToken(), INetsysService::GetDescriptor());
+            closeAllPayloadBytes = data.GetReadableBytes();
+            if (writeResult) {
+                reply.WriteInt32(result);
+            }
         }
         return ERR_NONE;
     }
@@ -1245,6 +1251,7 @@ public:
     uint16_t port = 0;
     uint8_t family = 0;
     int32_t closeId = 0;
+    size_t closeAllPayloadBytes = 0;
     int32_t result = NetManagerStandard::NETMANAGER_SUCCESS;
     int32_t tproxyId = TPROXY_TEST_ID;
     int32_t fd = -1;
@@ -1420,6 +1427,17 @@ HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketClose004, TestSize.Level1)
     remote->writeResult = false;
     sptr<INetsysService> proxy = CreateTproxyProxy(remote);
     EXPECT_EQ(proxy->TproxySocketClose(TPROXY_TEST_ID), NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketCloseAll001, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->result = -ENOENT;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    EXPECT_EQ(proxy->TproxySocketCloseAll(), -ENOENT);
+    EXPECT_EQ(remote->calls, 1u);
+    EXPECT_EQ(remote->closeAllPayloadBytes, 0u);
 }
 } // namespace NetsysNative
 } // namespace OHOS

@@ -107,11 +107,15 @@ bool StrToBool(const std::string &value, bool defaultErr = false);
 int64_t StrToLong(const std::string &value, int64_t defaultErr = -1);
 uint64_t StrToUint64(const std::string &value, uint64_t defaultErr = 0);
 bool CheckIfaceName(const std::string &name);
+/* 派生执行命令：返回 NETMANAGER_ERROR 表示执行失败，含子进程非 0 退出（旧契约）。
+ * 需要子进程退出码明细的调用方使用 ForkExecWithExitCode。 */
 int32_t ForkExec(const std::string &command, std::string *out = nullptr);
 /**
- * 与 ForkExec 行为一致，额外返回子进程退出码。
- * 供需要区分「命令执行成功」与「命令执行失败」的调用方使用（如 ip rule/route 下发），
- * 避免子进程非 0 退出却被当作成功。
+ * 与 ForkExec 的唯一差异是「子进程非 0 退出」的处理：本接口返回 NETMANAGER_SUCCESS，
+ * 并通过 exitCode 传出退出码，由调用方自行判定，避免命令失败被当作成功。
+ * exitCode 为 -1 表示未取到有效状态；正常退出记录实际退出码；
+ * 被信号 N 终止记录为 128 + N（例如 SIGKILL 对应 137）。
+ * 仅 pipe/fork/waitpid/读取输出等基础设施失败时返回 NETMANAGER_ERROR。
  */
 int32_t ForkExecWithExitCode(const std::string &command, std::string *out, int32_t *exitCode);
 bool IsValidDomain(const std::string &domain);

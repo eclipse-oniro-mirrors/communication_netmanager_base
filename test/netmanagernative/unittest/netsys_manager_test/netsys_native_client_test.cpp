@@ -25,6 +25,7 @@
 #include "net_manager_constants.h"
 #include "net_stats_constants.h"
 #include "netsys_native_client.h"
+#include "netsys_native_service_proxy.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "netfirewall_callback_stub.h"
 #include "netfirewall_parcel.h"
@@ -990,6 +991,32 @@ HWTEST_F(NetsysNativeClientTest, TproxySocketCloseTest001, TestSize.Level1)
     int32_t ret = nativeClient->TproxySocketClose(-1);
     EXPECT_TRUE(ret == NetManagerStandard::NETMANAGER_SUCCESS ||
                 ret == NetManagerStandard::NETMANAGER_ERR_GET_PROXY_FAIL);
+}
+
+HWTEST_F(NetsysNativeClientTest, TproxyBackendGenerationTest001, TestSize.Level1)
+{
+    auto nativeClient = std::make_shared<NetsysNativeClient>();
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    wptr<IRemoteObject> nullRemote = nullptr;
+    nativeClient->OnRemoteDied(nullRemote);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    sptr<IRemoteObject> currentRemote = new IPCObjectProxy(1, std::u16string());
+    wptr<IRemoteObject> currentWptr = currentRemote;
+    nativeClient->OnRemoteDied(currentWptr);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    nativeClient->netsysNativeService_ = new NetsysNative::NetsysNativeServiceProxy(currentRemote);
+    nativeClient->deathRecipient_ =
+        sptr<NetsysNativeClient::NetNativeConnDeathRecipient>::MakeSptr(nativeClient);
+    sptr<IRemoteObject> staleRemote = new IPCObjectProxy(2, std::u16string());
+    wptr<IRemoteObject> staleWptr = staleRemote;
+    nativeClient->OnRemoteDied(staleWptr);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    nativeClient->OnRemoteDied(currentWptr);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 2u);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

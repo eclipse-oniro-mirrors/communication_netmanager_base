@@ -247,6 +247,7 @@ public:
         (uint16_t port, uint8_t family, int32_t &tproxyId, int32_t &fd),
         (override));
     MOCK_METHOD(int32_t, TproxySocketClose, (int32_t tproxyId), (override));
+    MOCK_METHOD(int32_t, TproxySocketCloseAll, (), (override));
 };
 } // NetsysNative
 } // OHOS

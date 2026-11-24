@@ -1125,6 +1125,8 @@ public:
     int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                              int32_t &fd);
     int32_t TproxySocketClose(int32_t tproxyId);
+    int32_t TproxySocketCloseAll();
+    uint64_t GetTproxyBackendGeneration() const;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NetsysNative::NfqCtx> NfqOpen();
     int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx);

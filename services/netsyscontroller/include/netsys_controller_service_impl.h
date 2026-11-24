@@ -1134,6 +1134,8 @@ public:
     int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                              int32_t &fd) override;
     int32_t TproxySocketClose(int32_t tproxyId) override;
+    int32_t TproxySocketCloseAll() override;
+    uint64_t GetTproxyBackendGeneration() const override;
 private:
     int32_t DoSetInterfaceUp(const std::string &iface, bool skipGuard);
     MockNetsysNativeClient mockNetsysClient_;

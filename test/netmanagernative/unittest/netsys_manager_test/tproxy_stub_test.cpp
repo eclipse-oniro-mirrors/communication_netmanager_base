@@ -38,6 +38,7 @@
 #define protected public
 #endif
 
+#include "common_mock_netmanager_permission.h"
 #include "i_netsys_service.h"
 #include "net_manager_constants.h"
 #include "netsys_native_service_stub.h"
@@ -91,20 +92,38 @@ public:
         return closeRet;
     }
 
+    int32_t TproxySocketCloseAll() override
+    {
+        ++closeAllCalls;
+        return closeAllRet;
+    }
+
     uint32_t openCalls = 0;
     uint32_t closeCalls = 0;
+    uint32_t closeAllCalls = 0;
     uint16_t lastPort = 0;
     uint8_t lastFamily = 0;
     int32_t openTproxyId = TPROXY_STUB_ID;
     int32_t openFd = -1;
     int32_t openRet = NetManagerStandard::NETMANAGER_SUCCESS;
     int32_t closeRet = NetManagerStandard::NETMANAGER_SUCCESS;
+    int32_t closeAllRet = NetManagerStandard::NETMANAGER_SUCCESS;
     int32_t lastCloseId = 0;
 };
 } // namespace
 
 class NetsysTproxyStubTest : public testing::Test {
 public:
+    void SetUp() override
+    {
+        NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    }
+
+    void TearDown() override
+    {
+        NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    }
+
     TproxyRecordingStub stub;
 };
 
@@ -166,10 +185,9 @@ HWTEST_F(NetsysTproxyStubTest, CmdTproxySocketOpen003, TestSize.Level1)
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
     EXPECT_EQ(tproxyId, TPROXY_STUB_ID);
     int32_t fd = reply.ReadFileDescriptor();
-    EXPECT_GE(fd, 0);
-    if (fd >= 0 && fd != stub.openFd) {
-        close(fd);
-    }
+    ASSERT_GE(fd, 0);
+    // CmdTproxySocketOpen 已关闭 stub.openFd，此处只关闭从 reply 读出的 fd 副本。
+    EXPECT_EQ(close(fd), 0);
 }
 
 /**
@@ -285,6 +303,65 @@ HWTEST_F(NetsysTproxyStubTest, CmdTproxySocketClose003, TestSize.Level1)
 
     EXPECT_EQ(stub.CmdTproxySocketClose(data, reply), ERR_FLATTEN_OBJECT);
     EXPECT_EQ(stub.closeCalls, 1u);
+}
+
+HWTEST_F(NetsysTproxyStubTest, CmdTproxySocketCloseAll001, TestSize.Level1)
+{
+    stub.closeAllRet = -ENOENT;
+    MessageParcel data;
+    MessageParcel reply;
+
+    EXPECT_EQ(stub.CmdTproxySocketCloseAll(data, reply), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(stub.closeAllCalls, 1u);
+    int32_t ret = 0;
+    ASSERT_TRUE(reply.ReadInt32(ret));
+    EXPECT_EQ(ret, -ENOENT);
+}
+
+HWTEST_F(NetsysTproxyStubTest, CmdTproxySocketCloseAllPermissionDenied, TestSize.Level1)
+{
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(false);
+    MessageParcel data;
+    MessageParcel reply;
+
+    EXPECT_EQ(stub.CmdTproxySocketCloseAll(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.closeAllCalls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+/**
+ * @tc.name: CmdTproxySocketOpenPermissionDenied
+ * @tc.desc: Caller without NETSYS_INTERNAL permission is rejected before the service is called.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysTproxyStubTest, CmdTproxySocketOpenPermissionDenied, TestSize.Level1)
+{
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(false);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteUint16(TPROXY_STUB_PORT));
+    ASSERT_TRUE(data.WriteUint8(AF_INET));
+
+    EXPECT_EQ(stub.CmdTproxySocketOpen(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.openCalls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+/**
+ * @tc.name: CmdTproxySocketClosePermissionDenied
+ * @tc.desc: Caller without NETSYS_INTERNAL permission can not close others' listening socket.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysTproxyStubTest, CmdTproxySocketClosePermissionDenied, TestSize.Level1)
+{
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(false);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(TPROXY_STUB_ID));
+
+    EXPECT_EQ(stub.CmdTproxySocketClose(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.closeCalls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
 }
 } // namespace NetsysNative
 } // namespace OHOS

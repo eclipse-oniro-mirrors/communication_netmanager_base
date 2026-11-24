@@ -860,6 +860,11 @@ public:
         (void)tproxyId;
         return 0;
     }
+
+    int32_t TproxySocketCloseAll() override
+    {
+        return 0;
+    }
 };
 
 class NetsysNativeServiceStubTest : public testing::Test {

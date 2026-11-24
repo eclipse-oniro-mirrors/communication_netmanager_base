@@ -4857,6 +4857,9 @@ int32_t NetsysNativeServiceProxy::NfqPktVerdictMark(sptr<NfqCtx> &ctx, const spt
 int32_t NetsysNativeServiceProxy::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
                                                    int32_t &fd)
 {
+    // 出参先置哨兵值，任何失败路径都不得把未初始化值带给调用方。
+    tproxyId = -1;
+    fd = -1;
     MessageParcel data;
     if (!WriteInterfaceToken(data)) {
         NETNATIVE_LOGE("TproxySocketOpen write token failed");
@@ -4912,6 +4915,29 @@ int32_t NetsysNativeServiceProxy::TproxySocketClose(int32_t tproxyId)
         static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE), data, reply, option);
     if (err != ERR_NONE) {
         NETNATIVE_LOGE("TproxySocketClose SendRequest failed, error=%{public}d", err);
+        return NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    int32_t ret = 0;
+    if (!reply.ReadInt32(ret)) {
+        return NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    return ret;
+}
+
+int32_t NetsysNativeServiceProxy::TproxySocketCloseAll()
+{
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        NETNATIVE_LOGE("TproxySocketCloseAll write token failed");
+        return NetManagerStandard::NETMANAGER_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+
+    MessageParcel reply;
+    MessageOption option;
+    int32_t err = SendRequest(
+        static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE_ALL), data, reply, option);
+    if (err != ERR_NONE) {
+        NETNATIVE_LOGE("TproxySocketCloseAll SendRequest failed, error=%{public}d", err);
         return NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL;
     }
     int32_t ret = 0;
