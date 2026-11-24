@@ -128,6 +128,16 @@ void NetPolicyAsyncWork::ExecGetSelfNetworkAccessPolicy(napi_env env, void *data
         NetPolicyExec::ExecGetSelfNetworkAccessPolicy>(env, data);
 }
 
+void NetPolicyAsyncWork::ExecSetAppNetAccessPolicy(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<SetAppNetAccessPolicyContext, NetPolicyExec::ExecSetAppNetAccessPolicy>(env, data);
+}
+
+void NetPolicyAsyncWork::ExecGetAppNetAccessPolicy(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<GetAppNetAccessPolicyContext, NetPolicyExec::ExecGetAppNetAccessPolicy>(env, data);
+}
+
 void NetPolicyAsyncWork::SetPolicyByUidCallback(napi_env env, napi_status status, void *data)
 {
     BaseAsyncWork::AsyncWorkCallback<SetPolicyByUidContext, NetPolicyExec::SetPolicyByUidCallback>(env, status, data);
@@ -234,6 +244,18 @@ void NetPolicyAsyncWork::GetSelfNetworkAccessPolicyCallback(napi_env env, napi_s
 {
     BaseAsyncWork::AsyncWorkCallback<GetSelfNetworkAccessPolicyContext,
         NetPolicyExec::GetSelfNetworkAccessPolicyCallback>(env, status, data);
+}
+
+void NetPolicyAsyncWork::SetAppNetAccessPolicyCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<SetAppNetAccessPolicyContext,
+        NetPolicyExec::SetAppNetAccessPolicyCallback>(env, status, data);
+}
+
+void NetPolicyAsyncWork::GetAppNetAccessPolicyCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<GetAppNetAccessPolicyContext,
+        NetPolicyExec::GetAppNetAccessPolicyCallback>(env, status, data);
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

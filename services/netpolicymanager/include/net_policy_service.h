@@ -17,6 +17,7 @@
 #define NET_POLICY_SERVICE_H
 
 #include <atomic>
+#include <map>
 #include <mutex>
 
 #include "event_runner.h"
@@ -269,6 +270,26 @@ public:
      */
     int32_t GetSelfNetworkAccessPolicy(NetAccessPolicy& policy) override;
 
+    /**
+     * Set the network access policy by the calling application itself.
+     * The policy takes effect overlaid with the user-set policy, is kept in
+     * memory only, and becomes invalid after the calling application's process exits.
+     *
+     * @param policy The network access policy set by the calling application, {@link NetAccessPolicy}.
+     * @param token A remote object used to watch the caller's process death.
+     * @return Returns 0 success. Otherwise fail, {@link NetPolicyResultCode}.
+     */
+    int32_t SetAppNetAccessPolicy(NetAccessPolicy policy, const sptr<IRemoteObject> &token) override;
+
+    /**
+     * Query the currently effective network access policy (user policy AND app self-set policy)
+     * of the calling application.
+     *
+     * @param policy The effective network access policy of application, {@link NetAccessPolicy}.
+     * @return Returns 0 success. Otherwise fail, {@link NetPolicyResultCode}.
+     */
+    int32_t GetAppNetAccessPolicy(NetAccessPolicy& policy) override;
+
     NetAccessPolicyRDB GetNetAccessPolicyDBHandler()
     {
         static NetAccessPolicyRDB netAccessPolicy;
@@ -317,11 +338,40 @@ private:
     void UpdateNetworkAccessPolicyFromConfig(const std::string &bundleName, NetworkAccessPolicy &policy);
     int32_t GetActivatedOsAccountId(int32_t &userId);
     std::unordered_map<uint32_t, SampleBundleInfo> GetSampleBundleInfosForActiveUser();
+    void OnAppTokenDied(const wptr<IRemoteObject> &remote);
+    int32_t MergeAndEnforce(uint32_t uid);
+    // Runs MergeAndEnforce on a dedicated serial ffrt queue: all mutation paths enforce through
+    // a single writer, so read-merge-send can never interleave and the last executed task always
+    // pushes the latest merged value to netsys. Falls back to a direct call in UT builds where
+    // ffrt is disabled.
+    int32_t SerializeEnforcePolicy(uint32_t uid);
+    bool HasAppPolicy(uint32_t uid);
 
 private:
     enum ServiceRunningState {
         STATE_STOPPED = 0,
         STATE_RUNNING,
+    };
+
+    struct AppPolicyEntry {
+        NetAccessPolicy policy;
+        std::map<int32_t, sptr<IRemoteObject>> tokens;
+    };
+
+    class AppPolicyDeathRecipient : public IRemoteObject::DeathRecipient {
+    public:
+        explicit AppPolicyDeathRecipient(std::weak_ptr<NetPolicyService> service) : service_(service) {}
+        ~AppPolicyDeathRecipient() override = default;
+        void OnRemoteDied(const wptr<IRemoteObject> &remote) override
+        {
+            auto service = service_.lock();
+            if (service != nullptr) {
+                service->OnAppTokenDied(remote);
+            }
+        }
+
+    private:
+        std::weak_ptr<NetPolicyService> service_;
     };
 
     std::shared_ptr<NetPolicyTraffic> netPolicyTraffic_ = nullptr;
@@ -338,6 +388,12 @@ private:
     std::atomic<bool> hasSARemoved_{false};
     bool isDisplayTrafficAncoList_ = false;
     uint64_t netPolicySysTimerId_ = 0;
+    std::map<uint32_t, AppPolicyEntry> appPolicyMap_;
+    std::mutex appPolicyMutex_;
+    // Dedicated serial enforcement queue, never held under appPolicyMutex_ and never touched by
+    // the app-policy read paths, so a slow netsys push only delays enforcement callers.
+    ffrt::queue enforceQueue_{"net_policy_serialize_enforce"};
+    sptr<IRemoteObject::DeathRecipient> appDeathRecipient_ = nullptr;
 
 private:
     void RegisterFactoryResetCallback();

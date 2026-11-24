@@ -478,6 +478,35 @@ int32_t NetPolicyClient::GetSelfNetworkAccessPolicy(NetAccessPolicy& policy)
     return ret;
 }
 
+int32_t NetPolicyClient::SetAppNetAccessPolicy(const NetAccessPolicy& policy)
+{
+    sptr<INetPolicyService> proxy = GetProxy();
+    // LCOV_EXCL_START
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    sptr<AppPolicyToken> token = new (std::nothrow) AppPolicyToken();
+    if (token == nullptr) {
+        NETMGR_LOG_E("token is nullptr");
+        return NETMANAGER_ERR_LOCAL_PTR_NULL;
+    }
+    return proxy->SetAppNetAccessPolicy(policy, token->AsObject());
+}
+
+int32_t NetPolicyClient::GetAppNetAccessPolicy(NetAccessPolicy& policy)
+{
+    sptr<INetPolicyService> proxy = GetProxy();
+    // LCOV_EXCL_START
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    return proxy->GetAppNetAccessPolicy(policy);
+}
+
 int32_t NetPolicyClient::NotifyNetAccessPolicyDiag(uint32_t uid)
 {
     sptr<INetPolicyService> proxy = GetProxy();

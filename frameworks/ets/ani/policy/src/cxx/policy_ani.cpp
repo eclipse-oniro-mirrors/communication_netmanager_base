@@ -490,5 +490,25 @@ int32_t ShowAppNetPolicySettings(AniEnv **env, AniObject *context)
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
+void SetAppNetAccessPolicy(NetAccessPolicyAni policy, int32_t &ret)
+{
+    NetManagerStandard::NetAccessPolicy netPolicy;
+    netPolicy.allowWiFi = policy.allow_wi_fi;
+    netPolicy.allowCellular = policy.allow_cellular;
+    ret = NetManagerStandard::NetPolicyClient::GetInstance().SetAppNetAccessPolicy(netPolicy);
+}
+
+NetAccessPolicyAni GetAppNetAccessPolicy(int32_t &ret)
+{
+    NetAccessPolicyAni policy = {true, true};
+    NetManagerStandard::NetAccessPolicy netPolicy;
+    ret = NetManagerStandard::NetPolicyClient::GetInstance().GetAppNetAccessPolicy(netPolicy);
+    if (ret == NetManagerStandard::NETMANAGER_SUCCESS) {
+        policy.allow_wi_fi = netPolicy.allowWiFi;
+        policy.allow_cellular = netPolicy.allowCellular;
+    }
+    return policy;
+}
+
 } // namespace NetManagerAni
 } // namespace OHOS

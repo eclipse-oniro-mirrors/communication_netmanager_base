@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include "ipc_object_stub.h"
 
 #ifdef GTEST_API_
 #define private public
@@ -162,6 +163,20 @@ public:
     {
         return 0;
     }
+
+    int32_t SetAppNetAccessPolicy(NetAccessPolicy policy, const sptr<IRemoteObject> &token) override
+    {
+        return 0;
+    }
+
+    int32_t GetAppNetAccessPolicy(NetAccessPolicy &policy) override
+    {
+        policy.allowWiFi = true;
+        policy.allowCellular = false;
+        return appNetPolicyResult_;
+    }
+
+    int32_t appNetPolicyResult_ = NETMANAGER_SUCCESS;
 
     int32_t NotifyNetAccessPolicyDiag(uint32_t uid) override
     {
@@ -821,5 +836,162 @@ HWTEST_F(NetPolicyServiceStubTest, OnGetSelfNetworkAccessPolicy002, TestSize.Lev
         static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_SELF_NETWORK_ACCESS_POLICY), data, reply, option);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnSetAppNetAccessPolicy_ReadFail
+ * @tc.name: OnSetAppNetAccessPolicy001
+ * @tc.desc: Test OnSetAppNetAccessPolicy with empty payload, reading bool allowWiFi fails.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnSetAppNetAccessPolicy_ReadFail, TestSize.Level1)
+{
+    MessageParcel data;
+    data.WriteBool(true);
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnSetAppNetAccessPolicy_ReadCellularFail
+ * @tc.name: OnSetAppNetAccessPolicy002
+ * @tc.desc: Test OnSetAppNetAccessPolicy with only allowWiFi written, reading allowCellular fails.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnSetAppNetAccessPolicy_ReadCellularFail, TestSize.Level1)
+{
+    MessageParcel data;
+    data.WriteBool(true);
+    sptr<IRemoteObject> token = new (std::nothrow) IPCObjectStub();
+    ASSERT_NE(token, nullptr);
+    ASSERT_TRUE(data.WriteRemoteObject(token.GetRefPtr()));
+    ASSERT_TRUE(data.WriteBool(true));
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnSetAppNetAccessPolicy_Success
+ * @tc.name: OnSetAppNetAccessPolicy003
+ * @tc.desc: Test OnSetAppNetAccessPolicy with valid token and policy parcel, reply carries ret code.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnSetAppNetAccessPolicy_Success, TestSize.Level1)
+{
+    MessageParcel data;
+    data.WriteBool(true);
+    sptr<IRemoteObject> token = new (std::nothrow) IPCObjectStub();
+    ASSERT_NE(token, nullptr);
+    ASSERT_TRUE(data.WriteRemoteObject(token.GetRefPtr()));
+    ASSERT_TRUE(data.WriteBool(true));
+    ASSERT_TRUE(data.WriteBool(false));
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    int32_t replyCode = NETMANAGER_ERROR;
+    EXPECT_TRUE(reply.ReadInt32(replyCode));
+    EXPECT_EQ(replyCode, NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnSetAppNetAccessPolicy_RealDispatch
+ * @tc.name: OnSetAppNetAccessPolicy004
+ * @tc.desc: Test OnSetAppNetAccessPolicy through the real permission dispatch table (g_pubCodeNPS).
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnSetAppNetAccessPolicy_RealDispatch, TestSize.Level1)
+{
+    MessageParcel data;
+    data.WriteBool(false);
+    ASSERT_NE(data.WriteInterfaceToken(NetPolicyServiceStub::GetDescriptor()), false);
+    sptr<IRemoteObject> token = new (std::nothrow) IPCObjectStub();
+    ASSERT_NE(token, nullptr);
+    ASSERT_TRUE(data.WriteRemoteObject(token.GetRefPtr()));
+    ASSERT_TRUE(data.WriteBool(true));
+    ASSERT_TRUE(data.WriteBool(true));
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnGetAppNetAccessPolicy_Success
+ * @tc.name: OnGetAppNetAccessPolicy001
+ * @tc.desc: Test OnGetAppNetAccessPolicy with success ret, reply carries ret code and two bools.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnGetAppNetAccessPolicy_Success, TestSize.Level1)
+{
+    MessageParcel data;
+    data.WriteBool(true);
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    int32_t replyCode = NETMANAGER_ERROR;
+    EXPECT_TRUE(reply.ReadInt32(replyCode));
+    EXPECT_EQ(replyCode, NETMANAGER_SUCCESS);
+    bool allowWiFi = false;
+    bool allowCellular = true;
+    EXPECT_TRUE(reply.ReadBool(allowWiFi));
+    EXPECT_TRUE(reply.ReadBool(allowCellular));
+    EXPECT_TRUE(allowWiFi);
+    EXPECT_FALSE(allowCellular);
+}
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnGetAppNetAccessPolicy_ErrorReply
+ * @tc.name: OnGetAppNetAccessPolicy002
+ * @tc.desc: Test OnGetAppNetAccessPolicy with failure ret, reply does not carry policy bools.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnGetAppNetAccessPolicy_ErrorReply, TestSize.Level1)
+{
+    MockNetPolicyServiceStubTest *mock = static_cast<MockNetPolicyServiceStubTest *>(instance_.GetRefPtr());
+    ASSERT_NE(mock, nullptr);
+    mock->appNetPolicyResult_ = NETMANAGER_ERR_INTERNAL;
+    MessageParcel data;
+    data.WriteBool(true);
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+    int32_t replyCode = NETMANAGER_SUCCESS;
+    EXPECT_TRUE(reply.ReadInt32(replyCode));
+    EXPECT_EQ(replyCode, NETMANAGER_ERR_INTERNAL);
+    bool allowWiFi = false;
+    EXPECT_FALSE(reply.ReadBool(allowWiFi));
+    mock->appNetPolicyResult_ = NETMANAGER_SUCCESS;
+}
+
+/**
+ * @tc.number: NetPolicyServiceStub_OnGetAppNetAccessPolicy_RealDispatch
+ * @tc.name: OnGetAppNetAccessPolicy003
+ * @tc.desc: Test OnGetAppNetAccessPolicy through the real permission dispatch table (g_pubCodeNPS).
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetPolicyServiceStubTest, NetPolicyServiceStub_OnGetAppNetAccessPolicy_RealDispatch, TestSize.Level1)
+{
+    MessageParcel data;
+    data.WriteBool(false);
+    ASSERT_NE(data.WriteInterfaceToken(NetPolicyServiceStub::GetDescriptor()), false);
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_APP_NET_ACCESS_POLICY), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS
