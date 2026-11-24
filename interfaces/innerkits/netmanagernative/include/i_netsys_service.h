@@ -18,6 +18,8 @@
 #include <netdb.h>
 #include <string>
 #include <set>
+#include <map>
+#include <vector>
 #include <unordered_map>
 
 #include "dns_config_client.h"
@@ -150,6 +152,7 @@ public:
     virtual int32_t InterfaceGetList(std::vector<std::string> &ifaces) = 0;
     virtual int32_t StartDhcpClient(const std::string &iface, bool bIpv6) = 0;
     virtual int32_t StopDhcpClient(const std::string &iface, bool bIpv6) = 0;
+    virtual int32_t RenewDhcpClient(const std::string &iface, bool bIpv6) = 0;
     virtual int32_t StartDhcpService(const std::string &iface, const std::string &ipv4addr) = 0;
     virtual int32_t StopDhcpService(const std::string &iface) = 0;
     virtual int32_t IpEnableForwarding(const std::string &requestor) = 0;
@@ -264,6 +267,7 @@ public:
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.NetsysNative.INetsysService")
     virtual int32_t NetworkAddRoutes(int32_t netId, const std::vector<nmd::NetworkRouteInfo> &infos) = 0;
     virtual int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) = 0;
+    virtual int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) = 0;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     virtual sptr<NfqCtx> NfqOpen() = 0;
     virtual int32_t NfqClose(sptr<NfqCtx> &ctx) = 0;

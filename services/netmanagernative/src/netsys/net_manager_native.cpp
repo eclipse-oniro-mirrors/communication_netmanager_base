@@ -85,6 +85,12 @@ std::vector<uint32_t> NetManagerNative::GetCurrentInterfaceIndex()
 void NetManagerNative::Init()
 {
     GetOriginInterfaceIndex();
+#ifdef FEATURE_NET_FIREWALL_ENABLE
+    /* dnsManager_ is shared_ptr-owned by now — the safe point
+     * to hand the bpf control plane its dns-layer providers (the pre-warm
+     * resolver callback locks the manager via weak_ptr). */
+    dnsManager_->RegisterFirewallDnsProviders();
+#endif
 }
 
 int32_t NetManagerNative::NetworkReinitRoute()
@@ -510,6 +516,11 @@ int32_t NetManagerNative::DnsCreateNetworkCache(uint16_t netId, bool isVpnNet)
 int32_t NetManagerNative::DnsDestroyNetworkCache(uint16_t netId, bool isVpnNet)
 {
     return dnsManager_->DestroyNetworkCache(netId, isVpnNet);
+}
+
+int32_t NetManagerNative::SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains)
+{
+    return dnsManager_->SetPresetDomains(domains);
 }
 
 int32_t NetManagerNative::BandwidthEnableDataSaver(bool enable)

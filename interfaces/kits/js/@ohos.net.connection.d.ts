@@ -720,6 +720,7 @@ declare namespace connection {
   /**
    * Registers a listener for application proxy changes and returns the current proxy when registered.
    * @param { Callback<HttpProxy> } callback - Callback for the latest application proxy.
+   * @throws { BusinessError } 401 - Parameter error.
    * @syscap SystemCapability.Communication.NetManager.Core
    * @stagemodelonly
    * @since 26.2.0 dynamic&static
@@ -729,6 +730,7 @@ declare namespace connection {
   /**
    * Unregisters the specified application proxy listener, or all listeners when callback is omitted.
    * @param { Callback<HttpProxy> } [callback] - Listener to unregister.
+   * @throws { BusinessError } 401 - Parameter error.
    * @syscap SystemCapability.Communication.NetManager.Core
    * @stagemodelonly
    * @since 26.2.0 dynamic&static
@@ -737,7 +739,10 @@ declare namespace connection {
 
   /**
    * Registers a listener for default proxy changes and returns the current proxy when registered.
+   * @permission ohos.permission.GET_NETWORK_INFO
    * @param { Callback<HttpProxy> } callback - Callback for the latest default proxy.
+   * @throws { BusinessError } 201 - Permission denied.
+   * @throws { BusinessError } 401 - Parameter error.
    * @syscap SystemCapability.Communication.NetManager.Core
    * @stagemodelonly
    * @since 26.2.0 dynamic&static
@@ -746,7 +751,9 @@ declare namespace connection {
 
   /**
    * Unregisters the specified default proxy listener, or all listeners when callback is omitted.
+   * @permission ohos.permission.GET_NETWORK_INFO
    * @param { Callback<HttpProxy> } [callback] - Listener to unregister.
+   * @throws { BusinessError } 401 - Parameter error.
    * @syscap SystemCapability.Communication.NetManager.Core
    * @stagemodelonly
    * @since 26.2.0 dynamic&static
@@ -936,6 +943,21 @@ declare namespace connection {
    * @since 11
    */
   function factoryReset(): Promise<void>;
+
+  /**
+   * Renew ip address.
+   *
+   * @permission ohos.permission.ENTERPRISE_MANAGE_NETWORK
+   * @param { NetHandle } netHandle - Network handle.
+   * @throws { BusinessError } 201 - Permission denied.
+   * @throws { BusinessError } 2100001 - Invalid parameter value.
+   * @throws { BusinessError } 2100002 - Failed to connect to the service.
+   * @throws { BusinessError } 2100003 - System internal error.
+   * @syscap SystemCapability.Communication.NetManager.Core
+   * @stagemodelonly
+   * @since 26.2.0 dynamic&static
+   */
+  function renewDhcp(netHandle: NetHandle): void;
 
   /**
    * Represents the network connection handle.

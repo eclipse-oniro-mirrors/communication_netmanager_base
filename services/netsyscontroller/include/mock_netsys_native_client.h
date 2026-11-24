@@ -18,6 +18,7 @@
 
 #include <string>
 #include <vector>
+#include <map>
 #include <unordered_set>
 #include <cstring>
 #include <netdb.h>
@@ -72,6 +73,7 @@ constexpr const char *MOCK_SETIPADDRESS_API = "SetIpAddress";
 constexpr const char *MOCK_SETBLOCKING_API = "SetBlocking";
 constexpr const char *MOCK_STARTDHCPCLIENT_API = "StartDhcpClient";
 constexpr const char *MOCK_STOPDHCPCLIENT_API = "StopDhcpClient";
+constexpr const char *MOCK_RENEWDHCPCLIENT_API = "RenewDhcpClient";
 constexpr const char *MOCK_REGISTERNOTIFYCALLBACK_API = "RegisterNotifyCallback";
 constexpr const char *MOCK_STARTDHCPSERVICE_API = "StartDhcpService";
 constexpr const char *MOCK_STOPDHCPSERVICE_API = "StopDhcpService";
@@ -448,6 +450,14 @@ public:
      */
     int32_t StopDhcpClient(const std::string &iface, bool bIpv6);
     /**
+     * @brief Renew Dhcp Client.
+     *
+     * @param iface interface name
+     * @param bIpv6 network blocking
+     * @return .
+     */
+    int32_t RenewDhcpClient(const std::string &iface, bool bIpv6);
+    /**
     * @brief Register Notify Callback
     *
     * @param callback
@@ -475,6 +485,7 @@ public:
     int32_t SetEnableIpv6(const std::string &interfaceName, const uint32_t on, bool needRestart);
     int32_t CloseSocketsUid(const std::string &ipAddr, uint32_t uid);
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid);
+    int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains);
     /**
      * @brief Flush DNS cache.
      *

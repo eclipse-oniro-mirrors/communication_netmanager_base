@@ -23,10 +23,12 @@
 #include "common_mock_netmanager_permission.h"
 #include "net_manager_constants.h"
 #include "common_notify_callback_test.h"
+#include "common_test_env_check.h"
 #include "i_netsys_service.h"
 #include "net_dns_result_callback_stub.h"
 #include "netnative_log_wrapper.h"
 #include "mock_netsys_native_service_stub.h"
+#include "bpf_def.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "netfirewall_parcel.h"
 #endif
@@ -185,6 +187,196 @@ HWTEST_F(NetsysDnsFamilyStubTest, ReplyAllocationFailure, TestSize.Level1)
     // Parcel takes ownership of this allocator; no process-wide allocation failure is injected.
     ASSERT_TRUE(reply.SetAllocator(new DnsFamilyFailingAllocator()));
     EXPECT_EQ(stub.CmdSetNetworkDnsFamilyCapability(data, reply), ERR_FLATTEN_OBJECT);
+    EXPECT_EQ(stub.calls, 1u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+namespace {
+class PresetDomainsRecordingStub : public TestNetsysNativeServiceStub {
+public:
+    int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override
+    {
+        ++calls;
+        lastDomains = domains;
+        return result;
+    }
+
+    uint32_t calls = 0;
+    std::map<uint32_t, std::vector<std::string>> lastDomains;
+    int32_t result = NetManagerStandard::NETMANAGER_SUCCESS;
+};
+} // namespace
+
+class NetsysPresetDomainsStubTest : public testing::Test {
+public:
+    void SetUp() override { NetManagerStandard::SetMockNetSysInternalPermissionResult(true); }
+    void TearDown() override { NetManagerStandard::SetMockNetSysInternalPermissionResult(true); }
+
+    PresetDomainsRecordingStub stub;
+};
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsPermissionDenied, TestSize.Level1)
+{
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(false);
+    MessageParcel data;
+    MessageParcel reply;
+    EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.calls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level1)
+{
+    // Mirror the stub limits MAX_PRESET_UID_NUM / MAX_DOMAIN_NUM (both 128)
+    constexpr int32_t MAX_PRESET_UID_NUM = 128;
+    constexpr int32_t MAX_DOMAIN_NUM = 128;
+    // Each block fails exactly one read or one range check in ReadPresetDomainsFromParcel
+    {
+        // Nothing written - read uid num failed
+        MessageParcel data;
+        MessageParcel reply;
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Negative uid num
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(-1));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Uid num exceeds MAX_PRESET_UID_NUM
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(MAX_PRESET_UID_NUM + 1));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Uid num without uid - read uid failed
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(1));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Uid without domain num - read domain num failed
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(1));
+        ASSERT_TRUE(data.WriteUint32(20000001));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Negative domain num
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(1));
+        ASSERT_TRUE(data.WriteUint32(20000001));
+        ASSERT_TRUE(data.WriteInt32(-1));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Domain num exceeds MAX_DOMAIN_NUM
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(1));
+        ASSERT_TRUE(data.WriteUint32(20000001));
+        ASSERT_TRUE(data.WriteInt32(MAX_DOMAIN_NUM + 1));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    {
+        // Empty domain string
+        MessageParcel data;
+        MessageParcel reply;
+        ASSERT_TRUE(data.WriteInt32(1));
+        ASSERT_TRUE(data.WriteUint32(20000001));
+        ASSERT_TRUE(data.WriteInt32(1));
+        ASSERT_TRUE(data.WriteString(""));
+        EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
+    }
+    EXPECT_EQ(stub.calls, 0u);
+}
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsSkipInvalid, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(1));
+    ASSERT_TRUE(data.WriteUint32(20000001));
+    ASSERT_TRUE(data.WriteInt32(3));
+    // Longer than DNS_DOMAIN_NAME_SIZE - skipped by the charset validation
+    ASSERT_TRUE(data.WriteString(std::string(DNS_DOMAIN_NAME_SIZE + 1, 'a')));
+    // Character outside letters/digits/'.'/'-' - skipped by the charset validation
+    ASSERT_TRUE(data.WriteString("exam_ple.com"));
+    // Valid domain - kept
+    ASSERT_TRUE(data.WriteString("example.com"));
+    EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(stub.calls, 1u);
+    ASSERT_EQ(stub.lastDomains.size(), 1u);
+    EXPECT_EQ(stub.lastDomains[20000001], std::vector<std::string>({"example.com"}));
+    int32_t result = 0;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsMultipleUids, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(2));
+    ASSERT_TRUE(data.WriteUint32(20000001));
+    ASSERT_TRUE(data.WriteInt32(1));
+    ASSERT_TRUE(data.WriteString("example.com"));
+    ASSERT_TRUE(data.WriteUint32(20000002));
+    ASSERT_TRUE(data.WriteInt32(2));
+    ASSERT_TRUE(data.WriteString("a.example.com"));
+    ASSERT_TRUE(data.WriteString("b.example.com"));
+    EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(stub.calls, 1u);
+    ASSERT_EQ(stub.lastDomains.size(), 2u);
+    EXPECT_EQ(stub.lastDomains[20000001], std::vector<std::string>({"example.com"}));
+    EXPECT_EQ(stub.lastDomains[20000002], std::vector<std::string>({"a.example.com", "b.example.com"}));
+}
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsEmptyMap, TestSize.Level1)
+{
+    // Uid num is 0 - the empty domains map clears all preset domains in SetPresetDomains
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(0));
+    EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(stub.calls, 1u);
+    EXPECT_TRUE(stub.lastDomains.empty());
+}
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsServiceErrorInReply, TestSize.Level1)
+{
+    stub.result = -ENOENT;
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(1));
+    ASSERT_TRUE(data.WriteUint32(20000001));
+    ASSERT_TRUE(data.WriteInt32(1));
+    ASSERT_TRUE(data.WriteString("example.com"));
+    // The service error code is written into the reply, the stub still returns success
+    EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), NetManagerStandard::NETMANAGER_SUCCESS);
+    int32_t result = 0;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, -ENOENT);
+    EXPECT_EQ(stub.calls, 1u);
+}
+
+HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsReplyAllocationFailure, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(1));
+    ASSERT_TRUE(data.WriteUint32(20000001));
+    ASSERT_TRUE(data.WriteInt32(1));
+    ASSERT_TRUE(data.WriteString("example.com"));
+    // Parcel takes ownership of this allocator; no process-wide allocation failure is injected.
+    ASSERT_TRUE(reply.SetAllocator(new DnsFamilyFailingAllocator()));
+    EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     EXPECT_EQ(stub.calls, 1u);
     EXPECT_EQ(reply.GetDataSize(), 0u);
 }
@@ -622,6 +814,38 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdDhcpClient001, TestSize.Level1)
     EXPECT_EQ(ret, ERR_NONE);
 }
 
+HWTEST_F(NetsysNativeServiceStubTest, CmdRenewDhcpClient001, TestSize.Level1)
+{
+    std::string iface = "testIface";
+    bool bIpv6 = true;
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetsysNativeServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(iface));
+    EXPECT_TRUE(data.WriteBool(bIpv6));
+
+    MessageParcel reply;
+    int32_t ret = notifyStub_->CmdRenewDhcpClient(data, reply);
+    EXPECT_EQ(ret, ERR_NONE);
+    EXPECT_TRUE(reply.ReadInt32(ret));
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdRenewDhcpClient002, TestSize.Level1)
+{
+    std::string iface = "testIface";
+    bool bIpv6 = false;
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetsysNativeServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(iface));
+    EXPECT_TRUE(data.WriteBool(bIpv6));
+
+    MessageParcel reply;
+    int32_t ret = notifyStub_->CmdRenewDhcpClient(data, reply);
+    EXPECT_EQ(ret, ERR_NONE);
+    EXPECT_TRUE(reply.ReadInt32(ret));
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdDhcpService001, TestSize.Level1)
 {
     std::string iface = "testIface";
@@ -984,6 +1208,10 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpCommandForResTest001, TestSize.Lev
 {
     MessageParcel data;
     MessageParcel reply;
+    // A syntactically valid ip command passes CheckIpCommand. The command execution
+    // result is written into the reply, and the stub returns NETMANAGER_SUCCESS
+    // regardless of the command exit status, so this case is deterministic.
+    EXPECT_TRUE(data.WriteString("ip route show table all"));
     int32_t ret = notifyStub_->CmdSetIpCommandForRes(data, reply);
     EXPECT_EQ(ret, ERR_NONE);
 }
@@ -1235,21 +1463,68 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateNetworkSharingType001, TestSize.L
 
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6PrivacyExtensions001, TestSize.Level1)
 {
-    std::string interface = "wlan0";
+    // The Cmd* handlers are invoked directly, so the parcel must NOT contain an
+    // interface token: the first ReadString in the handler would otherwise read
+    // the token and the iface name check would always fail.
+    // 1. Parameter validation path, deterministic in any environment: an invalid
+    //    (empty) interface name must be rejected with NETMANAGER_ERR_PARAMETER_ERROR.
+    {
+        MessageParcel data;
+        MessageParcel reply;
+        EXPECT_TRUE(data.WriteString(""));
+        EXPECT_TRUE(data.WriteInt32(0));
+        int32_t ret = notifyStub_->CmdSetIpv6PrivacyExtensions(data, reply);
+        EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
+    }
+    {
+        MessageParcel data;
+        MessageParcel reply;
+        EXPECT_TRUE(data.WriteString(""));
+        EXPECT_TRUE(data.WriteInt32(0));
+        EXPECT_TRUE(data.WriteBool(false));
+        int32_t ret = notifyStub_->CmdSetIpv6Enable(data, reply);
+        EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
+    }
+    {
+        MessageParcel data;
+        MessageParcel reply;
+        EXPECT_TRUE(data.WriteString(""));
+        EXPECT_TRUE(data.WriteInt32(0));
+        int32_t ret = notifyStub_->CmdSetIpv6AutoConf(data, reply);
+        EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
+    }
 
-    MessageParcel data;
-    EXPECT_TRUE(data.WriteInterfaceToken(NetsysNativeServiceStub::GetDescriptor()));
-    EXPECT_TRUE(data.WriteString(interface));
-    EXPECT_TRUE(data.WriteUint32(0));
-    MessageParcel reply;
-    int32_t ret = notifyStub_->CmdSetIpv6PrivacyExtensions(data, reply);
-    EXPECT_EQ(ret, ERR_NONE);
-
-    ret = notifyStub_->CmdSetIpv6Enable(data, reply);
-    EXPECT_EQ(ret, ERR_NONE);
-
-    ret = notifyStub_->CmdSetIpv6AutoConf(data, reply);
-    EXPECT_EQ(ret, ERR_NONE);
+    // 2. Success path: writing /proc/sys/net/ipv6/conf/<iface>/ requires root and a
+    //    real interface, so it can only run on a device environment.
+    if (!OHOS::NetManagerStandard::TestEnvCheck::IsRoot() ||
+        !OHOS::NetManagerStandard::TestEnvCheck::HasInterface("wlan0")) {
+        GTEST_SKIP() << "CmdSetIpv6* success path requires root and iface wlan0";
+    }
+    {
+        MessageParcel validData;
+        MessageParcel validReply;
+        EXPECT_TRUE(validData.WriteString("wlan0"));
+        EXPECT_TRUE(validData.WriteInt32(0));
+        int32_t ret = notifyStub_->CmdSetIpv6PrivacyExtensions(validData, validReply);
+        EXPECT_EQ(ret, ERR_NONE);
+    }
+    {
+        MessageParcel validData;
+        MessageParcel validReply;
+        EXPECT_TRUE(validData.WriteString("wlan0"));
+        EXPECT_TRUE(validData.WriteInt32(0));
+        EXPECT_TRUE(validData.WriteBool(false));
+        int32_t ret = notifyStub_->CmdSetIpv6Enable(validData, validReply);
+        EXPECT_EQ(ret, ERR_NONE);
+    }
+    {
+        MessageParcel validData;
+        MessageParcel validReply;
+        EXPECT_TRUE(validData.WriteString("wlan0"));
+        EXPECT_TRUE(validData.WriteInt32(0));
+        int32_t ret = notifyStub_->CmdSetIpv6AutoConf(validData, validReply);
+        EXPECT_EQ(ret, ERR_NONE);
+    }
 }
 
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetNetworkAccessPolicy001, TestSize.Level1)

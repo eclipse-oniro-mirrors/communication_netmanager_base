@@ -32,12 +32,17 @@ constexpr const char *CELLULAR_IFACE_1 = "rmnet1";
 constexpr const char *CELLULAR_IFACE_2 = "rmnet2";
 constexpr const char *CELLULAR_IFACE_3 = "rmnet3";
 constexpr const char *VIRNIC_IFACE = "virnic";
+constexpr const char *VIRNIC_IFACE_4 = "virnic4";
+constexpr const char *VIRNIC_IFACE_5 = "virnic5";
+constexpr const char *VIRNIC_IFACE_6 = "virnic6";
+constexpr const char *VIRNIC_IFACE_7 = "virnic7";
 constexpr const char *WIFI_IFACE = "wlan0";
 constexpr const char *WIFI_IFACE_1 = "wlan1";
 constexpr const char *ETH_IFACE_0 = "eth0";
 constexpr const char *ETH_IFACE_1 = "eth1";
 std::set<std::string> IFACE_NAME_SET { CELLULAR_IFACE, CELLULAR_IFACE_1, CELLULAR_IFACE_2, CELLULAR_IFACE_3,
-    VIRNIC_IFACE, WIFI_IFACE, WIFI_IFACE_1, ETH_IFACE_0, ETH_IFACE_1 };
+    VIRNIC_IFACE, WIFI_IFACE, WIFI_IFACE_1, ETH_IFACE_0, ETH_IFACE_1,
+    VIRNIC_IFACE_4, VIRNIC_IFACE_5, VIRNIC_IFACE_6, VIRNIC_IFACE_7 };
 }
 int32_t NetsysBpfStats::GetNumberFromStatsValue(uint64_t &stats, StatsType statsType, const stats_value &value)
 {
@@ -281,9 +286,6 @@ int32_t NetsysBpfStats::GetCookieStats(uint64_t &stats, StatsType statsType, uin
 // write taffic available value map.  update by timer/settings modify/network changed
 int32_t NetsysBpfStats::SetNetStateTrafficMap(uint8_t flag, uint64_t availableTraffic)
 {
-    NETNATIVE_LOGI("NetsysBpfStats::SetNetStateTrafficMap start. flag:%{public}u, availableTraffic:%{public}" PRIu64,
-        flag, availableTraffic);
-
     BpfMapper<traffic_notify_flag, traffic_value> netStatsTrafficMap(LIMITS_STATS_MAP_PATH, BPF_F_WRONLY);
     if (!netStatsTrafficMap.IsValid()) {
         NETNATIVE_LOGE("SetNetStateTrafficMap netStatsTrafficMap not exist.");

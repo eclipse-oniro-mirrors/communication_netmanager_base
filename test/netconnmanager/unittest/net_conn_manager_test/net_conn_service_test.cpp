@@ -40,9 +40,32 @@
 #include "net_probe_callback_test.h"
 #include "netmanager_base_test_security.h"
 #include "netsys_controller.h"
+#include "netsys_controller_service_impl.h"
+#include "os_account_manager.h"
 #include "parameters.h"
 #include "system_ability_definition.h"
 #include "ipc_skeleton.h"
+
+constexpr int32_t UID_TRANSFORM_DIVISOR = 200000;
+static int32_t g_mockOsAccountUserId = -1;
+static bool g_mockOsAccountFail = false;
+
+namespace OHOS {
+namespace AccountSA {
+ErrCode OsAccountManager::GetOsAccountLocalIdFromUid(const int uid, int &id)
+{
+    if (g_mockOsAccountFail) {
+        return ERR_ACCOUNT_COMMON_NOT_INIT_ERROR;
+    }
+    if (g_mockOsAccountUserId >= 0) {
+        id = g_mockOsAccountUserId;
+        return ERR_OK;
+    }
+    id = uid / UID_TRANSFORM_DIVISOR;
+    return ERR_OK;
+}
+}
+}
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -79,6 +102,7 @@ constexpr const char *TEST_LONG_EXCLUSION_LIST =
 constexpr const char *NET_CONN_MANAGER_WORK_THREAD = "NET_CONN_MANAGER_WORK_THREAD";
 constexpr int64_t TEST_UID = 1010;
 constexpr uint32_t TEST_NOTEXISTSUPPLIER = 1000;
+constexpr int32_t TEST_NOTEXIST_NETID = MAX_NET_ID;
 constexpr int32_t MAIN_USERID = 100;
 constexpr int32_t INVALID_USERID = 1;
 constexpr long SUCCESS_CODE = 204;
@@ -902,6 +926,80 @@ HWTEST_F(NetConnServiceTest, GetDefaultHttpProxyTest005, TestSize.Level1)
     ASSERT_TRUE(ret == NET_CONN_SUCCESS);
 }
 
+/**
+ * @tc.name: GetDefaultHttpProxyTest006
+ * @tc.desc: Test NetConnService GetDefaultHttpProxy with root user id.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnServiceTest, GetDefaultHttpProxyTest006, TestSize.Level1)
+{
+    int32_t bindNetId = NET_ID;
+    HttpProxy defaultHttpProxy;
+    defaultHttpProxy.SetUserId(0);
+    int32_t ret = NetConnService::GetInstance()->GetDefaultHttpProxy(bindNetId, defaultHttpProxy);
+    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+}
+
+/**
+ * @tc.name: GetDefaultHttpProxyTest007
+ * @tc.desc: Test NetConnService GetDefaultHttpProxy with a cross-account user id.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnServiceTest, GetDefaultHttpProxyTest007, TestSize.Level1)
+{
+    int32_t bindNetId = NET_ID;
+    HttpProxy defaultHttpProxy;
+    defaultHttpProxy.SetUserId(101);
+    int32_t ret = NetConnService::GetInstance()->GetDefaultHttpProxy(bindNetId, defaultHttpProxy);
+    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+}
+
+/**
+ * @tc.name: GetDefaultHttpProxyTest008
+ * @tc.desc: Test NetConnService GetDefaultHttpProxy with a negative user id other than -1.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnServiceTest, GetDefaultHttpProxyTest008, TestSize.Level1)
+{
+    int32_t bindNetId = NET_ID;
+    HttpProxy defaultHttpProxy;
+    defaultHttpProxy.SetUserId(-2);
+    int32_t ret = NetConnService::GetInstance()->GetDefaultHttpProxy(bindNetId, defaultHttpProxy);
+    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+}
+
+/**
+ * @tc.name: GetDefaultHttpProxyTest009
+ * @tc.desc: Test NetConnService GetDefaultHttpProxy with the caller's own user id.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnServiceTest, GetDefaultHttpProxyTest009, TestSize.Level1)
+{
+    int32_t bindNetId = NET_ID;
+    HttpProxy defaultHttpProxy;
+    defaultHttpProxy.SetUserId(100);
+    g_mockOsAccountUserId = 100;
+    int32_t ret = NetConnService::GetInstance()->GetDefaultHttpProxy(bindNetId, defaultHttpProxy);
+    g_mockOsAccountUserId = -1;
+    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+}
+
+/**
+ * @tc.name: GetDefaultHttpProxyTest010
+ * @tc.desc: Test NetConnService GetDefaultHttpProxy when getting the local user id fails.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnServiceTest, GetDefaultHttpProxyTest010, TestSize.Level1)
+{
+    int32_t bindNetId = NET_ID;
+    HttpProxy defaultHttpProxy;
+    defaultHttpProxy.SetUserId(100);
+    g_mockOsAccountFail = true;
+    int32_t ret = NetConnService::GetInstance()->GetDefaultHttpProxy(bindNetId, defaultHttpProxy);
+    g_mockOsAccountFail = false;
+    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+}
+
 HWTEST_F(NetConnServiceTest, GetLocalUserIdTest001, TestSize.Level1)
 {
     int32_t userId;
@@ -1089,21 +1187,30 @@ HWTEST_F(NetConnServiceTest, IsRefreshRateLimitedTest006, TestSize.Level1)
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
-HWTEST_F(NetConnServiceTest, PerformProxyCurlProbeTest001, TestSize.Level1)
+HWTEST_F(NetConnServiceTest, PerformProxyProbeTest001, TestSize.Level1)
 {
     auto &service = NetConnService::GetInstance();
-    long code = service->PerformProxyCurlProbe(nullptr);
+    HttpProxy tempProxy;
+    tempProxy.host_ = "http://127.0.0.1";
+    tempProxy.port_ = 1;
+    long code = service->PerformProxyProbe(tempProxy);
     EXPECT_EQ(code, 0);
 }
 
-HWTEST_F(NetConnServiceTest, PerformProxyCurlProbeTest002, TestSize.Level1)
+HWTEST_F(NetConnServiceTest, PerformProxyProbeTest002, TestSize.Level1)
 {
     auto &service = NetConnService::GetInstance();
-    CURL *curl = nullptr;
-    curl = curl_easy_init();
-    long code = service->PerformProxyCurlProbe(curl);
-    curl_easy_cleanup(curl);
-    EXPECT_NE(code, SUCCESS_CODE);
+    HttpProxy tempProxy;
+    tempProxy.host_ = "https://127.0.0.1";
+    tempProxy.port_ = 1;
+    SecureData username;
+    username.append("testuser", 8);
+    tempProxy.username_ = username;
+    SecureData password;
+    password.append("testpass", 8);
+    tempProxy.password_ = password;
+    long code = service->PerformProxyProbe(tempProxy);
+    EXPECT_EQ(code, 0);
 }
 
 HWTEST_F(NetConnServiceTest, NotifyRefreshGlobalHttpProxyResultTest001, TestSize.Level1)
@@ -3308,6 +3415,199 @@ HWTEST_F(NetConnServiceTest, SetProxyOffTest001, TestSize.Level1)
 }
 #endif // NETMANAGER_ENABLE_PAC_PROXY
 
+HWTEST_F(NetConnServiceTest, RenewDhcpTest001, TestSize.Level1)
+{
+    auto ret = NetConnService::GetInstance()->RenewDhcp(TEST_NOTEXIST_NETID);
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+}
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest002, TestSize.Level1)
+{
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_CELLULAR,
+        "renewDhcpCellular", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+}
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest003, TestSize.Level1)
+{
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_WIFI,
+        "renewDhcpWifiNoNetwork", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+    supplier->SetNetwork(nullptr);
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+}
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest004, TestSize.Level1)
+{
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_WIFI,
+        "renewDhcpWifiNoIface", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+}
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest005, TestSize.Level1)
+{
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_WIFI,
+        "renewDhcpWifiFail", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+    sptr<NetSupplierInfo> supplierInfo = new (std::nothrow) NetSupplierInfo();
+    ASSERT_NE(supplierInfo, nullptr);
+    supplierInfo->isAvailable_ = true;
+    ASSERT_EQ(NetConnService::GetInstance()->UpdateNetSupplierInfo(supplierId, supplierInfo), NETMANAGER_SUCCESS);
+    sptr<NetLinkInfo> netLinkInfo = new (std::nothrow) NetLinkInfo();
+    ASSERT_NE(netLinkInfo, nullptr);
+    netLinkInfo->ifaceName_ = "wlan0";
+    ASSERT_EQ(NetConnService::GetInstance()->UpdateNetLinkInfo(supplierId, netLinkInfo), NETMANAGER_SUCCESS);
+
+    auto netsysService = NetsysController::GetInstance().netsysService_;
+    NetsysController::GetInstance().netsysService_ = nullptr;
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    NetsysController::GetInstance().netsysService_ = netsysService;
+    // Inner netsys / netsysnative error codes (NETSYS_NETSYSSERVICE_NULL, NETMANAGER_ERR_GET_PROXY_FAIL)
+    // must not leak to the caller: NetConnService::RenewDhcp normalizes every non-success result to
+    // NETMANAGER_ERR_INTERNAL(2100003) at its exit, matching the @ohos.net.connection.d.ts contract.
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+}
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest006, TestSize.Level1)
+{
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_WIFI,
+        "renewDhcpWifiNetworkOwner", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+
+    uint32_t networkSupplierId = 0;
+    ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_WIFI,
+        "renewDhcpWifiNetworkHolder", netCaps, networkSupplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> networkSupplier = NetConnService::GetInstance()->FindNetSupplier(networkSupplierId);
+    ASSERT_NE(networkSupplier, nullptr);
+
+    int32_t netId = networkSupplier->GetNetId();
+    supplier->SetNetwork(networkSupplier->GetNetwork());
+    networkSupplier->SetNetwork(nullptr);
+    ret = NetConnService::GetInstance()->RenewDhcp(netId);
+    EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+    NetConnService::GetInstance()->UnregisterNetSupplier(networkSupplierId);
+}
+
+namespace {
+/**
+ * NetConnService::RenewDhcp() forwards to NetsysController::RenewDhcpClient(), which performs a
+ * real IPC to netsysnative (SA 1158) when the api is not mocked. NetsysControllerServiceImpl
+ * already has an in-process mock branch for RenewDhcpClient (it returns NETMANAGER_SUCCESS),
+ * so these tests only register the mocked api name on the real service instance and remove it
+ * again on destruction, which keeps the refresh path free of real IPC.
+ */
+class RenewDhcpClientMockGuard {
+public:
+    RenewDhcpClientMockGuard()
+    {
+        impl_ = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+        if (impl_ != nullptr) {
+            impl_->mockNetsysClient_.mockApi_.insert(MOCK_RENEWDHCPCLIENT_API);
+        }
+    }
+
+    ~RenewDhcpClientMockGuard()
+    {
+        if (impl_ != nullptr) {
+            impl_->mockNetsysClient_.mockApi_.erase(MOCK_RENEWDHCPCLIENT_API);
+        }
+    }
+
+    bool IsMockEnabled() const
+    {
+        return impl_ != nullptr;
+    }
+
+private:
+    NetsysControllerServiceImpl *impl_ = nullptr;
+};
+} // namespace
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest007, TestSize.Level1)
+{
+    RenewDhcpClientMockGuard mockGuard;
+    ASSERT_TRUE(mockGuard.IsMockEnabled());
+
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_ETHERNET,
+        "renewDhcpEthernet", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+    std::shared_ptr<Network> network = supplier->GetNetwork();
+    ASSERT_NE(network, nullptr);
+    network->netLinkInfo_.ifaceName_ = "eth0";
+    network->netLinkInfo_.isIpv6LinkValid_ = false;
+
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+}
+
+HWTEST_F(NetConnServiceTest, RenewDhcpTest008, TestSize.Level1)
+{
+    RenewDhcpClientMockGuard mockGuard;
+    ASSERT_TRUE(mockGuard.IsMockEnabled());
+
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    int32_t ret = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_WIFI,
+        "renewDhcpWifiIpv6", netCaps, supplierId);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    sptr<NetSupplier> supplier = NetConnService::GetInstance()->FindNetSupplier(supplierId);
+    ASSERT_NE(supplier, nullptr);
+    std::shared_ptr<Network> network = supplier->GetNetwork();
+    ASSERT_NE(network, nullptr);
+    network->netLinkInfo_.ifaceName_ = "wlan0";
+    network->netLinkInfo_.isIpv6LinkValid_ = true;
+
+    ret = NetConnService::GetInstance()->RenewDhcp(supplier->GetNetId());
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    NetConnService::GetInstance()->UnregisterNetSupplier(supplierId);
+}
+
 /**
  * @tc.name: HttpProxyCallbackBranches
  * @tc.desc: Test HTTP proxy callback registration, notification, removal, and remote death branches.
@@ -3417,6 +3717,7 @@ HWTEST_F(NetConnServiceTest, StartAllNetDetectionAfterSleepTest001, TestSize.Lev
     netConnService->StartAllNetDetection();
     EXPECT_FALSE(network->forbidDetectionFlag_.load());
 }
+
 #endif // FEATURE_SUPPORT_POWERMANAGER
 } // namespace NetManagerStandard
 } // namespace OHOS

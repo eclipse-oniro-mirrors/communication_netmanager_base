@@ -258,6 +258,11 @@ public:
         return 0;
     }
 
+    int32_t RenewDhcpClient(const std::string &iface, bool bIpv6) override
+    {
+        return 0;
+    }
+
     int32_t StartDhcpService(const std::string &iface, const std::string &ipv4addr) override
     {
         return 0;
@@ -811,6 +816,11 @@ public:
     }
 
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override
+    {
+        return 0;
+    }
+
+    int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override
     {
         return 0;
     }

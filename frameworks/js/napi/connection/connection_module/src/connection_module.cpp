@@ -164,7 +164,12 @@ void DispatchProxyChange(const std::weak_ptr<ProxyModuleState> &weakState, bool 
 
 void CleanupProxyModule(void *data)
 {
-    auto env = static_cast<napi_env>(data);
+    auto envWrapper = static_cast<napi_env *>(data);
+    if (envWrapper == nullptr) {
+        return;
+    }
+    auto env = *envWrapper;
+    delete envWrapper;
     std::shared_ptr<ProxyModuleState> state;
     {
         std::lock_guard<std::mutex> lock(g_proxyModuleMutex);
@@ -470,6 +475,9 @@ static void AddCleanupHook(napi_env env)
     DECLARE_NAPI_FUNCTION(FUNCTION_QUERY_TRACE_ROUTE, QueryTraceRoute),          \
     DECLARE_NAPI_FUNCTION(FUNCTION_QUERY_PROBE_RESULT, QueryProbeResult),        \
 
+#define DEFINE_RENEW_DHCP_FUNCTIONS \
+    DECLARE_NAPI_FUNCTION(FUNCTION_RENEW_DHCP, RenewDhcp),
+
 #define DEFINE_HTTP_PROXY_FUNCTIONS \
     DECLARE_NAPI_FUNCTION(FUNCTION_GET_DEFAULT_HTTP_PROXY, GetDefaultHttpProxy),   \
     DECLARE_NAPI_FUNCTION(FUNCTION_GET_GLOBAL_HTTP_PROXY, GetGlobalHttpProxy),     \
@@ -525,6 +533,7 @@ std::initializer_list<napi_property_descriptor> ConnectionModule::createProperty
         DEFINE_VLAN_FUNCTIONS
         DEFINE_PAC_FUNCTIONS
         DEFINE_TRACEROUTE_PING_FUNCTIONS
+        DEFINE_RENEW_DHCP_FUNCTIONS
     };
     return functions;
 }
@@ -553,6 +562,12 @@ napi_value ConnectionModule::InitConnectionModule(napi_env env, napi_value expor
     InitProperties(env, exports);
     InitTcpStates(env, exports);
     AddCleanupHook(env);
+    auto envWrapper = new (std::nothrow) napi_env;
+    if (envWrapper == nullptr) {
+        NETMANAGER_BASE_LOGE("Proxy module env wrapper allocation failed");
+        return exports;
+    }
+    *envWrapper = env;
     auto proxyState = std::make_shared<ProxyModuleState>();
     proxyState->env = env;
     proxyState->moduleId = g_moduleId;
@@ -560,9 +575,10 @@ napi_value ConnectionModule::InitConnectionModule(napi_env env, napi_value expor
         std::lock_guard<std::mutex> lock(g_proxyModuleMutex);
         g_proxyModules[env] = proxyState;
     }
-    napi_status status = napi_add_env_cleanup_hook(env, CleanupProxyModule, env);
+    napi_status status = napi_add_env_cleanup_hook(env, CleanupProxyModule, envWrapper);
     if (status != napi_ok) {
         NETMANAGER_BASE_LOGE("Failed to add proxy module cleanup hook: %{public}d", status);
+        delete envWrapper;
         std::lock_guard<std::mutex> lock(g_proxyModuleMutex);
         g_proxyModules.erase(env);
     }
@@ -1189,6 +1205,13 @@ napi_value ConnectionModule::QueryProbeResult(napi_env env, napi_callback_info i
     return ModuleTemplate::Interface<QueryProbeResultContext>(env, info, FUNCTION_QUERY_PROBE_RESULT, nullptr,
                                                               ConnectionAsyncWork::ExecQueryProbeResult,
                                                               ConnectionAsyncWork::QueryProbeResultCallback);
+}
+
+napi_value ConnectionModule::RenewDhcp(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::InterfaceSync<RenewDhcpContext>(env, info, FUNCTION_RENEW_DHCP, nullptr,
+                                                           ConnectionExec::ExecRenewDhcp,
+                                                           ConnectionExec::RenewDhcpCallback);
 }
 
 napi_value ConnectionModule::NetConnectionInterface::On(napi_env env, napi_callback_info info)

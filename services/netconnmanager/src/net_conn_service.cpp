@@ -43,6 +43,7 @@
 #include "net_policy_client.h"
 #include "net_datashare_utils.h"
 #include "net_http_proxy_tracker.h"
+#include "net_http_client.h"
 #include "net_manager_center.h"
 #include "net_manager_constants.h"
 #include "net_mgr_log_wrapper.h"
@@ -273,7 +274,7 @@ bool NetConnService::Init()
     if (ret != 0) {
         NETMGR_LOG_E("Watchdog AddThread for netConnEventHandler_ failed, ret: %{public}d", ret);
     }
-    if (!HiviewDFX::IpcFull::GetInstance().AddIpcFull(IPC_FULL_CHECK_INTERVAL, HiviewDFX::XCOLLIE_FLAG_LOG)) {
+    if (!HiviewDFX::IpcFull::GetInstance().AddIpcFull(IPC_FULL_CHECK_INTERVAL, HiviewDFX::XCOLLIE_FLAG_RECOVERY)) {
         NETMGR_LOG_E("AddIpcFull failed");
     }
     RegisterAppStateAware();
@@ -1731,6 +1732,12 @@ uint32_t NetConnService::FindBestNetworkForRequest(sptr<NetSupplier> &supplier,
             NETMGR_LOG_D("Supplier[%{public}d] is not connected or not match request.", iter->second->GetSupplierId());
             continue;
         }
+        if (isDelayHandleFindBestNetwork_ && iter->second->GetSupplierId() == delaySupplierId_ &&
+            iter->second->GetSupplierId() != GetDefaultNetSupplierId()) {
+            NETMGR_LOG_D("Supplier[%{public}d] is delayed and not default net supplier",
+                         iter->second->GetSupplierId());
+            continue;
+        }
         int score = iter->second->GetRealScore();
         if (score > bestScore) {
             bestScore = score;
@@ -2159,7 +2166,7 @@ void NetConnService::HandleDetectionResult(uint32_t supplierId, NetDetectionStat
     NETMGR_LOG_I("HandleDetectionResult IsInFirstTimeDetecting[%{public}d]", isFirstTimeDetect);
     if (curNetSupplierType != BEARER_DEFAULT && curNetSupplierType != BEARER_CELLULAR) {
         RemoveDelayNetwork();
-    } else if (isFirstTimeDetect && supplier->IsOnceSuppress()) {
+    } else if (isFirstTimeDetect || supplier->IsOnceSuppress()) {
         HandlePreFindBestNetworkForDelay(supplierId, supplier, isFirstTimeDetect);
     }
     if (delaySupplierId_ == supplierId &&
@@ -2468,8 +2475,15 @@ int32_t NetConnService::GetDefaultHttpProxy(int32_t bindNetId, HttpProxy &httpPr
     if (httpProxy.GetUserId() == ROOT_USER_ID || httpProxy.GetUserId() == INVALID_USER_ID) {
         LoadGlobalHttpProxy(ACTIVE, httpProxy);
     } else if (httpProxy.GetUserId() > 0) {
-        // if the valid userId is given. so load http proxy from specified user.
-        LoadGlobalHttpProxy(SPECIFY, httpProxy);
+        int32_t callerUserId = INVALID_USER_ID;
+        if (GetLocalUserId(callerUserId) == NETMANAGER_SUCCESS && httpProxy.GetUserId() == callerUserId) {
+            // if the valid userId is given. so load http proxy from specified user.
+            LoadGlobalHttpProxy(SPECIFY, httpProxy);
+        } else {
+            NETMGR_LOG_I("GetDefaultHttpProxy userId not owned by caller, fallback to LOCAL."
+                "requested[%{public}d]", httpProxy.GetUserId());
+            LoadGlobalHttpProxy(LOCAL, httpProxy);
+        }
     } else {
         // executed in the caller process, so load http proxy from local user which the process belongs.
         LoadGlobalHttpProxy(LOCAL, httpProxy);
@@ -2724,18 +2738,29 @@ int32_t NetConnService::SetAirplaneMode(bool state)
     return NETMANAGER_SUCCESS;
 }
 
-long NetConnService::PerformProxyCurlProbe(CURL *curl)
+long NetConnService::PerformProxyProbe(const HttpProxy &tempProxy)
 {
-    long responseCode = 0;
-    if (curl == nullptr) {
-        return responseCode;
+    std::string httpUrl;
+    GetHttpUrlFromConfig(httpUrl);
+    if (httpUrl.empty()) {
+        NETMGR_LOG_E("ActiveHttpProxy thread get url failed!");
+        return 0;
     }
-    auto ret = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
-    NETMGR_LOG_D("ActiveHttpProxy ret: %{public}d, code: %{public}d",
-                 static_cast<int>(ret), static_cast<int32_t>(responseCode));
-    curl_easy_cleanup(curl);
-    return responseCode;
+    NetHttp::HttpRequest request;
+    request.url = httpUrl;
+    request.timeoutMs = AUTH_TIME_OUT * 1000;
+    NetHttp::HttpProxyConfig proxyConfig;
+    proxyConfig.host = tempProxy.host_;
+    proxyConfig.port = tempProxy.port_;
+    proxyConfig.username = tempProxy.username_;
+    proxyConfig.password = tempProxy.password_;
+    /* Historical behavior: the proxy keep-alive probe does not force a tunnel. */
+    proxyConfig.useTunnel = false;
+    request.proxy = proxyConfig;
+    NetHttp::HttpResponse response = NetHttp::NetHttpClient::GetInstance().Execute(request);
+    NETMGR_LOG_D("ActiveHttpProxy ret: %{public}d, code: %{public}d", response.rawCurlCode,
+                 response.IsTransportSuccess() ? response.responseCode : 0);
+    return response.IsTransportSuccess() ? response.responseCode : 0;
 }
 
 void NetConnService::NotifyRefreshGlobalHttpProxyResult(long responseCode)
@@ -2773,7 +2798,7 @@ void NetConnService::ActiveHttpProxy()
     uint32_t retryTimes = RETRY_TIMES;
     while (httpProxyThreadNeedRun_.load()) {
         NETMGR_LOG_D("Keep global http-proxy active every 2 minutes");
-        CURL *curl = nullptr;
+        long responseCode = 0;
         HttpProxy tempProxy;
         {
             auto userInfoHelp = NetProxyUserinfo::GetInstance();
@@ -2781,37 +2806,9 @@ void NetConnService::ActiveHttpProxy()
             userInfoHelp.GetHttpProxyHostPass(tempProxy);
         }
         if (!tempProxy.host_.empty() && !tempProxy.username_.empty()) {
-            curl = curl_easy_init();
-            SetCurlOptions(curl, tempProxy);
+            responseCode = PerformProxyProbe(tempProxy);
         }
-        long responseCode = PerformProxyCurlProbe(curl);
         WaitForNextActiveCycle(retryTimes, responseCode);
-    }
-}
-
-void NetConnService::SetCurlOptions(CURL *curl, HttpProxy tempProxy)
-{
-    if (curl == nullptr) {
-        NETMGR_LOG_E("curl is nullptr");
-        return;
-    }
-    std::string httpUrl;
-    GetHttpUrlFromConfig(httpUrl);
-    if (httpUrl.empty()) {
-        NETMGR_LOG_E("ActiveHttpProxy thread get url failed!");
-        return;
-    }
-    auto proxyType = (tempProxy.host_.find("https://") != std::string::npos) ? CURLPROXY_HTTPS : CURLPROXY_HTTP;
-    curl_easy_setopt(curl, CURLOPT_URL, httpUrl.c_str());
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, AUTH_TIME_OUT);
-    curl_easy_setopt(curl, CURLOPT_PROXY, tempProxy.host_.c_str());
-    curl_easy_setopt(curl, CURLOPT_PROXYPORT, tempProxy.port_);
-    curl_easy_setopt(curl, CURLOPT_PROXYTYPE, proxyType);
-    curl_easy_setopt(curl, CURLOPT_PROXYUSERNAME, tempProxy.username_.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_ANY);
-    curl_easy_setopt(curl, CURLOPT_PROXYAUTH, CURLAUTH_ANY);
-    if (!tempProxy.password_.empty()) {
-        curl_easy_setopt(curl, CURLOPT_PROXYPASSWORD, tempProxy.password_.c_str());
     }
 }
 
@@ -4692,6 +4689,47 @@ int32_t NetConnService::GetNetExtAttribute(int32_t netId, std::string &netExtAtt
         return NETMANAGER_ERR_INTERNAL;
     }
     netExtAttribute = supplier->GetNetExtAttribute();
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetConnService::RenewDhcp(int32_t netId)
+{
+    NETMGR_LOG_I("RenewDhcp netId=%{public}d", netId);
+    sptr<NetSupplier> supplier = GetSupplierByNetId(netId);
+    if (supplier == nullptr) {
+        NETMGR_LOG_E("supplier doesn't exist.");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    NetBearType bearerType = supplier->GetNetSupplierType();
+    if (bearerType != BEARER_WIFI && bearerType != BEARER_ETHERNET) {
+        NETMGR_LOG_E("renewDhcp is only supported for wifi and ethernet, bearerType=%{public}d.", bearerType);
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    std::shared_ptr<Network> network = supplier->GetNetwork();
+    if (network == nullptr) {
+        NETMGR_LOG_E("network doesn't exist.");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    std::string iface = network->GetIfaceName();
+    if (iface.empty()) {
+        NETMGR_LOG_E("iface name is empty.");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    NetLinkInfo linkInfo = network->GetNetLinkInfo();
+    bool bIpv6 = linkInfo.isIpv6LinkValid_;
+    NETMGR_LOG_I("RenewDhcp iface=%{public}s bIpv6=%{public}d", iface.c_str(), bIpv6);
+
+    int32_t ret = NetsysController::GetInstance().RenewDhcpClient(iface, bIpv6);
+    if (ret != NETMANAGER_SUCCESS) {
+        // NetsysController / NetsysNativeClient use their own domain error codes (for example
+        // NETSYS_NETSYSSERVICE_NULL, NETMANAGER_ERR_GET_PROXY_FAIL, IPC_INVOKER_ERR), none of which
+        // belong to the public contract of renewDhcp. Normalize every non-success result to
+        // NETMANAGER_ERR_INTERNAL(2100003) so the JS caller only observes the error codes declared
+        // in @ohos.net.connection.d.ts (2100001/2100002/2100003).
+        NETMGR_LOG_E("RenewDhcpClient failed, ret=%{public}d, normalized to %{public}d", ret,
+            NETMANAGER_ERR_INTERNAL);
+        return NETMANAGER_ERR_INTERNAL;
+    }
     return NETMANAGER_SUCCESS;
 }
 

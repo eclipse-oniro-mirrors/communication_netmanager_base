@@ -237,6 +237,12 @@ HWTEST_F(MockNetsysNativeClientTest, MockNetsysNativeClientBranchTest005, TestSi
     ret = nativeClient_.StopDhcpClient(iface, false);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 
+    ret = nativeClient_.RenewDhcpClient(iface, false);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+
+    ret = nativeClient_.RenewDhcpClient(iface, true);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+
     ret = nativeClient_.RegisterCallback(nullptr);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 
@@ -253,6 +259,15 @@ HWTEST_F(MockNetsysNativeClientTest, MockNetsysNativeClientBranchTest005, TestSi
 
     std::vector<int32_t> netIds = {};
     ret = nativeClient_.SetIpv6UidBlackList(netIds, uid);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+
+    std::map<uint32_t, std::vector<std::string>> presetDomains;
+    presetDomains[20000138] = {"example.com"};
+    ret = nativeClient_.SetPresetDomains(presetDomains);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+
+    std::map<uint32_t, std::vector<std::string>> emptyPresetDomains;
+    ret = nativeClient_.SetPresetDomains(emptyPresetDomains);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
 } // namespace NetManagerStandard

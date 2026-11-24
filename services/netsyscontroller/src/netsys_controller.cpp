@@ -943,6 +943,18 @@ int32_t NetsysController::StopDhcpClient(const std::string &iface, bool bIpv6)
     return netsysService_->StopDhcpClient(iface, bIpv6);
 }
 
+int32_t NetsysController::RenewDhcpClient(const std::string &iface, bool bIpv6)
+{
+    NETMGR_LOG_I("RenewDhcpClient: iface[%{public}s] bIpv6[%{public}d]", iface.c_str(), bIpv6);
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->RenewDhcpClient(iface, bIpv6);
+}
+
 int32_t NetsysController::RegisterCallback(sptr<NetsysControllerCallback> callback)
 {
     NETMGR_LOG_D("NetsysController::RegisterCallback");
@@ -1660,6 +1672,17 @@ int32_t NetsysController::SetIpv6UidBlackList(std::vector<int32_t> &netIds, int3
     }
     // LCOV_EXCL_STOP
     return netsysService_->SetIpv6UidBlackList(netIds, uid);
+}
+
+int32_t NetsysController::SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains)
+{
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("SetPresetDomains netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->SetPresetDomains(domains);
 }
 
 int32_t NetsysController::SetIpv6AutoConf(const std::string &interfaceName, const uint32_t on)

@@ -44,6 +44,8 @@ config("net_conn_manager_static_config") {
 }
 
 ohos_shared_library("net_conn_manager") {
+  version_script = "libnet_conn_manager.map"
+
   sanitize = {
     cfi = true
     cfi_cross_dso = true
@@ -94,6 +96,7 @@ ohos_shared_library("net_conn_manager") {
     "$NETMANAGER_BASE_ROOT/services/netmanagernative/fwmarkclient:fwmark_client",
     "$NETMANAGER_BASE_ROOT/utils:net_manager_common",
     "$NETMANAGER_BASE_ROOT/utils:net_data_share",
+    "$NETMANAGER_BASE_ROOT/utils/net_http_client:net_http_client",
     "$NETSYSCONTROLLER_ROOT_DIR:netsys_controller",
     "$INNERKITS_ROOT/netmanagernative:net_native_manager_if",
   ]
@@ -252,6 +255,7 @@ ohos_static_library("net_conn_manager_static") {
     "$NETMANAGER_BASE_ROOT/services/netmanagernative/fwmarkclient:fwmark_client",
     "$NETMANAGER_BASE_ROOT/utils:net_manager_common",
     "$NETMANAGER_BASE_ROOT/utils:net_data_share",
+    "$NETMANAGER_BASE_ROOT/utils/net_http_client:net_http_client",
     "$NETSYSCONTROLLER_ROOT_DIR:netsys_controller",
   ]
 

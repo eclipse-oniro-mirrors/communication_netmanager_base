@@ -598,6 +598,12 @@ int32_t MockNetsysNativeClient::StopDhcpClient(const std::string &iface, bool bI
     return 0;
 }
 
+int32_t MockNetsysNativeClient::RenewDhcpClient(const std::string &iface, bool bIpv6)
+{
+    NETMGR_LOG_D("RenewDhcpClient: iface[%{public}s] bIpv6[%{public}d]", iface.c_str(), bIpv6);
+    return 0;
+}
+
 int32_t MockNetsysNativeClient::RegisterCallback(sptr<NetsysControllerCallback> callback)
 {
     NETMGR_LOG_D("RegisterCallback");
@@ -636,6 +642,11 @@ int32_t MockNetsysNativeClient::FlushDnsCache(uint16_t netId)
 }
 
 int32_t MockNetsysNativeClient::SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid)
+{
+    return 0;
+}
+
+int32_t MockNetsysNativeClient::SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains)
 {
     return 0;
 }

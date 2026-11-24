@@ -344,7 +344,6 @@ int32_t NetsysNativeClient::SetInternetPermission(uint32_t uid, uint8_t allow)
 
 int32_t NetsysNativeClient::NetworkCreatePhysical(int32_t netId, int32_t permission)
 {
-    NETMGR_LOG_I("Create Physical network: netId[%{public}d], permission[%{public}d]", netId, permission);
     auto proxy = GetProxy();
     if (proxy == nullptr) {
         NETMGR_LOG_E("proxy is nullptr");
@@ -355,7 +354,6 @@ int32_t NetsysNativeClient::NetworkCreatePhysical(int32_t netId, int32_t permiss
 
 int32_t NetsysNativeClient::NetworkCreateVirtual(int32_t netId, bool hasDns)
 {
-    NETMGR_LOG_I("Create Virtual network: netId[%{public}d], hasDns[%{public}d]", netId, hasDns);
     auto proxy = GetProxy();
     if (proxy == nullptr) {
         NETMGR_LOG_E("proxy is nullptr");
@@ -366,7 +364,6 @@ int32_t NetsysNativeClient::NetworkCreateVirtual(int32_t netId, bool hasDns)
 
 int32_t NetsysNativeClient::NetworkDestroy(int32_t netId, bool isVpnNet)
 {
-    NETMGR_LOG_I("Destroy network: netId[%{public}d]", netId);
     auto proxy = GetProxy();
     if (proxy == nullptr) {
         NETMGR_LOG_E("proxy is nullptr");
@@ -456,8 +453,6 @@ int32_t NetsysNativeClient::NetworkDelUids(int32_t netId, const std::vector<UidR
 int32_t NetsysNativeClient::NetworkAddInterface(int32_t netId, const std::string &iface, NetBearType netBearerType,
     bool isLocalNetworkRouted)
 {
-    NETMGR_LOG_I("Add network interface: netId[%{public}d], iface[%{public}s, bearerType[%{public}u]]", netId,
-                 iface.c_str(), netBearerType);
     auto proxy = GetProxy();
     if (proxy == nullptr) {
         NETMGR_LOG_E("proxy is nullptr");
@@ -468,7 +463,6 @@ int32_t NetsysNativeClient::NetworkAddInterface(int32_t netId, const std::string
 
 int32_t NetsysNativeClient::NetworkRemoveInterface(int32_t netId, const std::string &iface)
 {
-    NETMGR_LOG_I("Remove network interface: netId[%{public}d], iface[%{public}s]", netId, iface.c_str());
     auto proxy = GetProxy();
     if (proxy == nullptr) {
         NETMGR_LOG_E("proxy is nullptr");
@@ -480,9 +474,6 @@ int32_t NetsysNativeClient::NetworkRemoveInterface(int32_t netId, const std::str
 int32_t NetsysNativeClient::NetworkAddRoute(int32_t netId, const std::string &ifName, const std::string &destination,
                                             const std::string &nextHop, bool isExcludedRoute)
 {
-    NETMGR_LOG_I("Add Route: netId[%{public}d], ifName[%{public}s], destination[%{public}s], nextHop[%{public}s], \
-        isExcludedRoute[%{public}d]", netId, ifName.c_str(), ToAnonymousIp(destination).c_str(),
-        ToAnonymousIp(nextHop).c_str(), isExcludedRoute);
     auto proxy = GetProxy();
     if (proxy == nullptr) {
         NETMGR_LOG_E("proxy is nullptr");
@@ -1314,6 +1305,17 @@ int32_t NetsysNativeClient::StopDhcpClient(const std::string &iface, bool bIpv6)
     return proxy->StopDhcpClient(iface, bIpv6);
 }
 
+int32_t NetsysNativeClient::RenewDhcpClient(const std::string &iface, bool bIpv6)
+{
+    NETMGR_LOG_D("NetsysNativeClient::RenewDhcpClient");
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->RenewDhcpClient(iface, bIpv6);
+}
+
 int32_t NetsysNativeClient::RegisterCallback(const sptr<NetsysControllerCallback> &callback)
 {
     NETMGR_LOG_D("NetsysNativeClient::RegisterCallback");
@@ -2059,6 +2061,18 @@ int32_t NetsysNativeClient::SetIpv6UidBlackList(std::vector<int32_t> &netIds, in
         return NETMANAGER_ERR_GET_PROXY_FAIL;
     }
     return proxy->SetIpv6UidBlackList(netIds, uid);
+}
+
+int32_t NetsysNativeClient::SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains)
+{
+    auto proxy = GetProxy();
+    // LCOV_EXCL_START
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("SetPresetDomains proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    return proxy->SetPresetDomains(domains);
 }
 
 int32_t NetsysNativeClient::SetIpv6AutoConf(const std::string &interfaceName, const uint32_t on)

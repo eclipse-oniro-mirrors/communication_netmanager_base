@@ -88,6 +88,7 @@ public:
     int32_t StartDhcpClient(const std::string &iface, bool bIpv6) override;
     int32_t InterfaceGetList(std::vector<std::string> &ifaces) override;
     int32_t StopDhcpClient(const std::string &iface, bool bIpv6) override;
+    int32_t RenewDhcpClient(const std::string &iface, bool bIpv6) override;
     int32_t StartDhcpService(const std::string &iface, const std::string &ipv4addr) override;
     int32_t StopDhcpService(const std::string &iface) override;
     int32_t IpEnableForwarding(const std::string &requestor) override;
@@ -201,6 +202,7 @@ public:
                                int32_t &ownerUid) override;
     int32_t GetSystemNetPortStates(NetManagerStandard::NetPortStatesInfo &netPortStatesInfo) override;
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
+    int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NfqCtx> NfqOpen() override;
     int32_t NfqClose(sptr<NfqCtx> &ctx) override;

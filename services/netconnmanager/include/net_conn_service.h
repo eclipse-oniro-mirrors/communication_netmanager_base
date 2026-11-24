@@ -452,6 +452,7 @@ public:
     void SendNetPolicyChange(uint32_t uid, uint32_t policy);
     int32_t GetConnectOwnerUid(const NetConnInfo &netConnInfo, int32_t &ownerUid) override;
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo) override;
+    int32_t RenewDhcp(int32_t netId) override;
     bool RegisterNetRequestControlFunc(std::function<bool(const NetRequest &)> func);
     bool GetAllNetRequest(std::vector<NetRequest> &netRequests);
     bool UpdateNetRequestControlState(const std::vector<NetRequest> &netRequests);
@@ -524,7 +525,6 @@ private:
         SPECIFY,
     };
     bool Init();
-    void SetCurlOptions(CURL *curl, HttpProxy tempProxy);
     void GetHttpUrlFromConfig(std::string &httpUrl);
     std::list<sptr<NetSupplier>> GetNetSupplierFromList(NetBearType bearerType, const std::string &ident = "");
     sptr<NetSupplier> GetNetSupplierFromList(NetBearType bearerType, const std::string &ident,
@@ -591,7 +591,7 @@ private:
     int32_t PrepareRefreshGlobalHttpProxy(const HttpProxy &currentProxy,
         const sptr<IRefreshHttpProxyCallback> &callback);
     void ExecuteRefreshInFfrt(const HttpProxy &currentProxy);
-    long PerformProxyCurlProbe(CURL *curl);
+    long PerformProxyProbe(const HttpProxy &tempProxy);
     void NotifyRefreshGlobalHttpProxyResult(long responseCode);
     void WaitForNextActiveCycle(uint32_t &retryTimes, long responseCode);
     void DecreaseNetConnCallbackCntForUid(const uint32_t callingUid,

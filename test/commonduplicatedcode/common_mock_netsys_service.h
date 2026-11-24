@@ -87,6 +87,7 @@ public:
     MOCK_METHOD(int32_t, InterfaceGetList, (std::vector<std::string> &ifaces), (override));
     MOCK_METHOD(int32_t, StartDhcpClient, (const std::string &iface, bool bIpv6), (override));
     MOCK_METHOD(int32_t, StopDhcpClient, (const std::string &iface, bool bIpv6), (override));
+    MOCK_METHOD(int32_t, RenewDhcpClient, (const std::string &iface, bool bIpv6), (override));
     MOCK_METHOD(int32_t, StartDhcpService, (const std::string &iface, const std::string &ipv4addr), (override));
     MOCK_METHOD(int32_t, StopDhcpService, (const std::string &iface), (override));
     MOCK_METHOD(int32_t, IpEnableForwarding, (const std::string &requestor), (override));
@@ -232,6 +233,7 @@ public:
         (const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName),
         (override));
     MOCK_METHOD(int32_t, SetIpv6UidBlackList, (std::vector<int32_t> &netIds, int32_t uid), (override));
+    MOCK_METHOD(int32_t, SetPresetDomains, ((const std::map<uint32_t, std::vector<std::string>> &)domains), (override));
     MOCK_METHOD(int32_t, GetIpNeighTable, (std::vector<NetIpMacInfo> &ipMacInfo));
     MOCK_METHOD(int32_t, CreateVlan, (const std::string &ifName, uint32_t vlanId));
     MOCK_METHOD(int32_t, DestroyVlan, (const std::string &ifName, uint32_t vlanId));
