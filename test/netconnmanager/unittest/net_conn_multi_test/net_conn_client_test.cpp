@@ -13,7 +13,11 @@
  * limitations under the License.
  */
 
+#include <atomic>
+#include <chrono>
+#include <functional>
 #include <gtest/gtest.h>
+#include <thread>
 
 #include "message_parcel.h"
 #ifdef GTEST_API_
@@ -72,6 +76,59 @@ constexpr int32_t NOTIFIED_THREE_TIMES = 3;
 constexpr int32_t NOTIFIED_FOUR_TIMES = 4;
 constexpr int32_t NOTIFIED_FIVE_TIMES = 5;
 constexpr char TEST_PROXY_CREDENTIAL[] = "secret";
+constexpr int32_t TEST_QUIESCE_TIMEOUT_MS = 3000; // keep in sync with NET_CONN_CALLBACK_QUIESCE_TIMEOUT_MS
+                                                   // in frameworks/native/netconnclient/src/net_conn_client.cpp
+constexpr int32_t TEST_QUIESCE_BLOCK_MS = 500;
+constexpr int32_t TEST_QUIESCE_LEAST_MS = 400;
+constexpr int32_t TEST_QUIESCE_SPIN_ROUND = 200;
+constexpr int32_t TEST_QUIESCE_SPIN_INTERVAL_MS = 10;
+constexpr int32_t TEST_PEER_REMOVE_WAIT_ROUND =
+    (TEST_QUIESCE_TIMEOUT_MS + TEST_QUIESCE_BLOCK_MS + 1000) / TEST_QUIESCE_SPIN_INTERVAL_MS;
+constexpr int32_t TEST_RACE_ROUNDS = 20;
+constexpr int32_t TEST_RACE_TIME_LIMIT_MS = 20000;
+
+class ProgrammableNetConnCallbackTest : public IRemoteStub<INetConnCallback> {
+public:
+    ProgrammableNetConnCallbackTest() = default;
+    ~ProgrammableNetConnCallbackTest() = default;
+
+    int32_t NetAvailable(sptr<NetHandle> &netHandle) override
+    {
+        ++netAvailableCount_;
+        if (hook_ != nullptr) {
+            hook_();
+        }
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetCapabilitiesChange(sptr<NetHandle> &netHandle, const sptr<NetAllCapabilities> &netAllCap) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetConnectionPropertiesChange(sptr<NetHandle> &netHandle, const sptr<NetLinkInfo> &info) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetLost(sptr<NetHandle> &netHandle) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetUnavailable() override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetBlockStatusChange(sptr<NetHandle> &netHandle, bool blocked) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    std::atomic<int32_t> netAvailableCount_{0};
+    std::function<void()> hook_;
+};
 } // namespace
 
 class NetConnClientTest : public testing::Test {
@@ -2215,7 +2272,7 @@ HWTEST_F(NetConnClientTest, RecoverCallbackAndGlobalProxy006, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetAvailable001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2225,7 +2282,7 @@ HWTEST_F(NetConnClientTest, NetAvailable001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetAvailable002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     auto netHandle = sptr<NetHandle>::MakeSptr();
@@ -2237,7 +2294,7 @@ HWTEST_F(NetConnClientTest, NetAvailable002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetCapabilitiesChange001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     auto netAllCap = sptr<NetAllCapabilities>::MakeSptr();
@@ -2248,7 +2305,7 @@ HWTEST_F(NetConnClientTest, NetCapabilitiesChange001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetCapabilitiesChange002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2261,7 +2318,7 @@ HWTEST_F(NetConnClientTest, NetCapabilitiesChange002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetCapabilitiesChange003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     netConnCallbackManager->netHandle_ = sptr<NetHandle>::MakeSptr();
@@ -2276,7 +2333,7 @@ HWTEST_F(NetConnClientTest, NetCapabilitiesChange003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     auto info = sptr<NetLinkInfo>::MakeSptr();
@@ -2287,7 +2344,7 @@ HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2300,7 +2357,7 @@ HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->netHandle_ = sptr<NetHandle>::MakeSptr();
     netConnCallbackManager->netHandle_->SetNetId(101);
@@ -2315,7 +2372,7 @@ HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetLost001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     EXPECT_EQ(netConnCallbackManager->netHandle_, nullptr);
@@ -2326,7 +2383,7 @@ HWTEST_F(NetConnClientTest, NetLost001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetLost002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2339,7 +2396,7 @@ HWTEST_F(NetConnClientTest, NetLost002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetLost003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->netHandle_ = sptr<NetHandle>::MakeSptr();
     netConnCallbackManager->netHandle_->SetNetId(101);
@@ -2355,7 +2412,7 @@ HWTEST_F(NetConnClientTest, NetLost003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetUnavailable001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     netConnCallbackManager->NetUnavailable();
     EXPECT_EQ(netConnCallbackManager->netHandle_, nullptr);
     EXPECT_EQ(netConnCallbackManager->netConnCallbackList_.size(), 0);
@@ -2364,7 +2421,7 @@ HWTEST_F(NetConnClientTest, NetUnavailable001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetUnavailable002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     netConnCallbackManager->NetUnavailable();
@@ -2375,7 +2432,7 @@ HWTEST_F(NetConnClientTest, NetUnavailable002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetBlockStatusChange001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetBlockStatusChange(netHandle, true);
@@ -2385,7 +2442,7 @@ HWTEST_F(NetConnClientTest, NetBlockStatusChange001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetBlockStatusChange002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     auto netHandle = sptr<NetHandle>::MakeSptr();
@@ -2397,7 +2454,7 @@ HWTEST_F(NetConnClientTest, NetBlockStatusChange002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     netConnCallbackManager->AddNetConnCallback(callback);
@@ -2408,7 +2465,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     EXPECT_EQ(netConnCallbackManager->netConnCallbackList_.size(), 1);
@@ -2418,7 +2475,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2433,7 +2490,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback004, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2450,7 +2507,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback004, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback005, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2469,7 +2526,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback005, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback006, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = nullptr;
     EXPECT_EQ(netConnCallbackManager->AddNetConnCallback(callback), 2100105);
 }
@@ -2477,7 +2534,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback006, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback007, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback1 = sptr<INetConnCallbackTest>::MakeSptr();
     sptr<INetConnCallbackTest> callback2 = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->isNetStateUpdated_ = false;
@@ -2490,7 +2547,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback007, TestSize.Level1)
 HWTEST_F(NetConnClientTest, RemoveNetConnCallback001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     EXPECT_NE(netConnCallbackManager->netConnCallbackList_.size(), 0);
@@ -2539,6 +2596,265 @@ HWTEST_F(NetConnClientTest, DeleteVlanIpTest001, TestSize.Level1)
     uint32_t mask = 24;
     auto ret = NetConnClient::GetInstance().DeleteVlanIp(ifName, vlanId, ip, mask);
     EXPECT_NE(ret, 0);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent001
+ * @tc.desc: Unregister a callback while its dispatch is in flight. RemoveNetConnCallback must block
+ *           until the in-flight dispatch finishes and return success within the quiesce timeout.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent001, TestSize.Level2)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> callback = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    callback->hook_ = [dispatchStarted]() {
+        dispatchStarted->store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_BLOCK_MS));
+    };
+    netConnCallbackManager->AddNetConnCallback(callback);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(101);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    auto startTime = std::chrono::steady_clock::now();
+    int32_t ret = netConnCallbackManager->RemoveNetConnCallback(callback);
+    auto endTime = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_GE(elapsedMs, TEST_QUIESCE_LEAST_MS);
+    EXPECT_LT(elapsedMs, TEST_QUIESCE_TIMEOUT_MS);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent002
+ * @tc.desc: A callback unregistering itself inside its own dispatch must return success immediately
+ *           through the dispatch identity fast path instead of waiting for the quiesce timeout.
+ *           The follow-up registration is issued only after the first dispatch has started, so the
+ *           assertions do not depend on submit-to-worker timing.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent002, TestSize.Level1)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto selfRemoveRet = std::make_shared<std::atomic<int32_t>>(-1);
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> callback = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> probe = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    wptr<ProgrammableNetConnCallbackTest> weakCallback = callback;
+    callback->hook_ = [netConnCallbackManager, weakCallback, selfRemoveRet, dispatchStarted]() {
+        dispatchStarted->store(true);
+        sptr<ProgrammableNetConnCallbackTest> self = weakCallback.promote();
+        if (self == nullptr) {
+            return;
+        }
+        selfRemoveRet->store(netConnCallbackManager->RemoveNetConnCallback(self));
+    };
+    netConnCallbackManager->AddNetConnCallback(callback);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(102);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    netConnCallbackManager->AddNetConnCallback(probe);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t removeAgainRet = netConnCallbackManager->RemoveNetConnCallback(callback);
+    EXPECT_EQ(removeAgainRet, NETMANAGER_SUCCESS);
+    int32_t ret = netConnCallbackManager->RemoveNetConnCallback(probe);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(selfRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(callback->netAvailableCount_.load(), 1);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent003
+ * @tc.desc: A callback unregistering a not-yet-executed peer of the same dispatch batch must
+ *           return success immediately: the in-flight count covers only callbacks whose execution
+ *           has actually started, so the removal never blocks the serial dispatch queue waiting
+ *           for a peer that will in fact never run, and the unregistered peer must never be
+ *           invoked afterwards.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent003, TestSize.Level2)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto peerRemoveRet = std::make_shared<std::atomic<int32_t>>(0);
+    auto peerRemoveDone = std::make_shared<std::atomic<bool>>(false);
+    auto hookFinished = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> callbackA = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> callbackB = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> probe = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    callbackA->hook_ = [netConnCallbackManager, callbackB, peerRemoveRet, peerRemoveDone, hookFinished]() {
+        if (peerRemoveDone->exchange(true)) {
+            return;
+        }
+        peerRemoveRet->store(netConnCallbackManager->RemoveNetConnCallback(callbackB));
+        hookFinished->store(true);
+    };
+    netConnCallbackManager->AddNetConnCallback(callbackA);
+    netConnCallbackManager->AddNetConnCallback(callbackB);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(103);
+    netConnCallbackManager->NetAvailable(netHandle);
+    auto startTime = std::chrono::steady_clock::now();
+    netConnCallbackManager->AddNetConnCallback(probe);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t ret = netConnCallbackManager->RemoveNetConnCallback(probe);
+    auto endTime = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    int32_t spinRound = 0;
+    while (!hookFinished->load() && spinRound < TEST_PEER_REMOVE_WAIT_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    EXPECT_TRUE(hookFinished->load());
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(peerRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(callbackB->netAvailableCount_.load(), 0);
+    EXPECT_LT(elapsedMs, TEST_RACE_TIME_LIMIT_MS);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent004
+ * @tc.desc: Race registration, event dispatch and unregistration in a loop. Once RemoveNetConnCallback
+ *           returns success the callback must never be invoked again, and no quiesce wait may leak.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent004, TestSize.Level1)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<ProgrammableNetConnCallbackTest> callback = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> probe = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(104);
+    auto startTime = std::chrono::steady_clock::now();
+    for (int32_t round = 0; round < TEST_RACE_ROUNDS; ++round) {
+        ASSERT_EQ(netConnCallbackManager->AddNetConnCallback(callback), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->RemoveNetConnCallback(callback), NETMANAGER_SUCCESS);
+        int32_t stableCount = callback->netAvailableCount_.load();
+        ASSERT_EQ(netConnCallbackManager->AddNetConnCallback(probe), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->RemoveNetConnCallback(probe), NETMANAGER_SUCCESS);
+        EXPECT_EQ(callback->netAvailableCount_.load(), stableCount);
+    }
+    auto endTime = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    EXPECT_LT(elapsedMs, TEST_RACE_TIME_LIMIT_MS);
+}
+
+/**
+ * @tc.name: UnregisterNetConnCallbackRetryCleanup001
+ * @tc.desc: After a successful unregister sweeps the empty manager (exactly one service
+ *           unregister call), a retry walks the NOT_FOUND path, runs the empty-manager
+ *           sweep again and must neither leak a stale manager nor issue extra calls.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, UnregisterNetConnCallbackRetryCleanup001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, RegisterNetConnCallback(_, _, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).Times(1).WillOnce(Return(0));
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
+    int32_t ret = netConnClient->RegisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = netConnClient->UnregisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = netConnClient->UnregisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_NOT_FOUND);
+}
+
+/**
+ * @tc.name: CleanupEmptyManagersProxyFail001
+ * @tc.desc: When the service proxy is unavailable, CleanupEmptyManagers must fail fast with
+ *           NETMANAGER_ERR_GET_PROXY_FAIL and must not drop the stale empty manager entry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, CleanupEmptyManagersProxyFail001, TestSize.Level1)
+{
+    auto netConnClient = std::make_shared<NetConnClient>();
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
+    ASSERT_EQ(manager->AddNetConnCallback(callback), NETMANAGER_SUCCESS);
+    ASSERT_EQ(manager->RemoveNetConnCallback(callback), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    int32_t ret = netConnClient->CleanupEmptyManagers(netConnClient->netConnCallbackManagerMap_);
+    EXPECT_EQ(ret, NETMANAGER_ERR_GET_PROXY_FAIL);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+}
+
+/**
+ * @tc.name: CleanupEmptyManagersUnregFail001
+ * @tc.desc: When the service-side unregister of an empty manager fails, CleanupEmptyManagers must
+ *           propagate the failure and keep the manager entry in the map for the next retry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, CleanupEmptyManagersUnregFail001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_))
+        .Times(1)
+        .WillOnce(Return(NET_CONN_ERR_CALLBACK_NOT_FOUND));
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
+    ASSERT_EQ(manager->AddNetConnCallback(callback), NETMANAGER_SUCCESS);
+    ASSERT_EQ(manager->RemoveNetConnCallback(callback), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    int32_t ret = netConnClient->CleanupEmptyManagers(netConnClient->netConnCallbackManagerMap_);
+    EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+}
+
+/**
+ * @tc.name: QuiesceTimeoutKeepManager001
+ * @tc.desc: When the quiesce wait of an unregister times out, the manager must stay registered in
+ *           the map and no service unregister may be issued: the retry path (NOT_FOUND) can only
+ *           reach managers still present in the map, so sweeping the entry would close the only
+ *           path able to wait for quiescence while dispatches are still running. The caller gets
+ *           NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT and the in-flight dispatch keeps running.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, QuiesceTimeoutKeepManager001, TestSize.Level2)
+{
+    EXPECT_CALL(*mockNetConnService, RegisterNetConnCallback(_, _, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).Times(0);
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<ProgrammableNetConnCallbackTest> victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    victim->hook_ = [dispatchStarted]() {
+        dispatchStarted->store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_TIMEOUT_MS + 500));
+    };
+    ASSERT_EQ(manager->AddNetConnCallback(victim), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(105);
+    ASSERT_EQ(manager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    int32_t ret = netConnClient->UnregisterNetConnCallback(victim);
+    EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
 }
 
 HWTEST_F(NetConnClientTest, GetSystemNetPortStatesTest001, TestSize.Level1)

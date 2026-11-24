@@ -14,9 +14,14 @@
  */
 
 #include "net_conn_client.h"
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <dlfcn.h>
+#include <exception>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "iservice_registry.h"
 #include "system_ability_definition.h"
@@ -38,6 +43,7 @@ static constexpr const int32_t MAX_VALID_INTERNAL_NETID = 50;
 static constexpr const int32_t MAX_NETWORK_ROUTE_PARAM_LEN = 256;
 static constexpr const int32_t MAX_INTERFACE_NAME_LEN = 16;
 static constexpr const int32_t MAX_IP_ADDR_LEN = 45;
+static constexpr int32_t NET_CONN_CALLBACK_QUIESCE_TIMEOUT_MS = 3000;
 static const std::string LIB_NET_BUNDLE_UTILS_PATH = "libnet_bundle_utils.z.so";
 
 namespace OHOS {
@@ -435,16 +441,42 @@ int32_t NetConnClient::UnregisterNetConnCallback(const sptr<INetConnCallback> &c
         NETMGR_LOG_E("proxy is nullptr");
         return NETMANAGER_ERR_GET_PROXY_FAIL;
     }
-    std::unique_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
-    if (!IsCallbackExist(callback)) {
+    std::vector<sptr<NetConnCallbackManager>> quiesceManagers;
+    bool callbackExist = false;
+    {
+        std::unique_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
+        callbackExist = IsCallbackExist(callback);
+        if (!callbackExist) {
 #ifndef NETMANAGER_TEST
-        if (!NetManagerPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
-            NETMGR_LOG_I("Permission deny: Request with INTERNAL_DEFAULT But not has CONNECTIVITY_INTERNAL");
-            return NETMANAGER_ERR_PERMISSION_DENIED;
-        }
+            if (!NetManagerPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+                NETMGR_LOG_I("Permission deny: Request with INTERNAL_DEFAULT But not has CONNECTIVITY_INTERNAL");
+                return NETMANAGER_ERR_PERMISSION_DENIED;
+            }
 #endif
+            for (const auto &item : netConnCallbackManagerMap_) {
+                quiesceManagers.push_back(item.second);
+            }
+            for (const auto &item : systemNetConnCallbackManagerMap_) {
+                quiesceManagers.push_back(item.second);
+            }
+        }
+    }
+    if (!callbackExist) {
         NETMGR_LOG_E("UnregisterNetConnCallback NET_CONN_ERR_CALLBACK_NOT_FOUND");
-        return NET_CONN_ERR_CALLBACK_NOT_FOUND;
+        int32_t quiesceRet = WaitCallbackQuiesce(quiesceManagers, callback);
+        int32_t cleanupMain = CleanupEmptyManagers(netConnCallbackManagerMap_);
+        int32_t cleanupSys = CleanupEmptyManagers(systemNetConnCallbackManagerMap_);
+        // Best-effort housekeeping only (same policy as UnRegisterNetConnCallbackManager): a
+        // cleanup failure of unrelated idle managers must not mask the NOT_FOUND result of this
+        // callback, and the NOT_FOUND result must not be replaced by a cleanup error either --
+        // the caller is told either the quiesce state of its own callback or NOT_FOUND.
+        if (cleanupMain != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("CleanupEmptyManagers(main) failed on NOT_FOUND path, ret=%{public}d", cleanupMain);
+        }
+        if (cleanupSys != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("CleanupEmptyManagers(system) failed on NOT_FOUND path, ret=%{public}d", cleanupSys);
+        }
+        return quiesceRet != NETMANAGER_SUCCESS ? quiesceRet : NET_CONN_ERR_CALLBACK_NOT_FOUND;
     }
     int32_t ret1 = UnRegisterNetConnCallbackManager(callback, netConnCallbackManagerMap_);
     int32_t ret2 = UnRegisterNetConnCallbackManager(callback, systemNetConnCallbackManagerMap_);
@@ -1793,8 +1825,134 @@ int32_t NetConnClient::RenewDhcp(const NetHandle &netHandle)
 }
 
 NetConnClient::NetConnCallbackManager::NetConnCallbackManager(std::shared_ptr<ffrt::queue> &ffrtQueue)
-    : ffrtQueue_(ffrtQueue)
+    : quiesceMutex_(std::make_unique<ffrt::mutex>()),
+      quiesceCv_(std::make_unique<ffrt::condition_variable>()),
+      ffrtQueue_(ffrtQueue)
 {
+}
+
+NetConnClient::NetConnCallbackManager::~NetConnCallbackManager() = default;
+
+NetConnClient::NetConnCallbackManager::DispatchContext &NetConnClient::NetConnCallbackManager::CurrentDispatchCtx()
+{
+    static thread_local DispatchContext currentDispatchCtx;
+    return currentDispatchCtx;
+}
+
+// RAII guard (per callback): the guard owns the sole in-task strong reference to the callback
+// object, takes the in-flight count via Acquire() inside the same critical section as the
+// registration re-check, and on any exit path (including exception unwinding) clears the
+// per-thread dispatch context, releases the strong reference and only then returns the count via
+// FinishDispatch. The release-then-notify order is what the dlclose safety contract relies on:
+// the callback object destructor may run user .so code, so it must finish while the in-flight
+// count is still held; a quiesce waiter must never observe quiescence while the callback object
+// is still pending destruction.
+NetConnClient::NetConnCallbackManager::DispatchGuard::DispatchGuard(
+    const sptr<NetConnCallbackManager> &mgr, const sptr<INetConnCallback> &cb)
+    : mgr_(mgr), cb_(cb), key_(cb.GetRefPtr())
+{
+}
+
+bool NetConnClient::NetConnCallbackManager::DispatchGuard::Acquire()
+{
+    if (cb_ == nullptr || key_ == nullptr) {
+        return false;
+    }
+    std::lock_guard<ffrt::mutex> lock(*mgr_->quiesceMutex_);
+    ++mgr_->activeCount_[key_];
+    acquired_ = true;
+    return true;
+}
+
+NetConnClient::NetConnCallbackManager::DispatchGuard::~DispatchGuard()
+{
+    CurrentDispatchCtx() = DispatchContext{};
+    // Release the sole strong reference before returning the count: the callback object destructor
+    // may run user code and must complete while the in-flight count is still held, otherwise a
+    // quiesce waiter could return and the caller could dlclose the callback module before the
+    // destructor finishes.
+    cb_ = nullptr;
+    if (acquired_) {
+        mgr_->FinishDispatch(key_);
+    }
+}
+
+void NetConnClient::NetConnCallbackManager::FinishDispatch(const INetConnCallback *key)
+{
+    std::lock_guard<ffrt::mutex> lock(*quiesceMutex_);
+    auto it = activeCount_.find(key);
+    if (it == activeCount_.end()) {
+        return;
+    }
+    if (--(it->second) == 0) {
+        activeCount_.erase(it);
+        quiesceCv_->notify_all();
+    }
+}
+
+int32_t NetConnClient::NetConnCallbackManager::WaitQuiesce(const sptr<INetConnCallback> &callback)
+{
+    const INetConnCallback *key = callback.GetRefPtr();
+    if (CurrentDispatchCtx().manager == this && CurrentDispatchCtx().callback == key) {
+        return NETMANAGER_SUCCESS;
+    }
+    std::unique_lock<ffrt::mutex> lock(*quiesceMutex_);
+    bool quiesced =
+        quiesceCv_->wait_for(lock, std::chrono::milliseconds(NET_CONN_CALLBACK_QUIESCE_TIMEOUT_MS), [this, key]() {
+            auto it = activeCount_.find(key);
+            return it == activeCount_.end() || it->second == 0;
+        });
+    if (!quiesced) {
+        NETMGR_LOG_E("Callback quiesce timeout, cb=%{private}p", key);
+        return NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+template <typename Invoke> int32_t NetConnClient::NetConnCallbackManager::SubmitDispatch(Invoke &&invoke)
+{
+    if (ffrtQueue_ == nullptr) {
+        NETMGR_LOG_E("ffrtQueue_ is nullptr");
+        return NETMANAGER_ERR_LOCAL_PTR_NULL;
+    }
+    sptr<NetConnCallbackManager> self = this;
+    ffrtQueue_->submit([self, invoke = std::forward<Invoke>(invoke)]() {
+        std::list<sptr<INetConnCallback>> live;
+        {
+            std::shared_lock<std::shared_mutex> lock(self->netConnCallbackListMutex_);
+            live = self->netConnCallbackList_;
+        }
+        while (!live.empty()) {
+            DispatchGuard guard{self, live.front()};
+            live.pop_front();
+            bool registered = false;
+            {
+                std::shared_lock<std::shared_mutex> lock(self->netConnCallbackListMutex_);
+                for (const auto &item : self->netConnCallbackList_) {
+                    if (item.GetRefPtr() == guard.Key()) {
+                        registered = true;
+                        break;
+                    }
+                }
+                // Take the in-flight count in the same critical section as the existence check: a
+                // concurrent unregister removes the callback from this list before waiting for
+                // quiesce, so once the count is taken here the waiter can never miss it, and a
+                // counted callback can never be dispatched to after unregister returned. Per
+                // callback counting also keeps the quiesce window equal to the execution window of
+                // THIS callback only, so unregistering a same-batch peer that has not started
+                // executing does not wait for it.
+                if (registered) {
+                    guard.Acquire();
+                }
+            }
+            if (!registered) {
+                continue;
+            }
+            self->CurrentDispatchCtx() = DispatchContext{self.GetRefPtr(), guard.Key()};
+            invoke(guard.Cb());
+        }
+    });
+    return NETMANAGER_SUCCESS;
 }
 
 int32_t NetConnClient::NetConnCallbackManager::NetAvailable(sptr<NetHandle> &netHandle)
@@ -1807,76 +1965,54 @@ int32_t NetConnClient::NetConnCallbackManager::NetAvailable(sptr<NetHandle> &net
     netHandle_ = sptr<NetHandle>::MakeSptr(netHandle->GetNetId());
     isNetStateUpdated_ = true;
     handlerLock.unlock();
-    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
-    lock.unlock();
-    if (ffrtQueue_ == nullptr) {
-        NETMGR_LOG_E("ffrtQueue_ is nullptr");
-        return NETMANAGER_ERR_LOCAL_PTR_NULL;
-    }
-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId()]() {
-        auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
-        for (auto &cb : tmpList) {
-            cb->NetAvailable(tmpNetHandler);
-        }
+    return SubmitDispatch([netId = netHandle->GetNetId()](const sptr<INetConnCallback> &cb) {
+        sptr<NetHandle> tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+        cb->NetAvailable(tmpNetHandler);
     });
-    return NETMANAGER_SUCCESS;
 }
 
 int32_t NetConnClient::NetConnCallbackManager::NetCapabilitiesChange(sptr<NetHandle> &netHandle,
                                                                      const sptr<NetAllCapabilities> &netAllCap)
 {
+    if (netHandle == nullptr) {
+        NETMGR_LOG_E("netHandle is nullptr");
+        return NETMANAGER_ERR_PARAMETER_ERROR;
+    }
     std::unique_lock<std::mutex> handlerLock(netHandlerMutex_);
     if (netHandle_ != nullptr && netHandle->GetNetId() == netHandle_->GetNetId()) {
         netAllCap_ = netAllCap;
     }
     handlerLock.unlock();
-    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
-    lock.unlock();
     sptr<NetAllCapabilities> tmpNetAllCap = nullptr;
     if (netAllCap != nullptr) {
         tmpNetAllCap = sptr<NetAllCapabilities>::MakeSptr(*netAllCap);
     }
-    if (ffrtQueue_ == nullptr) {
-        NETMGR_LOG_E("ffrtQueue_ is nullptr");
-        return NETMANAGER_ERR_LOCAL_PTR_NULL;
-    }
-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId(), tmpNetAllCap]() {
-        auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
-        for (auto &cb : tmpList) {
-            cb->NetCapabilitiesChange(tmpNetHandler, tmpNetAllCap);
-        }
+    return SubmitDispatch([netId = netHandle->GetNetId(), tmpNetAllCap](const sptr<INetConnCallback> &cb) {
+        sptr<NetHandle> tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+        cb->NetCapabilitiesChange(tmpNetHandler, tmpNetAllCap);
     });
-    return NETMANAGER_SUCCESS;
 }
 
 int32_t NetConnClient::NetConnCallbackManager::NetConnectionPropertiesChange(sptr<NetHandle> &netHandle,
                                                                              const sptr<NetLinkInfo> &info)
 {
+    if (netHandle == nullptr) {
+        NETMGR_LOG_E("netHandle is nullptr");
+        return NETMANAGER_ERR_PARAMETER_ERROR;
+    }
     std::unique_lock<std::mutex> handlerLock(netHandlerMutex_);
     if (netHandle_ != nullptr && netHandle->GetNetId() == netHandle_->GetNetId()) {
         netLinkInfo_ = info;
     }
     handlerLock.unlock();
-    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
-    lock.unlock();
     sptr<NetLinkInfo> tmpInfo = nullptr;
     if (info != nullptr) {
         tmpInfo = sptr<NetLinkInfo>::MakeSptr(*info);
     }
-    if (ffrtQueue_ == nullptr) {
-        NETMGR_LOG_E("ffrtQueue_ is nullptr");
-        return NETMANAGER_ERR_LOCAL_PTR_NULL;
-    }
-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId(), tmpInfo]() {
-        auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
-        for (auto &cb : tmpList) {
-            cb->NetConnectionPropertiesChange(tmpNetHandler, tmpInfo);
-        }
+    return SubmitDispatch([netId = netHandle->GetNetId(), tmpInfo](const sptr<INetConnCallback> &cb) {
+        sptr<NetHandle> tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+        cb->NetConnectionPropertiesChange(tmpNetHandler, tmpInfo);
     });
-    return NETMANAGER_SUCCESS;
 }
 
 int32_t NetConnClient::NetConnCallbackManager::NetLost(sptr<NetHandle> &netHandle)
@@ -1893,20 +2029,10 @@ int32_t NetConnClient::NetConnCallbackManager::NetLost(sptr<NetHandle> &netHandl
     }
     isNetStateUpdated_ = true;
     handlerLock.unlock();
-    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
-    lock.unlock();
-    if (ffrtQueue_ == nullptr) {
-        NETMGR_LOG_E("ffrtQueue_ is nullptr");
-        return NETMANAGER_ERR_LOCAL_PTR_NULL;
-    }
-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId()]() {
-        auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
-        for (auto &cb : tmpList) {
-            cb->NetLost(tmpNetHandler);
-        }
+    return SubmitDispatch([netId = netHandle->GetNetId()](const sptr<INetConnCallback> &cb) {
+        sptr<NetHandle> tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+        cb->NetLost(tmpNetHandler);
     });
-    return NETMANAGER_SUCCESS;
 }
 
 int32_t NetConnClient::NetConnCallbackManager::NetUnavailable()
@@ -1915,37 +2041,19 @@ int32_t NetConnClient::NetConnCallbackManager::NetUnavailable()
     netHandle_ = nullptr;
     isNetStateUpdated_ = true;
     handlerLock.unlock();
-    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
-    lock.unlock();
-    if (ffrtQueue_ == nullptr) {
-        NETMGR_LOG_E("ffrtQueue_ is nullptr");
-        return NETMANAGER_ERR_LOCAL_PTR_NULL;
-    }
-    ffrtQueue_->submit([tmpList]() {
-        for (auto &cb : tmpList) {
-            cb->NetUnavailable();
-        }
-    });
-    return NETMANAGER_SUCCESS;
+    return SubmitDispatch([](const sptr<INetConnCallback> &cb) { cb->NetUnavailable(); });
 }
 
 int32_t NetConnClient::NetConnCallbackManager::NetBlockStatusChange(sptr<NetHandle> &netHandle, bool blocked)
 {
-    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
-    lock.unlock();
-    if (ffrtQueue_ == nullptr) {
-        NETMGR_LOG_E("ffrtQueue_ is nullptr");
-        return NETMANAGER_ERR_LOCAL_PTR_NULL;
+   if (netHandle == nullptr) {
+        NETMGR_LOG_E("netHandle is nullptr");
+        return NETMANAGER_ERR_PARAMETER_ERROR;
     }
-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId(), blocked]() {
-        auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
-        for (auto &cb : tmpList) {
-            cb->NetBlockStatusChange(tmpNetHandler, blocked);
-        }
+    return SubmitDispatch([netId = netHandle->GetNetId(), blocked](const sptr<INetConnCallback> &cb) {
+        sptr<NetHandle> tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+        cb->NetBlockStatusChange(tmpNetHandler, blocked);
     });
-    return NETMANAGER_SUCCESS;
 }
 
 int32_t NetConnClient::NetConnCallbackManager::AddNetConnCallback(const sptr<INetConnCallback> &callback)
@@ -1969,24 +2077,62 @@ int32_t NetConnClient::NetConnCallbackManager::AddNetConnCallback(const sptr<INe
     sptr<NetAllCapabilities> tempNetAllCap(netAllCap_);
     sptr<NetLinkInfo> tempNetLinkInfo(netLinkInfo_);
     handlerLock.unlock();
+    return SubmitBackfillDispatch(callback, tempNetHandler, tempNetAllCap, tempNetLinkInfo);
+}
+
+int32_t NetConnClient::NetConnCallbackManager::SubmitBackfillDispatch(const sptr<INetConnCallback> &callback,
+                                                                      const sptr<NetHandle> &tempNetHandler,
+                                                                      const sptr<NetAllCapabilities> &tempNetAllCap,
+                                                                      const sptr<NetLinkInfo> &tempNetLinkInfo)
+{
 // LCOV_EXCL_START
 #ifndef NETMANAGER_TEST
     if (ffrtQueue_ == nullptr) {
         NETMGR_LOG_E("ffrtQueue_ is nullptr");
         return NETMANAGER_ERR_LOCAL_PTR_NULL;
     }
-    ffrtQueue_->submit([callback, tempNetHandler, tempNetAllCap, tempNetLinkInfo]() {
+    sptr<NetConnCallbackManager> self = this;
+    wptr<INetConnCallback> watchCb = callback;
+    ffrtQueue_->submit([self, watchCb, tempNetHandler, tempNetAllCap, tempNetLinkInfo]() {
+        sptr<INetConnCallback> target = watchCb.promote();
+        if (target == nullptr) {
+            return;
+        }
+        // The guard owns the sole in-task strong reference and keeps the same destruction order
+        // contract as SubmitDispatch: release the user reference first, then return the count.
+        DispatchGuard guard{self, target};
+        target = nullptr;
+        bool registered = false;
+        {
+            std::shared_lock<std::shared_mutex> lock(self->netConnCallbackListMutex_);
+            for (const auto &cb : self->netConnCallbackList_) {
+                if (cb.GetRefPtr() == guard.Key()) {
+                    registered = true;
+                    break;
+                }
+            }
+            // Count inside the registration critical section, same ordering contract as
+            // SubmitDispatch: a concurrent unregister either sees the entry removed from the list
+            // before any count is taken, or must wait for the count to drop.
+            if (registered) {
+                guard.Acquire();
+            }
+        }
+        if (!registered) {
+            return;
+        }
+        self->CurrentDispatchCtx() = DispatchContext{self.GetRefPtr(), guard.Key()};
         if (tempNetHandler != nullptr) {
             sptr<NetHandle> netHandler = sptr<NetHandle>::MakeSptr(tempNetHandler->GetNetId());
-            callback->NetAvailable(netHandler);
+            guard.Cb()->NetAvailable(netHandler);
             if (tempNetAllCap != nullptr) {
-                callback->NetCapabilitiesChange(netHandler, tempNetAllCap);
+                guard.Cb()->NetCapabilitiesChange(netHandler, tempNetAllCap);
             }
             if (tempNetLinkInfo != nullptr) {
-                callback->NetConnectionPropertiesChange(netHandler, tempNetLinkInfo);
+                guard.Cb()->NetConnectionPropertiesChange(netHandler, tempNetLinkInfo);
             }
         } else {
-            callback->NetUnavailable();
+            guard.Cb()->NetUnavailable();
         }
     });
 #endif
@@ -1994,10 +2140,13 @@ int32_t NetConnClient::NetConnCallbackManager::AddNetConnCallback(const sptr<INe
     return NETMANAGER_SUCCESS;
 }
 
-void NetConnClient::NetConnCallbackManager::RemoveNetConnCallback(const sptr<INetConnCallback> &callback)
+int32_t NetConnClient::NetConnCallbackManager::RemoveNetConnCallback(const sptr<INetConnCallback> &callback)
 {
-    std::unique_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
-    netConnCallbackList_.remove(callback);
+    {
+        std::unique_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+        netConnCallbackList_.remove(callback);
+    }
+    return WaitQuiesce(callback);
 }
 
 bool NetConnClient::NetConnCallbackManager::HasExistCallback(const sptr<INetConnCallback> &callback)
@@ -2011,6 +2160,160 @@ bool NetConnClient::NetConnCallbackManager::HasExistCallback(const sptr<INetConn
     return false;
 }
 
+int32_t NetConnClient::WaitCallbackQuiesce(const std::vector<sptr<NetConnCallbackManager>> &managers,
+                                           const sptr<INetConnCallback> &callback)
+{
+    int32_t ret = NETMANAGER_SUCCESS;
+    for (const auto &manager : managers) {
+        ret = manager->WaitQuiesce(callback);
+        if (ret != NETMANAGER_SUCCESS) {
+            return ret;
+        }
+    }
+    return ret;
+}
+
+void NetConnClient::SnapshotEmptyManagers(NetConnCallbackManagerMap &netConnCallbackManagerMap,
+                                          std::vector<ManagerEntry> &candidates)
+{
+    std::shared_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
+    for (auto &item : netConnCallbackManagerMap) {
+        std::shared_lock<std::shared_mutex> listLock(item.second->netConnCallbackListMutex_);
+        if (!item.second->netConnCallbackList_.empty()) {
+            continue;
+        }
+        std::lock_guard<ffrt::mutex> quiesceLock(*item.second->quiesceMutex_);
+        // A manager that still has in-flight dispatch counts (for example one whose callback
+        // quiesce wait just timed out) must not be unregistered or swept from the map: the retry
+        // unregister walks the NOT_FOUND path and can only reach managers still present in the
+        // map, so sweeping this entry now would close the only path able to wait for quiescence,
+        // while the retry would then be told NOT_FOUND (contract: "safe to release the module")
+        // with dispatches still running -- reopening the dlclose crash window.
+        if (!item.second->activeCount_.empty()) {
+            continue;
+        }
+        candidates.emplace_back(item.first, item.second);
+    }
+}
+
+int32_t NetConnClient::UnregisterEmptyManagers(const sptr<INetConnService> &proxy,
+                                               const std::vector<ManagerEntry> &candidates,
+                                               std::vector<ManagerEntry> &unregistered)
+{
+    int32_t ret = NETMANAGER_SUCCESS;
+    for (auto &candidate : candidates) {
+        int32_t unregRet = proxy->UnregisterNetConnCallback(candidate.second);
+        if (unregRet != NETMANAGER_SUCCESS) {
+            ret = unregRet;
+            continue;
+        }
+        unregistered.push_back(candidate);
+    }
+    return ret;
+}
+
+void NetConnClient::SweepUnregisteredManagers(NetConnCallbackManagerMap &netConnCallbackManagerMap,
+                                              const std::vector<ManagerEntry> &unregistered,
+                                              std::vector<ManagerEntry> &needRestore)
+{
+    std::unique_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
+    for (auto &item : unregistered) {
+        for (auto iter = netConnCallbackManagerMap.begin(); iter != netConnCallbackManagerMap.end(); ++iter) {
+            if (iter->second != item.second) {
+                continue;
+            }
+            bool listEmpty = false;
+            {
+                std::shared_lock<std::shared_mutex> listLock(iter->second->netConnCallbackListMutex_);
+                listEmpty = iter->second->netConnCallbackList_.empty();
+            }
+            bool hasInFlight = false;
+            {
+                std::lock_guard<ffrt::mutex> quiesceLock(*iter->second->quiesceMutex_);
+                hasInFlight = !iter->second->activeCount_.empty();
+            }
+            // Same protection as SnapshotEmptyManagers: a manager whose callbacks were all removed
+            // while an unregister IPC was in flight but whose dispatches are still running stays in
+            // the map (reachable for the quiesce wait), and the entry is simply collected by the
+            // next cleanup once the last dispatch finishes. If new callbacks arrived meanwhile, the
+            // service subscription is restored instead.
+            if (listEmpty && !hasInFlight) {
+                netConnCallbackManagerMap.erase(iter);
+            } else if (!listEmpty) {
+                needRestore.emplace_back(iter->first, iter->second);
+            }
+            break;
+        }
+    }
+}
+
+int32_t NetConnClient::RestoreManagerSubscriptions(const sptr<INetConnService> &proxy,
+                                                   const std::vector<ManagerEntry> &needRestore)
+{
+    int32_t ret = NETMANAGER_SUCCESS;
+    for (auto &item : needRestore) {
+        bool isInternalDefault =
+            item.first->netCapabilities_.netCaps_.count(NetManagerStandard::NET_CAPABILITY_INTERNAL_DEFAULT) > 0;
+        int32_t regRet = NETMANAGER_SUCCESS;
+        if (isInternalDefault) {
+            regRet = proxy->RequestNetConnection(item.first, item.second, 0);
+        } else {
+            regRet = proxy->RegisterNetConnCallback(item.first, item.second, 0);
+        }
+        if (regRet != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("Restore manager subscription failed, ret=%{public}d", regRet);
+            ret = regRet;
+        }
+    }
+    return ret;
+}
+
+int32_t NetConnClient::CleanupEmptyManagers(NetConnCallbackManagerMap &netConnCallbackManagerMap)
+{
+    sptr<INetConnService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("The parameter of proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    std::vector<ManagerEntry> candidates;
+    SnapshotEmptyManagers(netConnCallbackManagerMap, candidates);
+    std::vector<ManagerEntry> unregistered;
+    int32_t ret = UnregisterEmptyManagers(proxy, candidates, unregistered);
+    std::vector<ManagerEntry> needRestore;
+    SweepUnregisteredManagers(netConnCallbackManagerMap, unregistered, needRestore);
+    // Re-validate the restore targets before touching the service: between the sweep and this
+    // point a manager entry may have been emptied again (all its new callbacks unregistered or
+    // reaped by another thread), and restoring a subscription for such an entry would leave it
+    // registered server-side with no local callbacks until a later unregister happens. Only
+    // entries still present in the map with a non-empty callback list are restored.
+    std::vector<ManagerEntry> restoreTargets;
+    {
+        std::shared_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
+        for (auto &item : needRestore) {
+            bool stillPresent = false;
+            for (auto &entry : netConnCallbackManagerMap) {
+                if (entry.second == item.second) {
+                    stillPresent = true;
+                    break;
+                }
+            }
+            if (!stillPresent) {
+                continue;
+            }
+            std::shared_lock<std::shared_mutex> listLock(item.second->netConnCallbackListMutex_);
+            if (item.second->netConnCallbackList_.empty()) {
+                continue;
+            }
+            restoreTargets.emplace_back(item.first, item.second);
+        }
+    }
+    int32_t restoreRet = RestoreManagerSubscriptions(proxy, restoreTargets);
+    if (restoreRet != NETMANAGER_SUCCESS) {
+        ret = restoreRet;
+    }
+    return ret;
+}
+
 int32_t NetConnClient::UnRegisterNetConnCallbackManager(const sptr<INetConnCallback> &callback,
                                                         NetConnCallbackManagerMap &netConnCallbackManagerMap)
 {
@@ -2019,20 +2322,36 @@ int32_t NetConnClient::UnRegisterNetConnCallbackManager(const sptr<INetConnCallb
         NETMGR_LOG_E("The parameter of proxy is nullptr");
         return NETMANAGER_ERR_GET_PROXY_FAIL;
     }
-    int ret = NETMANAGER_SUCCESS;
-    for (auto itMap = netConnCallbackManagerMap.begin(); itMap != netConnCallbackManagerMap.end();) {
-        auto &netConnCallbackManager = itMap->second;
-        netConnCallbackManager->RemoveNetConnCallback(callback);
-        if (netConnCallbackManager->netConnCallbackList_.empty()) {
-            ret = proxy->UnregisterNetConnCallback(netConnCallbackManager);
-            if (ret == NETMANAGER_SUCCESS) {
-                itMap = netConnCallbackManagerMap.erase(itMap);
+    std::vector<sptr<NetConnCallbackManager>> affectedManagers;
+    {
+        std::unique_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
+        for (auto &item : netConnCallbackManagerMap) {
+            if (!item.second->HasExistCallback(callback)) {
                 continue;
             }
+            {
+                std::unique_lock<std::shared_mutex> listLock(item.second->netConnCallbackListMutex_);
+                item.second->netConnCallbackList_.remove(callback);
+            }
+            affectedManagers.push_back(item.second);
         }
-        itMap++;
     }
-    return ret;
+    bool hasQuiesceTimeout = false;
+    for (const auto &manager : affectedManagers) {
+        int32_t quiesceRet = manager->WaitQuiesce(callback);
+        if (quiesceRet != NETMANAGER_SUCCESS) {
+            hasQuiesceTimeout = true;
+        }
+    }
+    int32_t cleanupRet = CleanupEmptyManagers(netConnCallbackManagerMap);
+    if (cleanupRet != NETMANAGER_SUCCESS) {
+        // The empty-manager sweep is best-effort housekeeping for idle managers and its failure
+        // must not overwrite the result of THIS unregister: the callback itself was removed and
+        // quiesce-checked above, so the caller learns the outcome of its own callback, while the
+        // affected entry stays for the next sweep.
+        NETMGR_LOG_E("CleanupEmptyManagers failed after unregister, ret=%{public}d", cleanupRet);
+    }
+    return hasQuiesceTimeout ? NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT : NETMANAGER_SUCCESS;
 }
 
 void NetConnClient::RecoverCallbackAndGlobalProxy(NetConnCallbackManagerMap &netConnCallbackManagerMap)

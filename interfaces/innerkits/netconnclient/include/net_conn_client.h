@@ -16,8 +16,14 @@
 #ifndef NET_CONN_MANAGER_H
 #define NET_CONN_MANAGER_H
 
+#include <list>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "parcel.h"
 #include "singleton.h"
@@ -33,7 +39,6 @@
 #include "net_supplier_callback_base.h"
 #include "i_net_factoryreset_callback.h"
 #include "safe_map.h"
-#include <shared_mutex>
 #include "net_conn_callback_stub.h"
 #include "refresh_http_proxy_callback_stub.h"
 #include "http_proxy_callback_stub.h"
@@ -41,7 +46,9 @@
 
 namespace ffrt {
 class queue;
-};
+class mutex;
+class condition_variable;
+}; // namespace ffrt
 namespace OHOS {
 class ISystemAbilityStatusChange;
 namespace nmd {
@@ -194,7 +201,17 @@ public:
      * Unregister net connection callback
      *
      * @param callback The callback of INetConnCallback interface
-     * @return Returns 0, successfully unregister net connection callback, otherwise it will fail
+     * @return Returns 0, successfully unregister net connection callback, otherwise it will fail.
+     * NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT is returned when an already dispatched invocation of the
+     * callback is still running after the internal quiesce deadline. When it returns 0 or
+     * NET_CONN_ERR_CALLBACK_NOT_FOUND, no further invocation of the callback will be dispatched, so
+     * the code module providing the callback can be safely released by the caller. Exception: when
+     * called from inside the callback body itself, returning 0 only guarantees that no new dispatch
+     * will start; the currently running invocation keeps executing, and the module release must be
+     * deferred until this callback invocation returns. On NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT the
+     * module release must be deferred and unregister retried later; managers with still-running
+     * dispatches keep their bookkeeping entries, so the retry waits for quiescence instead of
+     * failing fast and stays safe to release once it returns.
      * @permission ohos.permission.CONNECTIVITY_INTERNAL
      * @systemapi Hide this for inner system use.
      */
@@ -580,7 +597,7 @@ private:
         friend NetConnClient;
     public:
         NetConnCallbackManager(std::shared_ptr<ffrt::queue>& ffrtQueue);
-        ~NetConnCallbackManager() override = default;
+        ~NetConnCallbackManager() override;
         int32_t NetAvailable(sptr<NetHandle> &netHandle) override;
         int32_t NetCapabilitiesChange(sptr<NetHandle> &netHandle, const sptr<NetAllCapabilities> &netAllCap) override;
         int32_t NetConnectionPropertiesChange(sptr<NetHandle> &netHandle, const sptr<NetLinkInfo> &info) override;
@@ -589,15 +606,62 @@ private:
         int32_t NetBlockStatusChange(sptr<NetHandle> &netHandle, bool blocked) override;
  
         int32_t AddNetConnCallback(const sptr<INetConnCallback>& callback);
-        void RemoveNetConnCallback(const sptr<INetConnCallback>& callback);
+        int32_t RemoveNetConnCallback(const sptr<INetConnCallback>& callback);
         bool HasExistCallback(const sptr<INetConnCallback>& callback);
     private:
+        template <typename Invoke> int32_t SubmitDispatch(Invoke &&invoke);
+        int32_t SubmitBackfillDispatch(const sptr<INetConnCallback> &callback, const sptr<NetHandle> &tempNetHandler,
+            const sptr<NetAllCapabilities> &tempNetAllCap, const sptr<NetLinkInfo> &tempNetLinkInfo);
+        class DispatchGuard {
+        public:
+            DispatchGuard(const sptr<NetConnCallbackManager> &mgr, const sptr<INetConnCallback> &cb);
+            ~DispatchGuard();
+            DispatchGuard(const DispatchGuard &) = delete;
+            DispatchGuard &operator=(const DispatchGuard &) = delete;
+            bool Acquire();
+            const INetConnCallback *Key() const
+            {
+                return key_;
+            }
+            const sptr<INetConnCallback> &Cb() const
+            {
+                return cb_;
+            }
+        private:
+            sptr<NetConnCallbackManager> mgr_;
+            sptr<INetConnCallback> cb_;
+            const INetConnCallback *key_ = nullptr;
+            bool acquired_ = false;
+        };
+        struct DispatchContext {
+            const NetConnCallbackManager *manager = nullptr;
+            const INetConnCallback *callback = nullptr;
+        };
+        static DispatchContext &CurrentDispatchCtx();
+        void FinishDispatch(const INetConnCallback *key);
+        int32_t WaitQuiesce(const sptr<INetConnCallback>& callback);
         std::mutex netHandlerMutex_;
         sptr<NetHandle> netHandle_ = nullptr;
         sptr<NetAllCapabilities> netAllCap_ = nullptr;
         sptr<NetLinkInfo> netLinkInfo_ = nullptr;
         std::shared_mutex netConnCallbackListMutex_;
         std::list<sptr<INetConnCallback>> netConnCallbackList_;
+        // Key lifetime and re-entry contract (per callback): a DispatchGuard owns the sole in-task
+        // strong reference to the callback object, and Acquire() takes the in-flight count inside
+        // the same critical section as the registration re-check, so a concurrent unregister either
+        // sees the entry removed from the list before any count is taken, or must wait for the
+        // count to drop. On destruction the guard always releases the strong reference before
+        // returning the count, so a quiesce waiter can never return while the user callback object
+        // is still pending destruction. FinishDispatch erases the entry once the count drops to
+        // zero and tolerates stale keys. After NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT the caller
+        // must defer the release of the callback and retry unregister (see the
+        // UnregisterNetConnCallback contract above): managers whose callbacks still have in-flight
+        // counts stay registered in the map, so the NOT_FOUND retry path can reach and wait for
+        // them; a key whose count is still above zero must not be freed and re-created at the
+        // same address.
+        std::map<const INetConnCallback*, uint32_t> activeCount_;
+        std::unique_ptr<ffrt::mutex> quiesceMutex_;
+        std::unique_ptr<ffrt::condition_variable> quiesceCv_;
         bool isNetStateUpdated_ = false;
         std::shared_ptr<ffrt::queue> ffrtQueue_ = nullptr;
     };
@@ -613,8 +677,20 @@ private:
     static std::optional<std::string> ObtainBundleNameFromBundleMgr();
     void SubscribeSystemAbility();
     using NetConnCallbackManagerMap = std::map<sptr<NetSpecifier>, sptr<NetConnCallbackManager>>;
+    using ManagerEntry = std::pair<sptr<NetSpecifier>, sptr<NetConnCallbackManager>>;
     int32_t UnRegisterNetConnCallbackManager(const sptr<INetConnCallback>& callback,
         NetConnCallbackManagerMap& netConnCallbackManagerMap);
+    void SnapshotEmptyManagers(NetConnCallbackManagerMap& netConnCallbackManagerMap,
+        std::vector<ManagerEntry>& candidates);
+    int32_t UnregisterEmptyManagers(const sptr<INetConnService>& proxy, const std::vector<ManagerEntry>& candidates,
+        std::vector<ManagerEntry>& unregistered);
+    void SweepUnregisteredManagers(NetConnCallbackManagerMap& netConnCallbackManagerMap,
+        const std::vector<ManagerEntry>& unregistered, std::vector<ManagerEntry>& needRestore);
+    int32_t RestoreManagerSubscriptions(const sptr<INetConnService>& proxy,
+        const std::vector<ManagerEntry>& needRestore);
+    int32_t CleanupEmptyManagers(NetConnCallbackManagerMap& netConnCallbackManagerMap);
+    int32_t WaitCallbackQuiesce(const std::vector<sptr<NetConnCallbackManager>>& managers,
+                                 const sptr<INetConnCallback>& callback);
     void RecoverCallbackAndGlobalProxy(NetConnCallbackManagerMap& netConnCallbackManagerMap);
     sptr<NetConnClient::NetConnCallbackManager> FindConnCallbackManager(NetConnCallbackManagerMap &managerMap,
         const sptr<NetSpecifier> &netSpecifier);
