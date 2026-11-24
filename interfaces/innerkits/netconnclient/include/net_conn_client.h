@@ -612,6 +612,7 @@ private:
         template <typename Invoke> int32_t SubmitDispatch(Invoke &&invoke);
         int32_t SubmitBackfillDispatch(const sptr<INetConnCallback> &callback, const sptr<NetHandle> &tempNetHandler,
             const sptr<NetAllCapabilities> &tempNetAllCap, const sptr<NetLinkInfo> &tempNetLinkInfo);
+        int32_t BackfillAllCallbacks();
         class DispatchGuard {
         public:
             DispatchGuard(const sptr<NetConnCallbackManager> &mgr, const sptr<INetConnCallback> &cb);
@@ -646,13 +647,20 @@ private:
         sptr<NetLinkInfo> netLinkInfo_ = nullptr;
         std::shared_mutex netConnCallbackListMutex_;
         std::list<sptr<INetConnCallback>> netConnCallbackList_;
+        // Bumped under netConnCallbackListMutex_ on every actual membership change of
+        // netConnCallbackList_: SubmitDispatch snapshots it so registration-stable dispatches skip
+        // the per-callback existence re-scan (O(n) instead of O(n^2)).
+        uint64_t netConnCallbackListVersion_ = 0;
         // Key lifetime and re-entry contract (per callback): a DispatchGuard owns the sole in-task
         // strong reference to the callback object, and Acquire() takes the in-flight count inside
         // the same critical section as the registration re-check, so a concurrent unregister either
         // sees the entry removed from the list before any count is taken, or must wait for the
         // count to drop. On destruction the guard always releases the strong reference before
         // returning the count, so a quiesce waiter can never return while the user callback object
-        // is still pending destruction. FinishDispatch erases the entry once the count drops to
+        // is still pending destruction; the thread-local dispatch context is only cleared after
+        // FinishDispatch, so a re-entry UnregisterNetConnCallback(this) from the user destructor
+        // still matches the fast path and returns immediately instead of timing out while the
+        // count is held by this very thread. FinishDispatch erases the entry once the count drops to
         // zero and tolerates stale keys. After NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT the caller
         // must defer the release of the callback and retry unregister (see the
         // UnregisterNetConnCallback contract above): managers whose callbacks still have in-flight
@@ -689,6 +697,10 @@ private:
     int32_t RestoreManagerSubscriptions(const sptr<INetConnService>& proxy,
         const std::vector<ManagerEntry>& needRestore);
     int32_t CleanupEmptyManagers(NetConnCallbackManagerMap& netConnCallbackManagerMap);
+    // True when the current thread is a shared serial queue worker (or a user callback /
+    // destructor re-entry chain on it): CleanupEmptyManagers calls are skipped there, so no
+    // synchronous sweep IPC ever runs on the single dispatch lane of the process.
+    static bool IsOnDispatchThread();
     int32_t WaitCallbackQuiesce(const std::vector<sptr<NetConnCallbackManager>>& managers,
                                  const sptr<INetConnCallback>& callback);
     void RecoverCallbackAndGlobalProxy(NetConnCallbackManagerMap& netConnCallbackManagerMap);
@@ -737,6 +749,9 @@ private:
     std::shared_mutex preAirplaneCallbackMutex_;
     std::mutex registerConnTupleListMutex_;
     std::mutex netSupplierCallbackMutex_;
+    // Serializes concurrent CleanupEmptyManagers sweeps so two threads cannot issue duplicate
+    // unregister IPC for the same empty manager; see the lock-order note in the implementation.
+    std::mutex cleanupEmptyManagersMutex_;
     std::string pacUrl_;
     sptr<ISystemAbilityStatusChange> saStatusListener_;
     std::mutex refreshCbMutex_;

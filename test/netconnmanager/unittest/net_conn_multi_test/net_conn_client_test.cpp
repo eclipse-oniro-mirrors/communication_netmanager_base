@@ -90,7 +90,12 @@ constexpr int32_t TEST_RACE_TIME_LIMIT_MS = 20000;
 class ProgrammableNetConnCallbackTest : public IRemoteStub<INetConnCallback> {
 public:
     ProgrammableNetConnCallbackTest() = default;
-    ~ProgrammableNetConnCallbackTest() = default;
+    ~ProgrammableNetConnCallbackTest()
+    {
+        if (dtorHook_ != nullptr) {
+            dtorHook_();
+        }
+    }
 
     int32_t NetAvailable(sptr<NetHandle> &netHandle) override
     {
@@ -128,6 +133,7 @@ public:
 
     std::atomic<int32_t> netAvailableCount_{0};
     std::function<void()> hook_;
+    std::function<void()> dtorHook_;
 };
 } // namespace
 
@@ -2855,6 +2861,127 @@ HWTEST_F(NetConnClientTest, QuiesceTimeoutKeepManager001, TestSize.Level2)
     int32_t ret = netConnClient->UnregisterNetConnCallback(victim);
     EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT);
     EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackDtorReentry001
+ * @tc.desc: When the task-side guard releases the last strong reference, the user callback
+ *           destructor runs on the shared serial queue worker. The re-entry contract requires the
+ *           thread-local dispatch context to still point at this manager/callback pair inside the
+ *           destructor, so an UnregisterNetConnCallback(this) re-entry from user teardown code
+ *           hits the fast path and returns immediately instead of waiting for the quiesce timeout
+ *           while the in-flight count is held by this very thread. Clearing the context before
+ *           releasing the callback would break the destructor chain with a 3s block per manager.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackDtorReentry001, TestSize.Level2)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto selfRemoveRet = std::make_shared<std::atomic<int32_t>>(-1);
+    auto ctxAlive = std::make_shared<std::atomic<bool>>(false);
+    auto dtorStarted = std::make_shared<std::atomic<bool>>(false);
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    auto releaseDone = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    wptr<ProgrammableNetConnCallbackTest> weakVictim = victim;
+    const NetConnClient::NetConnCallbackManager *mgrRaw = netConnCallbackManager.GetPtr();
+    const INetConnCallback *keyRaw = victim.GetPtr();
+    victim->hook_ = [netConnCallbackManager, weakVictim, selfRemoveRet, dispatchStarted, releaseDone]() {
+        dispatchStarted->store(true);
+        sptr<ProgrammableNetConnCallbackTest> self = weakVictim.promote();
+        if (self == nullptr) {
+            return;
+        }
+        // Rendezvous with the main thread: it drops its strong reference first, so after this
+        // hook returns the guard's cb_ is the sole remaining reference and the destructor is
+        // guaranteed to run on this worker thread inside the guard teardown chain.
+        int32_t spinRound = 0;
+        while (!releaseDone->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+            ++spinRound;
+            std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+        }
+        selfRemoveRet->store(netConnCallbackManager->RemoveNetConnCallback(self));
+    };
+    victim->dtorHook_ = [mgrRaw, keyRaw, ctxAlive, dtorStarted]() {
+        // Runs inside the Programmable destructor on the worker thread, i.e. exactly in the
+        // window where a user-side UnregisterNetConnCallback(this) re-entry would land: the
+        // fast path fires if and only if the context still matches here.
+        auto &ctx = NetConnClient::NetConnCallbackManager::CurrentDispatchCtx();
+        ctxAlive->store(ctx.manager == mgrRaw && ctx.callback == keyRaw);
+        dtorStarted->store(true);
+    };
+    ASSERT_EQ(netConnCallbackManager->AddNetConnCallback(victim), NETMANAGER_SUCCESS);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(106);
+    ASSERT_EQ(netConnCallbackManager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    victim = nullptr;
+    releaseDone->store(true);
+    spinRound = 0;
+    while (!dtorStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dtorStarted->load());
+    EXPECT_EQ(selfRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(ctxAlive->load());
+}
+
+/**
+ * @tc.name: UnregisterNetConnCallbackOnDispatchThread001
+ * @tc.desc: Unregistering a callback from inside its own dispatch (worker thread) must not run
+ *           the empty-manager sweep synchronously: the sweep's unregister/restore IPC would block
+ *           the single shared dispatch lane. On the dispatch thread the cleanup is skipped, the
+ *           emptied manager stays in the map, and the service unregister IPC is deferred to the
+ *           next caller-side (main thread) path, which then collects the idle entry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, UnregisterNetConnCallbackOnDispatchThread001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).Times(1).WillOnce(Return(NETMANAGER_SUCCESS));
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto selfRemoveRet = std::make_shared<std::atomic<int32_t>>(-1);
+    auto hookFinished = std::make_shared<std::atomic<bool>>(false);
+    wptr<ProgrammableNetConnCallbackTest> weakCallback;
+    sptr<ProgrammableNetConnCallbackTest> victim;
+    victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    weakCallback = victim;
+    victim->hook_ = [netConnClient, weakCallback, selfRemoveRet, hookFinished]() {
+        sptr<ProgrammableNetConnCallbackTest> self = weakCallback.promote();
+        if (self == nullptr) {
+            hookFinished->store(true);
+            return;
+        }
+        selfRemoveRet->store(netConnClient->UnregisterNetConnCallback(self));
+        hookFinished->store(true);
+    };
+    ASSERT_EQ(manager->AddNetConnCallback(victim), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(107);
+    ASSERT_EQ(manager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+    int32_t spinRound = 0;
+    while (!hookFinished->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(hookFinished->load());
+    // The self-unregister succeeded through the fast path and the sweep was skipped on the worker:
+    // the emptied manager is still in the map and no service unregister IPC was issued yet.
+    EXPECT_EQ(selfRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+    // The next caller-side NOT_FOUND retry runs the sweep on the main thread and collects the
+    // idle manager entry (this is the single service unregister allowed by the mock above).
+    int32_t retryRet = netConnClient->UnregisterNetConnCallback(victim);
+    EXPECT_EQ(retryRet, NET_CONN_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 0);
 }
 
 HWTEST_F(NetConnClientTest, GetSystemNetPortStatesTest001, TestSize.Level1)

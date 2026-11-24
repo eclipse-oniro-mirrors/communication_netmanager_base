@@ -464,17 +464,22 @@ int32_t NetConnClient::UnregisterNetConnCallback(const sptr<INetConnCallback> &c
     if (!callbackExist) {
         NETMGR_LOG_E("UnregisterNetConnCallback NET_CONN_ERR_CALLBACK_NOT_FOUND");
         int32_t quiesceRet = WaitCallbackQuiesce(quiesceManagers, callback);
-        int32_t cleanupMain = CleanupEmptyManagers(netConnCallbackManagerMap_);
-        int32_t cleanupSys = CleanupEmptyManagers(systemNetConnCallbackManagerMap_);
-        // Best-effort housekeeping only (same policy as UnRegisterNetConnCallbackManager): a
-        // cleanup failure of unrelated idle managers must not mask the NOT_FOUND result of this
-        // callback, and the NOT_FOUND result must not be replaced by a cleanup error either --
-        // the caller is told either the quiesce state of its own callback or NOT_FOUND.
-        if (cleanupMain != NETMANAGER_SUCCESS) {
-            NETMGR_LOG_E("CleanupEmptyManagers(main) failed on NOT_FOUND path, ret=%{public}d", cleanupMain);
-        }
-        if (cleanupSys != NETMANAGER_SUCCESS) {
-            NETMGR_LOG_E("CleanupEmptyManagers(system) failed on NOT_FOUND path, ret=%{public}d", cleanupSys);
+        // The twin sweeps are only run for caller-side threads: on the shared serial queue worker
+        // (callback body re-entry or destructor re-entry) the synchronous unregister/restore IPC
+        // would block the whole process callback dispatch, while the swept entries are simply
+        // collected by the next caller-side sweep -- the WaitCallbackQuiesce above has already
+        // provided the quiesce answer this re-entrant caller needs.
+        if (!IsOnDispatchThread()) {
+            int32_t cleanupMain = CleanupEmptyManagers(netConnCallbackManagerMap_);
+            int32_t cleanupSys = CleanupEmptyManagers(systemNetConnCallbackManagerMap_);
+            // Best-effort housekeeping only: a cleanup failure of unrelated idle managers must
+            // not mask the NOT_FOUND result of this callback either.
+            if (cleanupMain != NETMANAGER_SUCCESS) {
+                NETMGR_LOG_E("CleanupEmptyManagers(main) failed on NOT_FOUND path, ret=%{public}d", cleanupMain);
+            }
+            if (cleanupSys != NETMANAGER_SUCCESS) {
+                NETMGR_LOG_E("CleanupEmptyManagers(system) failed on NOT_FOUND path, ret=%{public}d", cleanupSys);
+            }
         }
         return quiesceRet != NETMANAGER_SUCCESS ? quiesceRet : NET_CONN_ERR_CALLBACK_NOT_FOUND;
     }
@@ -1847,8 +1852,8 @@ NetConnClient::NetConnCallbackManager::DispatchContext &NetConnClient::NetConnCa
 // the callback object destructor may run user .so code, so it must finish while the in-flight
 // count is still held; a quiesce waiter must never observe quiescence while the callback object
 // is still pending destruction.
-NetConnClient::NetConnCallbackManager::DispatchGuard::DispatchGuard(
-    const sptr<NetConnCallbackManager> &mgr, const sptr<INetConnCallback> &cb)
+NetConnClient::NetConnCallbackManager::DispatchGuard::DispatchGuard(const sptr<NetConnCallbackManager> &mgr,
+                                                                    const sptr<INetConnCallback> &cb)
     : mgr_(mgr), cb_(cb), key_(cb.GetRefPtr())
 {
 }
@@ -1866,15 +1871,21 @@ bool NetConnClient::NetConnCallbackManager::DispatchGuard::Acquire()
 
 NetConnClient::NetConnCallbackManager::DispatchGuard::~DispatchGuard()
 {
-    CurrentDispatchCtx() = DispatchContext{};
-    // Release the sole strong reference before returning the count: the callback object destructor
-    // may run user code and must complete while the in-flight count is still held, otherwise a
-    // quiesce waiter could return and the caller could dlclose the callback module before the
-    // destructor finishes.
+    // The dispatch context must stay alive across the user callback destruction: when this guard
+    // releases the last strong reference the user destructor runs, and a re-entry
+    // UnregisterNetConnCallback(this) from that destructor must still hit the TLS fast path -- the
+    // in-flight count held by THIS thread has not been returned yet, so the quiesce predicate
+    // would otherwise spin to the timeout on the shared serial queue worker and falsely report
+    // NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT. Guards on one thread never nest (dispatch tasks are
+    // serialized on the queue), so the single context entry equals a per-thread held-key set.
+    // The strong reference is still released before the count is returned, preserving the
+    // release-then-notify order of the dlclose contract, and the context is cleared last so no
+    // stale entry leaks to the next task on this worker thread.
     cb_ = nullptr;
     if (acquired_) {
         mgr_->FinishDispatch(key_);
     }
+    CurrentDispatchCtx() = DispatchContext{};
 }
 
 void NetConnClient::NetConnCallbackManager::FinishDispatch(const INetConnCallback *key)
@@ -1918,9 +1929,11 @@ template <typename Invoke> int32_t NetConnClient::NetConnCallbackManager::Submit
     sptr<NetConnCallbackManager> self = this;
     ffrtQueue_->submit([self, invoke = std::forward<Invoke>(invoke)]() {
         std::list<sptr<INetConnCallback>> live;
+        uint64_t snapshotVersion = 0;
         {
             std::shared_lock<std::shared_mutex> lock(self->netConnCallbackListMutex_);
             live = self->netConnCallbackList_;
+            snapshotVersion = self->netConnCallbackListVersion_;
         }
         while (!live.empty()) {
             DispatchGuard guard{self, live.front()};
@@ -1928,10 +1941,19 @@ template <typename Invoke> int32_t NetConnClient::NetConnCallbackManager::Submit
             bool registered = false;
             {
                 std::shared_lock<std::shared_mutex> lock(self->netConnCallbackListMutex_);
-                for (const auto &item : self->netConnCallbackList_) {
-                    if (item.GetRefPtr() == guard.Key()) {
-                        registered = true;
-                        break;
+                // Fast path (review 3): the callback list has not changed under this lock since
+                // the snapshot was taken, so every snapshot member is still registered and the
+                // per-callback O(n) re-scan is skipped -- event dispatch stays O(n) in the
+                // registration-stable case instead of O(n^2). Any Add/Remove/Unregister bumps
+                // the version and falls back to the exact linear re-scan below.
+                if (self->netConnCallbackListVersion_ == snapshotVersion) {
+                    registered = true;
+                } else {
+                    for (const auto &item : self->netConnCallbackList_) {
+                        if (item.GetRefPtr() == guard.Key()) {
+                            registered = true;
+                            break;
+                        }
                     }
                 }
                 // Take the in-flight count in the same critical section as the existence check: a
@@ -2068,6 +2090,9 @@ int32_t NetConnClient::NetConnCallbackManager::AddNetConnCallback(const sptr<INe
         }
     }
     netConnCallbackList_.push_back(callback);
+    // Bump the registration-list version on every actual membership change (review 3): SubmitDispatch
+    // snapshots it to skip the per-callback re-scan while the list stays unchanged.
+    ++netConnCallbackListVersion_;
     lock.unlock();
     std::unique_lock<std::mutex> handlerLock(netHandlerMutex_);
     if (!isNetStateUpdated_) {
@@ -2140,11 +2165,43 @@ int32_t NetConnClient::NetConnCallbackManager::SubmitBackfillDispatch(const sptr
     return NETMANAGER_SUCCESS;
 }
 
+int32_t NetConnClient::NetConnCallbackManager::BackfillAllCallbacks()
+{
+    std::unique_lock<std::mutex> handlerLock(netHandlerMutex_);
+    sptr<NetHandle> tempNetHandler(netHandle_);
+    sptr<NetAllCapabilities> tempNetAllCap(netAllCap_);
+    sptr<NetLinkInfo> tempNetLinkInfo(netLinkInfo_);
+    bool netStateUpdated = isNetStateUpdated_;
+    handlerLock.unlock();
+    if (!netStateUpdated) {
+        return NETMANAGER_SUCCESS;
+    }
+    std::list<sptr<INetConnCallback>> callbacks;
+    {
+        std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+        callbacks = netConnCallbackList_;
+    }
+    int32_t ret = NETMANAGER_SUCCESS;
+    for (const auto &callback : callbacks) {
+        int32_t backfillRet = SubmitBackfillDispatch(callback, tempNetHandler, tempNetAllCap, tempNetLinkInfo);
+        if (backfillRet != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("Backfill after restore failed, ret=%{public}d", backfillRet);
+            ret = backfillRet;
+        }
+    }
+    return ret;
+}
+
 int32_t NetConnClient::NetConnCallbackManager::RemoveNetConnCallback(const sptr<INetConnCallback> &callback)
 {
     {
         std::unique_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+        size_t before = netConnCallbackList_.size();
         netConnCallbackList_.remove(callback);
+        if (netConnCallbackList_.size() != before) {
+            // Bump the registration-list version on every actual membership change (review 3).
+            ++netConnCallbackListVersion_;
+        }
     }
     return WaitQuiesce(callback);
 }
@@ -2263,9 +2320,30 @@ int32_t NetConnClient::RestoreManagerSubscriptions(const sptr<INetConnService> &
         if (regRet != NETMANAGER_SUCCESS) {
             NETMGR_LOG_E("Restore manager subscription failed, ret=%{public}d", regRet);
             ret = regRet;
+            continue;
+        }
+        // Re-push the cached net state to all local callbacks of the restored manager (review 1d):
+        // events routed server-side between the sweep unregister and this restore were lost for
+        // them -- the sweep had removed the manager's registration, so the server had nowhere to
+        // deliver -- and the manager skips the first-registration backfill path for pre-existing
+        // callbacks, so without an explicit backfill they would hold a stale last-known state
+        // until the next network change.
+        int32_t backfillRet = item.second->BackfillAllCallbacks();
+        if (backfillRet != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("Backfill after restore failed, ret=%{public}d", backfillRet);
         }
     }
     return ret;
+}
+
+bool NetConnClient::IsOnDispatchThread()
+{
+    // A non-empty TLS dispatch context marks this thread as the shared serial queue worker, either
+    // running a user callback body or the user destructor / re-entry chain after it: any cleanup
+    // IPC executed here would block the single dispatch lane of the whole process (and a
+    // NOT_FOUND retry unregister from a destructor would do the sweep twice), so the empty-manager
+    // sweep must be skipped on this thread and left to the next caller-side (main thread) path.
+    return NetConnCallbackManager::CurrentDispatchCtx().manager != nullptr;
 }
 
 int32_t NetConnClient::CleanupEmptyManagers(NetConnCallbackManagerMap &netConnCallbackManagerMap)
@@ -2275,6 +2353,12 @@ int32_t NetConnClient::CleanupEmptyManagers(NetConnCallbackManagerMap &netConnCa
         NETMGR_LOG_E("The parameter of proxy is nullptr");
         return NETMANAGER_ERR_GET_PROXY_FAIL;
     }
+    // Serialize concurrent sweeps: two threads snapshotting the same empty manager would both
+    // issue the server unregister IPC for it (benign but noisy error returns); with the mutex the
+    // second sweep re-snapshots after the first one finished and finds nothing left. The lock
+    // order stays one-way: cleanupMutex -> managerMapMutex -> listMutex -> quiesceMutex, and no
+    // path acquires cleanupEmptyManagersMutex_ while holding any of the inner ones.
+    std::lock_guard<std::mutex> sweepLock(cleanupEmptyManagersMutex_);
     std::vector<ManagerEntry> candidates;
     SnapshotEmptyManagers(netConnCallbackManagerMap, candidates);
     std::vector<ManagerEntry> unregistered;
@@ -2331,7 +2415,12 @@ int32_t NetConnClient::UnRegisterNetConnCallbackManager(const sptr<INetConnCallb
             }
             {
                 std::unique_lock<std::shared_mutex> listLock(item.second->netConnCallbackListMutex_);
+                size_t before = item.second->netConnCallbackList_.size();
                 item.second->netConnCallbackList_.remove(callback);
+                if (item.second->netConnCallbackList_.size() != before) {
+                    // Bump the registration-list version on every actual membership change (review 3).
+                    ++item.second->netConnCallbackListVersion_;
+                }
             }
             affectedManagers.push_back(item.second);
         }
@@ -2343,13 +2432,14 @@ int32_t NetConnClient::UnRegisterNetConnCallbackManager(const sptr<INetConnCallb
             hasQuiesceTimeout = true;
         }
     }
-    int32_t cleanupRet = CleanupEmptyManagers(netConnCallbackManagerMap);
-    if (cleanupRet != NETMANAGER_SUCCESS) {
-        // The empty-manager sweep is best-effort housekeeping for idle managers and its failure
-        // must not overwrite the result of THIS unregister: the callback itself was removed and
-        // quiesce-checked above, so the caller learns the outcome of its own callback, while the
-        // affected entry stays for the next sweep.
-        NETMGR_LOG_E("CleanupEmptyManagers failed after unregister, ret=%{public}d", cleanupRet);
+    if (!IsOnDispatchThread()) {
+        int32_t cleanupRet = CleanupEmptyManagers(netConnCallbackManagerMap);
+        if (cleanupRet != NETMANAGER_SUCCESS) {
+            // Best-effort housekeeping for idle managers: its failure must not overwrite the
+            // result of THIS unregister (the callback itself was removed and quiesce-checked
+            // above), and the affected entry stays for the next sweep.
+            NETMGR_LOG_E("CleanupEmptyManagers failed after unregister, ret=%{public}d", cleanupRet);
+        }
     }
     return hasQuiesceTimeout ? NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT : NETMANAGER_SUCCESS;
 }
