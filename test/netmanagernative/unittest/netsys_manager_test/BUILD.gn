@@ -23,6 +23,13 @@ ohos_unittest("netsys_native_manager_test") {
 
   branch_protector_ret = "pac_ret"
 
+  # 通过 -Wl,--wrap 替换 CommonUtils::ForkExecWithExitCode，
+  # 让 UT 可以注入 exitCode 和伪造 stdout，覆盖 ExecuteCommandForResult
+  # 的所有分支（成功 / fork 失败 / exitCode 非 0），与设备网卡解耦。
+  ldflags = [
+    "-Wl,--wrap=_ZN4OHOS18NetManagerStandard11CommonUtils20ForkExecWithExitCodeERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEPS8_Pi",
+  ]
+
   sources = [
     "$NETMANAGER_BASE_ROOT/test/commonduplicatedcode/common_mock_netmanager_permission.cpp",
     "clat_manager_test.cpp",
@@ -36,6 +43,7 @@ ohos_unittest("netsys_native_manager_test") {
     "iptables_wrapper_test.cpp",
     "local_network_test.cpp",
     "mptcp_manager_test.cpp",
+    "mock_fork_exec.cpp",
     "mock_netsys_native_client_test.cpp",
     "net_conn_info_test.cpp",
     "net_conn_manager_test_util.cpp",

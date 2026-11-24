@@ -22,6 +22,7 @@
 #endif
 
 #include "common_net_diag_callback_test.h"
+#include "mock_fork_exec.h"
 #include "net_diag_callback_stub.h"
 #include "net_diag_wrapper.h"
 #include "net_manager_constants.h"
@@ -76,7 +77,12 @@ void NetDiagWrapperTest::TearDownTestCase() {}
 
 void NetDiagWrapperTest::SetUp() {}
 
-void NetDiagWrapperTest::TearDown() {}
+void NetDiagWrapperTest::TearDown()
+{
+    /* 必须复位 --wrap 的 mock handler，避免串扰后续用例。
+     * 未注册 handler 时 wrap 会回退到真实实现。 */
+    ClearMockForkExecWithExitCode();
+}
 
 HWTEST_F(NetDiagWrapperTest, RunPingCommandTest001, TestSize.Level1)
 {
@@ -399,60 +405,142 @@ HWTEST_F(NetDiagWrapperTest, RunGetRouteTableCommandTest002, TestSize.Level1)
 HWTEST_F(NetDiagWrapperTest, RunInterFaceConfigCommandTest001, TestSize.Level1)
 {
     NETNATIVE_LOGI("NetDiagWrapperTest  RunInterFaceConfigCommandTest001 ");
-    auto netDiagWrapper = NetDiagWrapper::GetInstance();
+    auto wrapper = NetDiagWrapper::GetInstance();
+
+    /* 伪造 ifconfig 成功输出，覆盖 NetDiagWrapper 内部的正则解析分支。
+     * 末尾空行触发 configs.push_back，与产品代码逻辑一致。 */
+    const std::string fakeIfaceOutput =
+        "eth0: Link encap:Ethernet HWaddr 00:11:22:33:44:55\n"
+        "inet addr:192.168.1.1 Bcast:192.168.1.255 Mask:255.255.255.0\n"
+        "inet6 addr: fe80::1/64 Scope: Link\n"
+        "UP BROADCAST RUNNING MULTICAST MTU:1500 Metric:1\n"
+        "collisions:0 txqueuelen:1000\n"
+        "RX bytes:100 TX bytes:200\n"
+        "\n";
+
+    /* -------- 成功分支：exitCode == 0 -------- */
+    std::string capturedCmd;
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        capturedCmd = cmd;
+        *out = fakeIfaceOutput;
+        *code = 0;
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
 
     std::list<NetDiagIfaceConfig> configs;
-
-    auto ret = netDiagWrapper->GetInterfaceConfig(configs, IFACENAME1);
+    auto ret = wrapper->GetInterfaceConfig(configs, IFACENAME1);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME1);
 
-    ret = netDiagWrapper->GetInterfaceConfig(configs, IFACENAME2);
+    ret = wrapper->GetInterfaceConfig(configs, IFACENAME2);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME2);
 
-    ret = netDiagWrapper->GetInterfaceConfig(configs, IFACENAME3);
+    ret = wrapper->GetInterfaceConfig(configs, IFACENAME3);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME3);
+
+    /* -------- 失败分支：子进程 exitCode 非 0 -------- */
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        *code = 1; /* 模拟 "ifconfig: ioctl 8914: No such device" */
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
+    configs.clear();
+    ret = wrapper->GetInterfaceConfig(configs, IFACENAME1);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+
+    /* -------- 失败分支：fork/exec 本身失败 -------- */
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        return NetManagerStandard::NETMANAGER_ERROR;
+    });
+    ret = wrapper->GetInterfaceConfig(configs, IFACENAME1);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_INTERNAL);
 }
 
 HWTEST_F(NetDiagWrapperTest, RunInterFaceConfigCommandTest002, TestSize.Level1)
 {
     NETNATIVE_LOGI("NetDiagWrapperTest  RunInterFaceConfigCommandTest002 ");
-    auto netDiagWrapper = NetDiagWrapper::GetInstance();
-
-    std::list<NetDiagIfaceConfig> configs;
+    auto wrapper = NetDiagWrapper::GetInstance();
 
     NetDiagIfaceConfig config;
     config.ifaceName_ = IFACENAME1;
-    const std::string ifaceName = IFACENAME1;
     config.ipv4Addr_ = "192.168.222.234";
     config.mtu_ = 1000;
     config.ipv4Mask_ = "255.255.255.0";
     config.ipv4Bcast_ = "255.255.255.0";
     config.txQueueLen_ = 1000;
-    bool add = true;
 
-    auto ret = netDiagWrapper->UpdateInterfaceConfig(config, IFACENAME1, add);
-    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    /* -------- 成功分支：add=true -------- */
+    std::string capturedCmd;
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        capturedCmd = cmd;
+        *code = 0;
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
 
-    ret = netDiagWrapper->UpdateInterfaceConfig(config, IFACENAME1, false);
+    auto ret = wrapper->UpdateInterfaceConfig(config, IFACENAME1, /*add=*/true);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd,
+              std::string("/system/bin/ifconfig ") + IFACENAME1 +
+                  " 192.168.222.234 broadcast 255.255.255.0 netmask 255.255.255.0 mtu 1000 txqueuelen 1000 ");
+
+    /* -------- 成功分支：add=false（删除地址，命令应该是 "ifconfig <iface> default"） -------- */
+    ret = wrapper->UpdateInterfaceConfig(config, IFACENAME1, /*add=*/false);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME1 + " default ");
+
+    /* -------- 失败分支：子进程 exitCode 非 0 -------- */
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        *code = 1;
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
+    ret = wrapper->UpdateInterfaceConfig(config, IFACENAME1, /*add=*/true);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+
+    /* -------- 失败分支：fork/exec 本身失败 -------- */
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        return NetManagerStandard::NETMANAGER_ERROR;
+    });
+    ret = wrapper->UpdateInterfaceConfig(config, IFACENAME1, /*add=*/false);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_INTERNAL);
 }
 
 HWTEST_F(NetDiagWrapperTest, RunInterFaceConfigCommandTest003, TestSize.Level1)
 {
     NETNATIVE_LOGI("NetDiagWrapperTest  RunInterFaceConfigCommandTest003 ");
-    auto netDiagWrapper = NetDiagWrapper::GetInstance();
+    auto wrapper = NetDiagWrapper::GetInstance();
 
-    auto ret = netDiagWrapper->SetInterfaceActiveState(IFACENAME1, true);
-    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    /* -------- 成功分支：exitCode == 0 -------- */
+    std::string capturedCmd;
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        capturedCmd = cmd;
+        *code = 0;
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
 
-    ret = netDiagWrapper->SetInterfaceActiveState(IFACENAME1, false);
+    auto ret = wrapper->SetInterfaceActiveState(IFACENAME1, true);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME1 + " up");
 
-    ret = netDiagWrapper->SetInterfaceActiveState(IFACENAME2, false);
+    ret = wrapper->SetInterfaceActiveState(IFACENAME1, false);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME1 + " down");
 
-    ret = netDiagWrapper->SetInterfaceActiveState(IFACENAME2, true);
+    ret = wrapper->SetInterfaceActiveState(IFACENAME2, false);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME2 + " down");
+
+    ret = wrapper->SetInterfaceActiveState(IFACENAME2, true);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(capturedCmd, std::string("/system/bin/ifconfig ") + IFACENAME2 + " up");
+
+    /* -------- 失败分支：exitCode 非 0 -------- */
+    SetMockForkExecWithExitCode([&](const std::string &cmd, std::string *out, int32_t *code) {
+        *code = 1;
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
+    ret = wrapper->SetInterfaceActiveState(IFACENAME1, true);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_INTERNAL);
 }
 
 HWTEST_F(NetDiagWrapperTest, NetDiagWrapperBranchTest001, TestSize.Level1)
