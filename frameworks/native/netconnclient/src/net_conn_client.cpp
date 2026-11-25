@@ -77,13 +77,14 @@ public:
 private:
     std::mutex mutex_;
 };
-NetConnClient::NetConnClient()
-    : cleanupEmptyManagersMutex_(std::make_unique<ffrt::mutex>()), NetConnService_(nullptr),
-      deathRecipient_(nullptr), saStatusListener_(nullptr)
+NetConnClient::NetConnClient() : NetConnService_(nullptr), deathRecipient_(nullptr), saStatusListener_(nullptr)
 {
     buffer_[RESERVED_BUFFER_SIZE - 1] = '\0';
     defaultNetSpecifier_ = sptr<NetSpecifier>::MakeSptr();
     defaultNetSpecifier_->SetCapabilities({NET_CAPABILITY_INTERNET, NET_CAPABILITY_NOT_VPN});
+    // Initialized in the body: as the last declared member it must come last in a ctor init list
+    // (-Wreorder-ctor), a plain body assignment avoids the ordering constraint.
+    cleanupEmptyManagersMutex_ = std::make_unique<ffrt::mutex>();
     ffrtQueue_ = std::make_shared<ffrt::queue>("NetConnClient");
 }
 
