@@ -2885,8 +2885,8 @@ HWTEST_F(NetConnClientTest, RemoveNetConnCallbackDtorReentry001, TestSize.Level2
     auto releaseDone = std::make_shared<std::atomic<bool>>(false);
     sptr<ProgrammableNetConnCallbackTest> victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
     wptr<ProgrammableNetConnCallbackTest> weakVictim = victim;
-    const NetConnClient::NetConnCallbackManager *mgrRaw = netConnCallbackManager.GetPtr();
-    const INetConnCallback *keyRaw = victim.GetPtr();
+    const NetConnClient::NetConnCallbackManager *mgrRaw = netConnCallbackManager.GetRefPtr();
+    const INetConnCallback *keyRaw = victim.GetRefPtr();
     victim->hook_ = [netConnCallbackManager, weakVictim, selfRemoveRet, dispatchStarted, releaseDone]() {
         dispatchStarted->store(true);
         sptr<ProgrammableNetConnCallbackTest> self = weakVictim.promote();

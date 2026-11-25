@@ -639,6 +639,11 @@ private:
             const INetConnCallback *callback = nullptr;
         };
         static DispatchContext &CurrentDispatchCtx();
+        // Re-checks the registration of the guard's callback under netConnCallbackListMutex_ and
+        // takes the in-flight count in the same critical section (snapshotVersion enables the
+        // registration-stable fast path); extracted from SubmitDispatch to keep its nesting
+        // depth within the project limit.
+        bool TryAcquireForDispatch(DispatchGuard &guard, uint64_t snapshotVersion);
         void FinishDispatch(const INetConnCallback *key);
         int32_t WaitQuiesce(const sptr<INetConnCallback>& callback);
         std::mutex netHandlerMutex_;
@@ -751,7 +756,7 @@ private:
     std::mutex netSupplierCallbackMutex_;
     // Serializes concurrent CleanupEmptyManagers sweeps so two threads cannot issue duplicate
     // unregister IPC for the same empty manager; see the lock-order note in the implementation.
-    std::mutex cleanupEmptyManagersMutex_;
+    ffrt::mutex cleanupEmptyManagersMutex_;
     std::string pacUrl_;
     sptr<ISystemAbilityStatusChange> saStatusListener_;
     std::mutex refreshCbMutex_;

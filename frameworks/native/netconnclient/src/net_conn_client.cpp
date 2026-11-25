@@ -1920,6 +1920,37 @@ int32_t NetConnClient::NetConnCallbackManager::WaitQuiesce(const sptr<INetConnCa
     return NETMANAGER_SUCCESS;
 }
 
+bool NetConnClient::NetConnCallbackManager::TryAcquireForDispatch(DispatchGuard &guard, uint64_t snapshotVersion)
+{
+    std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+    bool registered = false;
+    if (netConnCallbackListVersion_ == snapshotVersion) {
+        // Fast path (review 3): the callback list has not changed under this lock since the
+        // snapshot was taken, so every snapshot member is still registered and the per-callback
+        // O(n) re-scan is skipped -- event dispatch stays O(n) in the registration-stable case
+        // instead of O(n^2). Any Add/Remove/Unregister bumps the version and falls back to the
+        // exact linear re-scan below.
+        registered = true;
+    } else {
+        for (const auto &item : netConnCallbackList_) {
+            if (item.GetRefPtr() == guard.Key()) {
+                registered = true;
+                break;
+            }
+        }
+    }
+    // Take the in-flight count in the same critical section as the existence check: a concurrent
+    // unregister removes the callback from this list before waiting for quiesce, so once the count
+    // is taken here the waiter can never miss it, and a counted callback can never be dispatched
+    // to after unregister returned. Per-callback counting also keeps the quiesce window equal to
+    // the execution window of THIS callback only, so unregistering a same-batch peer that has not
+    // started executing does not wait for it.
+    if (registered) {
+        guard.Acquire();
+    }
+    return registered;
+}
+
 template <typename Invoke> int32_t NetConnClient::NetConnCallbackManager::SubmitDispatch(Invoke &&invoke)
 {
     if (ffrtQueue_ == nullptr) {
@@ -1938,36 +1969,7 @@ template <typename Invoke> int32_t NetConnClient::NetConnCallbackManager::Submit
         while (!live.empty()) {
             DispatchGuard guard{self, live.front()};
             live.pop_front();
-            bool registered = false;
-            {
-                std::shared_lock<std::shared_mutex> lock(self->netConnCallbackListMutex_);
-                // Fast path (review 3): the callback list has not changed under this lock since
-                // the snapshot was taken, so every snapshot member is still registered and the
-                // per-callback O(n) re-scan is skipped -- event dispatch stays O(n) in the
-                // registration-stable case instead of O(n^2). Any Add/Remove/Unregister bumps
-                // the version and falls back to the exact linear re-scan below.
-                if (self->netConnCallbackListVersion_ == snapshotVersion) {
-                    registered = true;
-                } else {
-                    for (const auto &item : self->netConnCallbackList_) {
-                        if (item.GetRefPtr() == guard.Key()) {
-                            registered = true;
-                            break;
-                        }
-                    }
-                }
-                // Take the in-flight count in the same critical section as the existence check: a
-                // concurrent unregister removes the callback from this list before waiting for
-                // quiesce, so once the count is taken here the waiter can never miss it, and a
-                // counted callback can never be dispatched to after unregister returned. Per
-                // callback counting also keeps the quiesce window equal to the execution window of
-                // THIS callback only, so unregistering a same-batch peer that has not started
-                // executing does not wait for it.
-                if (registered) {
-                    guard.Acquire();
-                }
-            }
-            if (!registered) {
+            if (!self->TryAcquireForDispatch(guard, snapshotVersion)) {
                 continue;
             }
             self->CurrentDispatchCtx() = DispatchContext{self.GetRefPtr(), guard.Key()};
@@ -2358,7 +2360,7 @@ int32_t NetConnClient::CleanupEmptyManagers(NetConnCallbackManagerMap &netConnCa
     // second sweep re-snapshots after the first one finished and finds nothing left. The lock
     // order stays one-way: cleanupMutex -> managerMapMutex -> listMutex -> quiesceMutex, and no
     // path acquires cleanupEmptyManagersMutex_ while holding any of the inner ones.
-    std::lock_guard<std::mutex> sweepLock(cleanupEmptyManagersMutex_);
+    std::lock_guard<ffrt::mutex> sweepLock(cleanupEmptyManagersMutex_);
     std::vector<ManagerEntry> candidates;
     SnapshotEmptyManagers(netConnCallbackManagerMap, candidates);
     std::vector<ManagerEntry> unregistered;
