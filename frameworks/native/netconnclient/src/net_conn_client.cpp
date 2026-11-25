@@ -77,7 +77,9 @@ public:
 private:
     std::mutex mutex_;
 };
-NetConnClient::NetConnClient() : NetConnService_(nullptr), deathRecipient_(nullptr), saStatusListener_(nullptr)
+NetConnClient::NetConnClient()
+    : cleanupEmptyManagersMutex_(std::make_unique<ffrt::mutex>()), NetConnService_(nullptr),
+      deathRecipient_(nullptr), saStatusListener_(nullptr)
 {
     buffer_[RESERVED_BUFFER_SIZE - 1] = '\0';
     defaultNetSpecifier_ = sptr<NetSpecifier>::MakeSptr();
@@ -2360,7 +2362,7 @@ int32_t NetConnClient::CleanupEmptyManagers(NetConnCallbackManagerMap &netConnCa
     // second sweep re-snapshots after the first one finished and finds nothing left. The lock
     // order stays one-way: cleanupMutex -> managerMapMutex -> listMutex -> quiesceMutex, and no
     // path acquires cleanupEmptyManagersMutex_ while holding any of the inner ones.
-    std::lock_guard<ffrt::mutex> sweepLock(cleanupEmptyManagersMutex_);
+    std::lock_guard<ffrt::mutex> sweepLock(*cleanupEmptyManagersMutex_);
     std::vector<ManagerEntry> candidates;
     SnapshotEmptyManagers(netConnCallbackManagerMap, candidates);
     std::vector<ManagerEntry> unregistered;
