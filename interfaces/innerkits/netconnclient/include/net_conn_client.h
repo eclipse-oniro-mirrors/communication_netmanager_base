@@ -756,7 +756,8 @@ private:
     std::mutex netSupplierCallbackMutex_;
     // Serializes concurrent CleanupEmptyManagers sweeps so two threads cannot issue duplicate
     // unregister IPC for the same empty manager; see the lock-order note in the implementation.
-    ffrt::mutex cleanupEmptyManagersMutex_;
+    // Held as a unique_ptr like quiesceMutex_: the public header only forward-declares ffrt types.
+    std::unique_ptr<ffrt::mutex> cleanupEmptyManagersMutex_;
     std::string pacUrl_;
     sptr<ISystemAbilityStatusChange> saStatusListener_;
     std::mutex refreshCbMutex_;
