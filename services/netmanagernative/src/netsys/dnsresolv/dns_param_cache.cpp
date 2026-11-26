@@ -679,17 +679,12 @@ int32_t DnsParamCache::AddUidRange(uint32_t netId, const std::vector<NetManagerS
             "GetResolverConfig AddUidRange begin %{public}d end %{public}d netId %{public}d priority %{public}d",
             mem.begin_, mem.end_, mem.netId_, mem.priorityId_);
     }
-    vpnUidRanges_.erase(std::remove_if(vpnUidRanges_.begin(), vpnUidRanges_.end(),
-                                       [netId](const NetManagerStandard::UidRange &range) {
-                                           return range.netId_ == netId;
-                                       }),
-                        vpnUidRanges_.end());
-    if (!uidRanges.empty()) {
-        std::vector<NetManagerStandard::UidRange> sortedRanges = uidRanges;
-        std::sort(sortedRanges.begin(), sortedRanges.end());
-        auto middle = vpnUidRanges_.insert(vpnUidRanges_.end(), sortedRanges.begin(), sortedRanges.end());
-        std::inplace_merge(vpnUidRanges_.begin(), middle, vpnUidRanges_.end());
+    for (const auto &range : uidRanges) {
+        if (std::find(vpnUidRanges_.begin(), vpnUidRanges_.end(), range) == vpnUidRanges_.end()) {
+            vpnUidRanges_.push_back(range);
+        }
     }
+    std::sort(vpnUidRanges_.begin(), vpnUidRanges_.end());
     return 0;
 }
 
@@ -697,16 +692,17 @@ int32_t DnsParamCache::DelUidRange(uint32_t netId, const std::vector<NetManagerS
 {
     std::lock_guard<ffrt::mutex> guard(uidRangeMutex_);
     NETNATIVE_LOG_D("DnsParamCache::DelUidRange size = [%{public}zu]", uidRanges.size());
-    auto it = std::find(vpnNetId_.begin(), vpnNetId_.end(), netId);
-    if (it != vpnNetId_.end()) {
-        vpnNetId_.erase(it);
+    vpnUidRanges_.erase(std::remove_if(vpnUidRanges_.begin(), vpnUidRanges_.end(),
+        [&uidRanges, netId](const NetManagerStandard::UidRange &range) {
+            return range.netId_ == netId && std::find(uidRanges.begin(), uidRanges.end(), range) != uidRanges.end();
+        }), vpnUidRanges_.end());
+    bool hasUidRange = std::any_of(vpnUidRanges_.begin(), vpnUidRanges_.end(),
+        [netId](const NetManagerStandard::UidRange &range) {
+            return range.netId_ == netId;
+        });
+    if (!hasUidRange) {
+        vpnNetId_.remove(netId);
     }
-    std::vector<NetManagerStandard::UidRange> sortedRanges = uidRanges;
-    std::sort(sortedRanges.begin(), sortedRanges.end());
-    std::vector<NetManagerStandard::UidRange> result;
-    std::set_difference(vpnUidRanges_.begin(), vpnUidRanges_.end(), sortedRanges.begin(),
-                        sortedRanges.end(), std::back_inserter(result));
-    vpnUidRanges_ = result;
     return 0;
 }
 
