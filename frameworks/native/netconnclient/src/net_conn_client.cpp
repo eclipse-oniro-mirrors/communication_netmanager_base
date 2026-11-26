@@ -18,7 +18,6 @@
 #include <condition_variable>
 #include <cstdint>
 #include <dlfcn.h>
-#include <exception>
 #include <thread>
 #include <utility>
 #include <vector>
