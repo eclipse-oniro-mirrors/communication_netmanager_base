@@ -14,6 +14,9 @@
  */
 
 #include <cstdio>
+#include <functional>
+#include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -27,6 +30,46 @@ namespace NetsysNative {
 namespace {
 using namespace testing::ext;
 using namespace nmd;
+
+// Test seam for SharingManager::InitPptpHelperRule. SubmitTask runs the task inline (synchronously)
+// so the test observes the add without waiting on the real ffrt queue; this is intentional for the
+// seam. The three virtual methods are the only iptables touchpoints the PPTP path uses.
+class FakeIptablesWrapper : public IptablesWrapper {
+public:
+    FakeIptablesWrapper() = default;
+    ~FakeIptablesWrapper() override = default;
+
+    int32_t SubmitTask(const std::function<void()> &task) override
+    {
+        ++submitCount_;
+        if (submitResult_ != NetManagerStandard::NETMANAGER_SUCCESS) {
+            return submitResult_;
+        }
+        task();
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    }
+
+    int32_t RunCommandSync(const IpType &ipType, const std::string &command) override
+    {
+        (void)ipType;
+        addCommands_.push_back(command);
+        return addResult_;
+    }
+
+    std::string RunCommandForResSync(const IpType &ipType, const std::string &command) override
+    {
+        (void)ipType;
+        dumpCommands_.push_back(command);
+        return dumpResult_;
+    }
+
+    std::string dumpResult_;
+    int32_t addResult_ = NetManagerStandard::NETMANAGER_SUCCESS;
+    int32_t submitResult_ = NetManagerStandard::NETMANAGER_SUCCESS;
+    int32_t submitCount_ = 0;
+    std::vector<std::string> dumpCommands_;
+    std::vector<std::string> addCommands_;
+};
 } // namespace
 
 class SharingManagerTest : public testing::Test {
@@ -59,19 +102,73 @@ HWTEST_F(SharingManagerTest, IpDisableForwarding, TestSize.Level1)
     ASSERT_EQ(result, 0);
 }
 
-HWTEST_F(SharingManagerTest, InitPptpHelperRule001, TestSize.Level1)
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleAlreadyExists, TestSize.Level1)
 {
-    auto sharingManager = std::make_shared<SharingManager>();
-    auto result = sharingManager->InitPptpHelperRule();
-    ASSERT_EQ(result, 0);
+    auto wrapper = std::make_shared<FakeIptablesWrapper>();
+    // a realistic `iptables -t raw -S PREROUTING` line: the kernel expands the rule to include
+    // `-m tcp` and `-m addrtype` between the tokens the idempotency check must survive
+    wrapper->dumpResult_ =
+        "-A PREROUTING -p tcp -m tcp --dport 1723 -m addrtype ! --dst-type LOCAL -j CT --helper pptp\n";
+    SharingManager sharingManager(wrapper);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(wrapper->submitCount_, 1);
+    EXPECT_EQ(wrapper->dumpCommands_.size(), 1U);
+    EXPECT_TRUE(wrapper->addCommands_.empty());
 }
 
-HWTEST_F(SharingManagerTest, InitPptpHelperRule002, TestSize.Level1)
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleAddsOnce, TestSize.Level1)
 {
-    auto sharingManager = std::make_shared<SharingManager>();
-    // the rule must stay idempotent, a process restart must not stack a second copy
-    ASSERT_EQ(sharingManager->InitPptpHelperRule(), 0);
-    ASSERT_EQ(sharingManager->InitPptpHelperRule(), 0);
+    auto wrapper = std::make_shared<FakeIptablesWrapper>();
+    // the dump contains the old broad rule (no addrtype narrowing), so the narrowed rule is absent
+    // and must be added exactly once even though InitPptpHelperRule is called twice
+    wrapper->dumpResult_ = "-A PREROUTING -p tcp -m tcp --dport 1723 -j CT --helper pptp\n";
+    SharingManager sharingManager(wrapper);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(wrapper->submitCount_, 1);
+    ASSERT_EQ(wrapper->addCommands_.size(), 1U);
+    const std::string &addCmd = wrapper->addCommands_.front();
+    EXPECT_NE(addCmd.find("--dport 1723"), std::string::npos);
+    EXPECT_NE(addCmd.find("! --dst-type LOCAL"), std::string::npos);
+    EXPECT_NE(addCmd.find("-j CT --helper pptp"), std::string::npos);
+}
+
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleNullWrapper, TestSize.Level1)
+{
+    SharingManager sharingManager(nullptr);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), -1);
+    // once flag: the failure is recorded and repeated calls keep returning it
+    EXPECT_EQ(sharingManager.InitPptpHelperRule(), -1);
+}
+
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleSubmitFailed, TestSize.Level1)
+{
+    auto wrapper = std::make_shared<FakeIptablesWrapper>();
+    wrapper->submitResult_ = NetManagerStandard::NETMANAGER_ERROR;
+    SharingManager sharingManager(wrapper);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_ERROR);
+    EXPECT_EQ(wrapper->submitCount_, 1);
+    // the submit failed, so the task never ran
+    EXPECT_TRUE(wrapper->dumpCommands_.empty());
+    EXPECT_TRUE(wrapper->addCommands_.empty());
+}
+
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleConcurrent, TestSize.Level1)
+{
+    auto wrapper = std::make_shared<FakeIptablesWrapper>();
+    SharingManager sharingManager(wrapper);
+    // concurrent regression: 8 threads race into InitPptpHelperRule, the once flag must submit the
+    // check-and-add exactly once so the rule is never stacked
+    std::vector<std::thread> threads;
+    threads.reserve(8);
+    for (int32_t i = 0; i < 8; ++i) {
+        threads.emplace_back([&sharingManager]() { (void)sharingManager.InitPptpHelperRule(); });
+    }
+    for (auto &thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(wrapper->submitCount_, 1);
+    EXPECT_EQ(wrapper->addCommands_.size(), 1U);
 }
 
 HWTEST_F(SharingManagerTest, EnableNat001, TestSize.Level1)

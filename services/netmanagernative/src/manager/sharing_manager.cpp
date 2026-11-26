@@ -19,9 +19,11 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <regex>
+#include <sstream>
 #include <unistd.h>
 #include <charconv>
 #include <net/if.h>
+#include <utility>
 
 #include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
@@ -87,9 +89,37 @@ constexpr const char *CMD_COMMIT = "COMMIT";
 // The 6.6 kernel no longer assigns the conntrack helper automatically, so the pptp helper must be
 // bound to the pptp control connection by an explicit rule, otherwise the GRE call id of a pptp
 // connection that traverses the sharing NAT is not translated and the connection never comes up.
+// The rule is narrowed to the forwarding path (! --dst-type LOCAL): a pptp control connection that
+// is local-destined on this device must not be bound to the conntrack helper, only the forwarded
+// one does. The add rule and the idempotency match are built from the very same tokens, so a text
+// change to the rule cannot silently break the match and stack a duplicate rule.
 constexpr const char *PPTP_HELPER_RULE_DUMP = "-t raw -S PREROUTING";
-constexpr const char *PPTP_HELPER_RULE_MATCH = "--dport 1723 -j CT --helper pptp";
-constexpr const char *PPTP_HELPER_RULE_ADD = "-t raw -A PREROUTING -p tcp --dport 1723 -j CT --helper pptp";
+constexpr const char *PPTP_HELPER_RULE_PORT = "--dport 1723";
+constexpr const char *PPTP_HELPER_RULE_ADDRTYPE = "! --dst-type LOCAL";
+constexpr const char *PPTP_HELPER_RULE_TARGET = "-j CT --helper pptp";
+
+std::string PptpHelperRuleAdd()
+{
+    return std::string("-t raw -A PREROUTING -p tcp ") + PPTP_HELPER_RULE_PORT + " " +
+        PPTP_HELPER_RULE_ADDRTYPE + " " + PPTP_HELPER_RULE_TARGET;
+}
+
+// iptables -S expands the rule to " -p tcp -m tcp --dport 1723 -m addrtype ! --dst-type LOCAL
+// -j CT --helper pptp", so the check must look for the tokens per line instead of one substring
+// with the port and the addrtype adjacent.
+bool HasPptpHelperRule(const std::string &dump)
+{
+    std::istringstream stream(dump);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.find(PPTP_HELPER_RULE_PORT) != std::string::npos &&
+            line.find(PPTP_HELPER_RULE_ADDRTYPE) != std::string::npos &&
+            line.find(PPTP_HELPER_RULE_TARGET) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
 
 const std::string EnableNatCmd(const std::string &down)
 {
@@ -161,9 +191,13 @@ void Rollback()
 }
 } // namespace
 
-SharingManager::SharingManager()
+SharingManager::SharingManager() : SharingManager(IptablesWrapper::GetInstance())
 {
-    iptablesWrapper_ = IptablesWrapper::GetInstance();
+}
+
+SharingManager::SharingManager(std::shared_ptr<IptablesWrapper> iptablesWrapper)
+    : iptablesWrapper_(std::move(iptablesWrapper))
+{
 }
 
 void SharingManager::InitChildChains()
@@ -182,30 +216,35 @@ void SharingManager::InitChildChains()
 
 int32_t SharingManager::InitPptpHelperRule()
 {
-    // the caller is the service startup path, and running an iptables process here costs tens of
-    // milliseconds, so the whole check and add is moved to a background thread and the startup path
-    // only pays for the thread creation. The rule is not needed before the service is published:
-    // no sharing traffic can exist that early.
-    auto wrapper = iptablesWrapper_;
-    if (wrapper == nullptr) {
-        NETNATIVE_LOGE("InitPptpHelperRule iptablesWrapper_ is null");
-        return -1;
-    }
-    std::thread([wrapper]() {
-        // the rule survives a process restart, so it must not be added twice
-        std::string dump = wrapper->RunCommandForRes(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
-        if (dump.find(PPTP_HELPER_RULE_MATCH) != std::string::npos) {
-            NETNATIVE_LOGI("InitPptpHelperRule pptp helper rule already exists");
+    // One-shot configuration: call_once guarantees that concurrent or repeated calls submit the
+    // check-and-add exactly once. The task runs on the iptables serial queue, so the dump and the
+    // add cannot interleave with another iptables command; the service startup does not wait for it.
+    std::call_once(pptpHelperRuleOnce_, [this]() {
+        auto wrapper = iptablesWrapper_;
+        if (wrapper == nullptr) {
+            NETNATIVE_LOGE("InitPptpHelperRule iptablesWrapper_ is null");
+            pptpHelperRuleResult_ = -1;
             return;
         }
-        if (wrapper->RunCommand(IPTYPE_IPV4, PPTP_HELPER_RULE_ADD) !=
-            NetManagerStandard::NETMANAGER_SUCCESS) {
-            NETNATIVE_LOGE("InitPptpHelperRule add pptp helper rule failed");
-            return;
+        pptpHelperRuleResult_ = wrapper->SubmitTask([wrapper]() {
+            // the rule survives a process restart, so it must not be added twice
+            std::string dump = wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
+            if (HasPptpHelperRule(dump)) {
+                NETNATIVE_LOGI("InitPptpHelperRule pptp helper rule already exists");
+                return;
+            }
+            if (wrapper->RunCommandSync(IPTYPE_IPV4, PptpHelperRuleAdd()) !=
+                NetManagerStandard::NETMANAGER_SUCCESS) {
+                NETNATIVE_LOGE("InitPptpHelperRule add pptp helper rule failed");
+                return;
+            }
+            NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");
+        });
+        if (pptpHelperRuleResult_ != NetManagerStandard::NETMANAGER_SUCCESS) {
+            NETNATIVE_LOGE("InitPptpHelperRule submit pptp helper task failed");
         }
-        NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");
-    }).detach();
-    return 0;
+    });
+    return pptpHelperRuleResult_;
 }
 
 int32_t SharingManager::IpEnableForwarding(const std::string &requestor)

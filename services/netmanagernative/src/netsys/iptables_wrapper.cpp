@@ -145,6 +145,22 @@ int32_t IptablesWrapper::RunCommand(const IpType &ipType, const std::string &com
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
+int32_t IptablesWrapper::RunCommandSync(const IpType &ipType, const std::string &command)
+{
+    NETNATIVE_LOGI("IptablesWrapper::RunCommandSync, ipType:%{public}d", ipType);
+    if (isIptablesSystemAccess_ && (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6)) {
+        std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
+        ExecuteCommand(cmd);
+    }
+
+    if (isIp6tablesSystemAccess_ && (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6)) {
+        std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
+        ExecuteCommand(cmd);
+    }
+
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
 std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::string &command)
 {
     NETNATIVE_LOGI("IptablesWrapper::RunCommandForRes, ipType:%{public}d", ipType);
@@ -173,6 +189,22 @@ std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::s
         ffrt::task_handle RunCommandForResTaskIpv6 = iptablesWrapperFfrtQueue_->submit_h(executeCommandForRes);
         iptablesWrapperFfrtQueue_->wait(RunCommandForResTaskIpv6);
         NETNATIVE_LOGI("FFRT cost:%{public}lld ms", static_cast<long long>(GetTickCount() - start));
+    }
+
+    return result_;
+}
+
+std::string IptablesWrapper::RunCommandForResSync(const IpType &ipType, const std::string &command)
+{
+    NETNATIVE_LOGI("IptablesWrapper::RunCommandForResSync, ipType:%{public}d", ipType);
+    if (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6) {
+        std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
+        ExecuteCommandForRes(cmd);
+    }
+
+    if (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6) {
+        std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
+        ExecuteCommandForRes(cmd);
     }
 
     return result_;
@@ -261,6 +293,16 @@ int32_t IptablesWrapper::RunRestoreCommands(const IpType &ipType, const std::str
     }
 
     return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t IptablesWrapper::SubmitTask(const std::function<void()> &task)
+{
+    if (!iptablesWrapperFfrtQueue_) {
+        NETNATIVE_LOGE("FFRT Init Fail");
+        return NETMANAGER_ERROR;
+    }
+    iptablesWrapperFfrtQueue_->submit(task);
+    return NETMANAGER_SUCCESS;
 }
 } // namespace nmd
 } // namespace OHOS

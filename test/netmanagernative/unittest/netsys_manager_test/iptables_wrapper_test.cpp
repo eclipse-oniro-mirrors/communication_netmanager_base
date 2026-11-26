@@ -14,6 +14,9 @@
  */
 
 #include <gtest/gtest.h>
+#include <chrono>
+#include <future>
+#include <memory>
 #include <thread>
 
 #ifdef GTEST_API_
@@ -120,6 +123,50 @@ HWTEST_F(IptablesWrapperTest, RunRestoreCommands001, TestSize.Level1)
     wrapper->iptablesWrapperFfrtQueue_ = 0;
     ret = wrapper->RunRestoreCommands(ipType, cmd);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERROR);
+}
+
+// The earlier tests in this file null the singleton ffrt queue without restoring it, so each new
+// test saves the queue it found, recreates it when null, and restores it afterwards to stay
+// order-independent.
+HWTEST_F(IptablesWrapperTest, SubmitTaskTest001, TestSize.Level1)
+{
+    std::shared_ptr<IptablesWrapper> wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    auto savedQueue = wrapper->iptablesWrapperFfrtQueue_;
+    if (savedQueue == nullptr) {
+        wrapper->iptablesWrapperFfrtQueue_ = std::make_shared<ffrt::queue>("IptablesWrapperTest");
+    }
+    auto promise = std::make_shared<std::promise<void>>();
+    std::future<void> future = promise->get_future();
+    int32_t ret = wrapper->SubmitTask([promise]() { promise->set_value(); });
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    // the task must actually run on the ffrt queue worker, not just be accepted
+    EXPECT_EQ(future.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    wrapper->iptablesWrapperFfrtQueue_ = savedQueue;
+}
+
+HWTEST_F(IptablesWrapperTest, SubmitTaskTest002, TestSize.Level1)
+{
+    std::shared_ptr<IptablesWrapper> wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    auto savedQueue = wrapper->iptablesWrapperFfrtQueue_;
+    wrapper->iptablesWrapperFfrtQueue_ = nullptr;
+    int32_t ret = wrapper->SubmitTask([]() {});
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERROR);
+    wrapper->iptablesWrapperFfrtQueue_ = savedQueue;
+}
+
+HWTEST_F(IptablesWrapperTest, RunCommandSyncTest001, TestSize.Level1)
+{
+    std::shared_ptr<IptablesWrapper> wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    // runs on the calling thread, must never block on the (possibly nulled) ffrt queue
+    int32_t ret = wrapper->RunCommandSync(IpType::IPTYPE_IPV4, "-L -n");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(IptablesWrapperTest, RunCommandForResSyncTest001, TestSize.Level1)
+{
+    std::shared_ptr<IptablesWrapper> wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    std::string ret = wrapper->RunCommandForResSync(IpType::IPTYPE_IPV4, "-L -n");
+    EXPECT_EQ(ret, wrapper->result_);
 }
 } // namespace NetsysNative
 } // namespace OHOS
