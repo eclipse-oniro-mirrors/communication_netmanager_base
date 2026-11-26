@@ -708,6 +708,8 @@ private:
     static bool IsOnDispatchThread();
     int32_t WaitCallbackQuiesce(const std::vector<sptr<NetConnCallbackManager>>& managers,
                                  const sptr<INetConnCallback>& callback);
+    int32_t HandleCallbackNotFound(const std::vector<sptr<NetConnCallbackManager>>& quiesceManagers,
+                                   const sptr<INetConnCallback>& callback);
     void RecoverCallbackAndGlobalProxy(NetConnCallbackManagerMap& netConnCallbackManagerMap);
     sptr<NetConnClient::NetConnCallbackManager> FindConnCallbackManager(NetConnCallbackManagerMap &managerMap,
         const sptr<NetSpecifier> &netSpecifier);
