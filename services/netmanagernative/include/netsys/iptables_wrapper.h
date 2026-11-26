@@ -112,7 +112,7 @@ public:
     int32_t RunRestoreCommands(const IpType &ipType, const std::string &command);
 
 private:
-    void ExecuteCommand(const std::string &command);
+    int32_t ExecuteCommand(const std::string &command);
     void ExecuteCommandForRes(const std::string &command);
     void ExecuteCommandForTraffic(const std::string &command);
     void ExecuteRestoreCommand(const std::string &restoreCmd, const std::string &command);

@@ -58,15 +58,17 @@ IptablesWrapper::~IptablesWrapper()
     iptablesWrapperFfrtQueue_.reset();
 }
 
-void IptablesWrapper::ExecuteCommand(const std::string &command)
+int32_t IptablesWrapper::ExecuteCommand(const std::string &command)
 {
     std::string cmdWithWait = command + " -w 5 ";
     NETNATIVE_LOGI("ExecuteCommand %{public}s", CommonUtils::AnonymousIpInStr(cmdWithWait).c_str());
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), IPTABLES_PROCESS_PRIORITY);
-    if (CommonUtils::ForkExec(cmdWithWait) == NETMANAGER_ERROR) {
+    int32_t ret = CommonUtils::ForkExec(cmdWithWait);
+    if (ret == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("run exec faild");
     }
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), DEFAULT_PROCESS_PRIORITY);
+    return ret;
 }
 
 void IptablesWrapper::ExecuteCommandForRes(const std::string &command)
@@ -150,12 +152,18 @@ int32_t IptablesWrapper::RunCommandSync(const IpType &ipType, const std::string 
     NETNATIVE_LOGI("IptablesWrapper::RunCommandSync, ipType:%{public}d", ipType);
     if (isIptablesSystemAccess_ && (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6)) {
         std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
-        ExecuteCommand(cmd);
+        int32_t ret = ExecuteCommand(cmd);
+        if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+            return ret;
+        }
     }
 
     if (isIp6tablesSystemAccess_ && (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6)) {
         std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
-        ExecuteCommand(cmd);
+        int32_t ret = ExecuteCommand(cmd);
+        if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+            return ret;
+        }
     }
 
     return NetManagerStandard::NETMANAGER_SUCCESS;
@@ -197,12 +205,13 @@ std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::s
 std::string IptablesWrapper::RunCommandForResSync(const IpType &ipType, const std::string &command)
 {
     NETNATIVE_LOGI("IptablesWrapper::RunCommandForResSync, ipType:%{public}d", ipType);
-    if (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6) {
+    result_.clear();
+    if (isIptablesSystemAccess_ && (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6)) {
         std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
         ExecuteCommandForRes(cmd);
     }
 
-    if (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6) {
+    if (isIp6tablesSystemAccess_ && (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6)) {
         std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
         ExecuteCommandForRes(cmd);
     }

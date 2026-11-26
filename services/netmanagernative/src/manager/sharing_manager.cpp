@@ -89,13 +89,15 @@ constexpr const char *CMD_COMMIT = "COMMIT";
 // The 6.6 kernel no longer assigns the conntrack helper automatically, so the pptp helper must be
 // bound to the pptp control connection by an explicit rule, otherwise the GRE call id of a pptp
 // connection that traverses the sharing NAT is not translated and the connection never comes up.
-// The rule is narrowed to the forwarding path (! --dst-type LOCAL): a pptp control connection that
-// is local-destined on this device must not be bound to the conntrack helper, only the forwarded
-// one does. The add rule and the idempotency match are built from the very same tokens, so a text
-// change to the rule cannot silently break the match and stack a duplicate rule.
+// The rule is narrowed to the forwarding path via the addrtype match, which must be explicit
+// (-m addrtype ! --dst-type LOCAL) because --dst-type belongs to the addrtype extension and is
+// rejected by iptables without it: a pptp control connection that is local-destined on this
+// device must not be bound to the conntrack helper, only the forwarded one does. The add rule
+// and the idempotency match are built from the very same tokens, so a text change to the rule
+// cannot silently break the match and stack a duplicate rule.
 constexpr const char *PPTP_HELPER_RULE_DUMP = "-t raw -S PREROUTING";
 constexpr const char *PPTP_HELPER_RULE_PORT = "--dport 1723";
-constexpr const char *PPTP_HELPER_RULE_ADDRTYPE = "! --dst-type LOCAL";
+constexpr const char *PPTP_HELPER_RULE_ADDRTYPE = "-m addrtype ! --dst-type LOCAL";
 constexpr const char *PPTP_HELPER_RULE_TARGET = "-j CT --helper pptp";
 
 std::string PptpHelperRuleAdd()
@@ -236,6 +238,14 @@ int32_t SharingManager::InitPptpHelperRule()
             if (wrapper->RunCommandSync(IPTYPE_IPV4, PptpHelperRuleAdd()) !=
                 NetManagerStandard::NETMANAGER_SUCCESS) {
                 NETNATIVE_LOGE("InitPptpHelperRule add pptp helper rule failed");
+                return;
+            }
+            // the add is only believed after a fresh dump shows the rule, so an exec that failed
+            // but reported success cannot pass the idempotency check on the next startup
+            std::string verifyDump =
+                wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
+            if (!HasPptpHelperRule(verifyDump)) {
+                NETNATIVE_LOGE("InitPptpHelperRule pptp helper rule not found after add");
                 return;
             }
             NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");

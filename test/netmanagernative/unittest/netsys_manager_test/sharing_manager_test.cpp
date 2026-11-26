@@ -53,6 +53,13 @@ public:
     {
         (void)ipType;
         addCommands_.push_back(command);
+        // a successful -A simulates the kernel accepting the rule: the post-add dump shows the
+        // narrow rule the way `iptables -S` expands it; -D commands are not faked
+        if (addResult_ == NetManagerStandard::NETMANAGER_SUCCESS &&
+            command.find("-A PREROUTING") != std::string::npos) {
+            dumpResult_ =
+                "-A PREROUTING -p tcp -m tcp --dport 1723 -m addrtype ! --dst-type LOCAL -j CT --helper pptp\n";
+        }
         return addResult_;
     }
 
@@ -126,10 +133,13 @@ HWTEST_F(SharingManagerTest, InitPptpHelperRuleAddsOnce, TestSize.Level1)
     ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
     ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
     EXPECT_EQ(wrapper->submitCount_, 1);
+    // one dump for the pre-check and one fresh dump to verify the add actually landed
+    EXPECT_EQ(wrapper->dumpCommands_.size(), 2U);
     ASSERT_EQ(wrapper->addCommands_.size(), 1U);
     const std::string &addCmd = wrapper->addCommands_.front();
     EXPECT_NE(addCmd.find("--dport 1723"), std::string::npos);
-    EXPECT_NE(addCmd.find("! --dst-type LOCAL"), std::string::npos);
+    // the addrtype match must be explicit, --dst-type alone is rejected by iptables
+    EXPECT_NE(addCmd.find("-m addrtype ! --dst-type LOCAL"), std::string::npos);
     EXPECT_NE(addCmd.find("-j CT --helper pptp"), std::string::npos);
 }
 
