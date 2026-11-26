@@ -268,6 +268,7 @@ protected:
 private:
     NetsysNativeService();
     bool Init();
+    void MarkBooteventReady();
     void GetDumpMessage(std::string &message);
     void OnNetManagerRestart();
 #ifdef FEATURE_NET_FIREWALL_ENABLE

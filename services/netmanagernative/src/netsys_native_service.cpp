@@ -33,6 +33,7 @@
 #include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
 #include "netnative_log_wrapper.h"
+#include "parameters.h"
 #include "netsys_native_service.h"
 #ifdef SUPPORT_SYSVPN
 #include "system_vpn_wrapper.h"
@@ -61,6 +62,7 @@ constexpr const int32_t BUFFER_SIZE = 256;
 constexpr const int32_t DEFAULT_MTU = 1500;
 constexpr const int32_t IPC_FULL_CHECK_INTERVAL = 30;
 constexpr const uint32_t NFQUEUE_MAXLEN = 0xFFFF;
+constexpr const char *BOOTEVENT_NETSYSNATIVE_SERVICE_READY = "bootevent.netsysnative.ready";
 #define NFQ_CMD_NONE      0
 #define NFQ_CMD_BIND      1
 #define NFQ_CMD_UNBIND    2
@@ -159,6 +161,7 @@ void NetsysNativeService::OnStart()
         return;
     }
     NETNATIVE_LOGI("Publish NetsysNativeService SUCCESS");
+    MarkBooteventReady();
     state_ = ServiceRunningState::STATE_RUNNING;
     NETNATIVE_LOGI("start listener");
     manager_->StartListener();
@@ -166,6 +169,14 @@ void NetsysNativeService::OnStart()
     bpfNetFirewall_->StartListener();
 #endif
     NETNATIVE_LOGI("start listener end on start end");
+}
+
+void NetsysNativeService::MarkBooteventReady()
+{
+    if (!system::GetBoolParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, false)) {
+        bool setRet = system::SetParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, "true");
+        NETNATIVE_LOGI("Set bootevent.netsysnative.ready ret: %{public}d", setRet);
+    }
 }
 
 void NetsysNativeService::OnStop()
