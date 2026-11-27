@@ -4310,7 +4310,7 @@ std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::G
         }
         preferCellularFile.close();
     } else {
-        NETMGR_LOG_E("open prefer cellular url file failure.");
+        NETMGR_LOG_I("open prefer cellular url file failure.");
     }
     return {legacyCellularRegexList, currentCellularRegexList};
 }
