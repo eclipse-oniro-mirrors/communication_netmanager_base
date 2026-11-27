@@ -53,14 +53,26 @@ public:
     {
         (void)ipType;
         addCommands_.push_back(command);
-        // a successful -A simulates the kernel accepting the rule: the post-add dump shows the
-        // narrow rule the way `iptables -S` expands it; -D commands are not faked
-        if (addResult_ == NetManagerStandard::NETMANAGER_SUCCESS &&
-            command.find("-A PREROUTING") != std::string::npos) {
-            dumpResult_ =
-                "-A PREROUTING -p tcp -m tcp --dport 1723 -m addrtype ! --dst-type LOCAL -j CT --helper pptp\n";
+        int32_t result = addResult_;
+        // addResults_ scripts the outcome of each add in order (e.g. the narrow add fails and
+        // the broad one succeeds); without a scripted outcome addResult_ applies
+        if (!addResults_.empty()) {
+            result = addResults_.front();
+            addResults_.erase(addResults_.begin());
         }
-        return addResult_;
+        // a successful -A simulates the kernel accepting the rule: the post-add dump shows the
+        // rule the way `iptables -S` expands it, the narrow one when the command carries the
+        // addrtype match and the broad one otherwise; -D commands are not faked
+        if (result == NetManagerStandard::NETMANAGER_SUCCESS &&
+            command.find("-A PREROUTING") != std::string::npos) {
+            if (command.find("-m addrtype") != std::string::npos) {
+                dumpResult_ =
+                    "-A PREROUTING -p tcp -m tcp --dport 1723 -m addrtype ! --dst-type LOCAL -j CT --helper pptp\n";
+            } else {
+                dumpResult_ = "-A PREROUTING -p tcp -m tcp --dport 1723 -j CT --helper pptp\n";
+            }
+        }
+        return result;
     }
 
     std::string RunCommandForResSync(const IpType &ipType, const std::string &command) override
@@ -72,6 +84,7 @@ public:
 
     std::string dumpResult_;
     int32_t addResult_ = NetManagerStandard::NETMANAGER_SUCCESS;
+    std::vector<int32_t> addResults_;
     int32_t submitResult_ = NetManagerStandard::NETMANAGER_SUCCESS;
     int32_t submitCount_ = 0;
     std::vector<std::string> dumpCommands_;
@@ -126,9 +139,8 @@ HWTEST_F(SharingManagerTest, InitPptpHelperRuleAlreadyExists, TestSize.Level1)
 HWTEST_F(SharingManagerTest, InitPptpHelperRuleAddsOnce, TestSize.Level1)
 {
     auto wrapper = std::make_shared<FakeIptablesWrapper>();
-    // the dump contains the old broad rule (no addrtype narrowing), so the narrowed rule is absent
-    // and must be added exactly once even though InitPptpHelperRule is called twice
-    wrapper->dumpResult_ = "-A PREROUTING -p tcp -m tcp --dport 1723 -j CT --helper pptp\n";
+    // the dump has no 1723 rule at all, so the narrow rule is absent and must be added exactly
+    // once even though InitPptpHelperRule is called twice
     SharingManager sharingManager(wrapper);
     ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
     ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
@@ -141,6 +153,42 @@ HWTEST_F(SharingManagerTest, InitPptpHelperRuleAddsOnce, TestSize.Level1)
     // the addrtype match must be explicit, --dst-type alone is rejected by iptables
     EXPECT_NE(addCmd.find("-m addrtype ! --dst-type LOCAL"), std::string::npos);
     EXPECT_NE(addCmd.find("-j CT --helper pptp"), std::string::npos);
+}
+
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleAcceptsExistingBroadRule, TestSize.Level1)
+{
+    auto wrapper = std::make_shared<FakeIptablesWrapper>();
+    // a broad rule left by an earlier run on a kernel without xt_addrtype: the restart must
+    // accept it instead of stacking a duplicate on top
+    wrapper->dumpResult_ = "-A PREROUTING -p tcp -m tcp --dport 1723 -j CT --helper pptp\n";
+    SharingManager sharingManager(wrapper);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(wrapper->submitCount_, 1);
+    EXPECT_EQ(wrapper->dumpCommands_.size(), 1U);
+    EXPECT_TRUE(wrapper->addCommands_.empty());
+}
+
+HWTEST_F(SharingManagerTest, InitPptpHelperRuleFallsBackToBroadRule, TestSize.Level1)
+{
+    auto wrapper = std::make_shared<FakeIptablesWrapper>();
+    // the kernel has no xt_addrtype module: the narrow add fails and the task must fall back
+    // to the broad rule
+    wrapper->addResults_ = {NetManagerStandard::NETMANAGER_ERROR, NetManagerStandard::NETMANAGER_SUCCESS};
+    SharingManager sharingManager(wrapper);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(wrapper->submitCount_, 1);
+    ASSERT_EQ(wrapper->addCommands_.size(), 2U);
+    // the narrow rule is attempted first and must carry the explicit addrtype match
+    EXPECT_NE(wrapper->addCommands_.front().find("-m addrtype ! --dst-type LOCAL"), std::string::npos);
+    // the second add is the broad fallback: same port and target, no addrtype match
+    EXPECT_EQ(wrapper->addCommands_.back().find("-m addrtype"), std::string::npos);
+    EXPECT_NE(wrapper->addCommands_.back().find("--dport 1723"), std::string::npos);
+    EXPECT_NE(wrapper->addCommands_.back().find("-j CT --helper pptp"), std::string::npos);
+    // the pre-check dump plus the fresh dump that verifies the broad rule landed
+    EXPECT_EQ(wrapper->dumpCommands_.size(), 2U);
+    EXPECT_NE(wrapper->dumpResult_.find("--dport 1723"), std::string::npos);
+    EXPECT_NE(wrapper->dumpResult_.find("-j CT --helper pptp"), std::string::npos);
+    EXPECT_EQ(wrapper->dumpResult_.find("-m addrtype"), std::string::npos);
 }
 
 HWTEST_F(SharingManagerTest, InitPptpHelperRuleNullWrapper, TestSize.Level1)

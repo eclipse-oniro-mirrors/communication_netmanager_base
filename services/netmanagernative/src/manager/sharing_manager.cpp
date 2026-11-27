@@ -92,9 +92,11 @@ constexpr const char *CMD_COMMIT = "COMMIT";
 // The rule is narrowed to the forwarding path via the addrtype match, which must be explicit
 // (-m addrtype ! --dst-type LOCAL) because --dst-type belongs to the addrtype extension and is
 // rejected by iptables without it: a pptp control connection that is local-destined on this
-// device must not be bound to the conntrack helper, only the forwarded one does. The add rule
-// and the idempotency match are built from the very same tokens, so a text change to the rule
-// cannot silently break the match and stack a duplicate rule.
+// device must not be bound to the conntrack helper, only the forwarded one does. On a kernel
+// without the xt_addrtype module the narrow rule cannot be installed at all, so the task falls
+// back to the broad rule (PptpHelperRuleAddBroad) after a warning. The add rule and the
+// idempotency match are built from the very same tokens, so a text change to the rule cannot
+// silently break the match and stack a duplicate rule.
 constexpr const char *PPTP_HELPER_RULE_DUMP = "-t raw -S PREROUTING";
 constexpr const char *PPTP_HELPER_RULE_PORT = "--dport 1723";
 constexpr const char *PPTP_HELPER_RULE_ADDRTYPE = "-m addrtype ! --dst-type LOCAL";
@@ -106,17 +108,30 @@ std::string PptpHelperRuleAdd()
         PPTP_HELPER_RULE_ADDRTYPE + " " + PPTP_HELPER_RULE_TARGET;
 }
 
-// iptables -S expands the rule to " -p tcp -m tcp --dport 1723 -m addrtype ! --dst-type LOCAL
+// Broad fallback for kernels without the xt_addrtype module: the narrow rule is rejected there
+// with "Extension addrtype revision 0 not supported". The broad rule still lives in raw
+// PREROUTING, so it only sees inbound traffic, and binding the PPTP helper to a local-destined
+// 1723 connection is harmless on this device. It is not as narrow as the addrtype rule, which
+// is why the addrtype rule stays the primary one.
+std::string PptpHelperRuleAddBroad()
+{
+    return std::string("-t raw -A PREROUTING -p tcp ") + PPTP_HELPER_RULE_PORT + " " +
+        PPTP_HELPER_RULE_TARGET;
+}
+
+// iptables -S expands the narrow rule to " -p tcp -m tcp --dport 1723 -m addrtype
+// ! --dst-type LOCAL -j CT --helper pptp" and the broad rule to " -p tcp -m tcp --dport 1723
 // -j CT --helper pptp", so the check must look for the tokens per line instead of one substring
-// with the port and the addrtype adjacent.
-bool HasPptpHelperRule(const std::string &dump)
+// with the port and the match adjacent. requireAddrtype selects the narrow rule; without it the
+// check also accepts the broad fallback, so an existing broad rule is never stacked again.
+bool HasPptpHelperRule(const std::string &dump, bool requireAddrtype)
 {
     std::istringstream stream(dump);
     std::string line;
     while (std::getline(stream, line)) {
         if (line.find(PPTP_HELPER_RULE_PORT) != std::string::npos &&
-            line.find(PPTP_HELPER_RULE_ADDRTYPE) != std::string::npos &&
-            line.find(PPTP_HELPER_RULE_TARGET) != std::string::npos) {
+            line.find(PPTP_HELPER_RULE_TARGET) != std::string::npos &&
+            (!requireAddrtype || line.find(PPTP_HELPER_RULE_ADDRTYPE) != std::string::npos)) {
             return true;
         }
     }
@@ -229,26 +244,50 @@ int32_t SharingManager::InitPptpHelperRule()
             return;
         }
         pptpHelperRuleResult_ = wrapper->SubmitTask([wrapper]() {
-            // the rule survives a process restart, so it must not be added twice
+            // the rule survives a process restart, so it must not be added twice; an existing
+            // narrow or a broad fallback rule both count as present
             std::string dump = wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
-            if (HasPptpHelperRule(dump)) {
+            if (HasPptpHelperRule(dump, true)) {
                 NETNATIVE_LOGI("InitPptpHelperRule pptp helper rule already exists");
                 return;
             }
-            if (wrapper->RunCommandSync(IPTYPE_IPV4, PptpHelperRuleAdd()) !=
-                NetManagerStandard::NETMANAGER_SUCCESS) {
-                NETNATIVE_LOGE("InitPptpHelperRule add pptp helper rule failed");
+            if (HasPptpHelperRule(dump, false)) {
+                NETNATIVE_LOGI("InitPptpHelperRule pptp helper broad rule already exists");
                 return;
             }
-            // the add is only believed after a fresh dump shows the rule, so an exec that failed
-            // but reported success cannot pass the idempotency check on the next startup
+            // the narrow rule is the primary one: installing it also proves the kernel has the
+            // xt_addrtype module the broad fallback is meant for
+            if (wrapper->RunCommandSync(IPTYPE_IPV4, PptpHelperRuleAdd()) ==
+                NetManagerStandard::NETMANAGER_SUCCESS) {
+                // the add is only believed after a fresh dump shows the rule, so an exec that
+                // failed but reported success cannot pass the idempotency check on the next
+                // startup
+                std::string verifyDump =
+                    wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
+                if (HasPptpHelperRule(verifyDump, true)) {
+                    NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");
+                    return;
+                }
+                NETNATIVE_LOGW(
+                    "InitPptpHelperRule pptp helper narrow rule not found after add, "
+                    "fall back to the broad rule");
+            } else {
+                NETNATIVE_LOGW(
+                    "InitPptpHelperRule add pptp helper narrow rule failed, "
+                    "fall back to the broad rule");
+            }
+            if (wrapper->RunCommandSync(IPTYPE_IPV4, PptpHelperRuleAddBroad()) !=
+                NetManagerStandard::NETMANAGER_SUCCESS) {
+                NETNATIVE_LOGE("InitPptpHelperRule add pptp helper broad rule failed");
+                return;
+            }
             std::string verifyDump =
                 wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
-            if (!HasPptpHelperRule(verifyDump)) {
-                NETNATIVE_LOGE("InitPptpHelperRule pptp helper rule not found after add");
+            if (!HasPptpHelperRule(verifyDump, false)) {
+                NETNATIVE_LOGE("InitPptpHelperRule pptp helper broad rule not found after add");
                 return;
             }
-            NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");
+            NETNATIVE_LOGI("InitPptpHelperRule add pptp helper broad rule done");
         });
         if (pptpHelperRuleResult_ != NetManagerStandard::NETMANAGER_SUCCESS) {
             NETNATIVE_LOGE("InitPptpHelperRule submit pptp helper task failed");
