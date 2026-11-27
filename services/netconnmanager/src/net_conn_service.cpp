@@ -3815,7 +3815,7 @@ void NetConnService::OnRemoveSystemAbility(int32_t systemAbilityId, const std::s
     NETMGR_LOG_I("OnRemoveSystemAbility systemAbilityId[%{public}d]", systemAbilityId);
     if (systemAbilityId == COMM_NETSYS_NATIVE_SYS_ABILITY_ID) {
         hasSARemoved_ = true;
-            } else if (systemAbilityId == COMMON_EVENT_SERVICE_ID) {
+    } else if (systemAbilityId == COMMON_EVENT_SERVICE_ID) {
         auto resetAndRearm = [](NetConnService &srv) {
             srv.preferCellularSubscriberPtr_ = nullptr;
             srv.preferCellularSubscribeRetryCount_ = 0;
