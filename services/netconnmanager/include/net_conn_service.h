@@ -603,7 +603,7 @@ private:
     void OnNetSysRestart();
 
     bool IsSupplierMatchRequestAndNetwork(sptr<NetSupplier> ns);
-    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegex(const std::string &filePath = "");
     bool IsValidDecValue(const std::string &inputValue);
     int32_t GetDelayNotifyTime();
     int32_t NetDetectionForDnsHealthSync(int32_t netId, bool dnsHealthSuccess);
@@ -658,6 +658,13 @@ private:
     uint32_t GetDefaultNetSupplierId();
     void RegisterAppStateAware();
     bool IsInPreferredList(const std::string& hostName, const std::vector<std::string> &Regexlist);
+    void SubscribePreferCellularCfgUpdate();
+    void SchedulePreferCellularSubscribeRetry();
+    void DoPreferCellularSubscribeRetry();
+    void HandlePreferCellularCfgUpdate(const std::string &type, const std::string &subtype);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegexFromCache();
+    bool CopyCloudPushRegexFile();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> MergePreferredRegex();
 
 private:
     enum ServiceRunningState {
@@ -807,6 +814,11 @@ private:
     std::mutex dataShareMutexWait;
     std::condition_variable dataShareWait;
     std::shared_ptr<NetConnListener> subscriberPtr_ = nullptr;
+    std::shared_ptr<NetConnListener> preferCellularSubscriberPtr_ = nullptr;
+    int32_t preferCellularSubscribeRetryCount_ = 0;
+    std::mutex preferredRegexMutex_;
+    std::tuple<std::vector<std::string>, std::vector<std::string>> preferredRegexLists_;
+    bool isPreferredRegexLoaded_ = false;
     bool isScreenOn_ = true;
     int32_t dualStackProbeTime_ = 0;
     std::function<bool(const NetRequest &)> controlFunc_;
