@@ -3883,7 +3883,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_WithSpecifiedPath,
         "stripped\r\tlegacy\tline\r\n"
         "#####a#####\n"
         "##########\n";
-    EXPECT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
+    ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
     auto service = std::make_shared<NetConnService>();
     auto lists = service->GetPreferredRegex(TEST_TEMP_REGEX_PATH);
     const auto &legacy = std::get<0>(lists);
