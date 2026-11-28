@@ -4181,7 +4181,7 @@ int32_t NetConnService::IsPreferCellularUrl(const std::string& url, PreferCellul
 
 std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::GetPreferredRegexFromCache()
 {
-    std::lock_guard<std::mutex> lock(preferredRegexMutex_);
+    std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
     if (!isPreferredRegexLoaded_) {
         preferredRegexLists_ = MergePreferredRegex();
         isPreferredRegexLoaded_ = true;
@@ -4198,7 +4198,7 @@ void NetConnService::HandlePreferCellularCfgUpdate(const std::string &type, cons
     }
     NETMGR_LOG_I("receive prefer cellular cfg update event, type:%{public}s, subtype:%{public}s", type.c_str(),
         subtype.c_str());
-    std::lock_guard<std::mutex> lock(preferredRegexMutex_);
+    std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
     preferredRegexLists_ = MergePreferredRegex();
     isPreferredRegexLoaded_ = true;
 }
