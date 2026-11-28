@@ -114,6 +114,7 @@ constexpr const char *PREFER_CELLULAR_REGEX_CLOUD_PUSH_PATH =
     "prefer_cellular_regex_list.txt";
 constexpr const char *PREFER_CELLULAR_REGEX_CLOUD_PUSH_COPY_PATH =
     "/data/service/el1/public/netmanager/prefer_cellular_regex_push_list.txt";
+constexpr std::streamsize PREFER_CELLULAR_REGEX_COPY_BUF_SIZE = 4096;
 constexpr const char *DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_UPDATED";
 constexpr const char *RECEIVE_UPDATE_PERMISSION = "ohos.permission.RECEIVE_UPDATE_MESSAGE";
 constexpr const char *PREFER_CELLULAR_EVENT_PARAM_TYPE = "type";
@@ -3817,6 +3818,7 @@ void NetConnService::OnRemoveSystemAbility(int32_t systemAbilityId, const std::s
         hasSARemoved_ = true;
     } else if (systemAbilityId == COMMON_EVENT_SERVICE_ID) {
         auto resetAndRearm = [](NetConnService &srv) {
+            std::lock_guard<ffrt::recursive_mutex> lock(srv.preferCellularMutex_);
             srv.preferCellularSubscriberPtr_ = nullptr;
             srv.preferCellularSubscribeRetryCount_ = 0;
             srv.SchedulePreferCellularSubscribeRetry();
@@ -3917,6 +3919,7 @@ void NetConnService::SubscribeCommonEvent()
 
 void NetConnService::SubscribePreferCellularCfgUpdate()
 {
+    std::lock_guard<ffrt::recursive_mutex> lock(preferCellularMutex_);
     if (preferCellularSubscriberPtr_ != nullptr) {
         NETMGR_LOG_E("prefer cellular cfg update event already subscribed.");
         return;
@@ -3943,6 +3946,7 @@ void NetConnService::SubscribePreferCellularCfgUpdate()
 
 void NetConnService::SchedulePreferCellularSubscribeRetry()
 {
+    std::lock_guard<ffrt::recursive_mutex> lock(preferCellularMutex_);
     if (preferCellularSubscriberPtr_ != nullptr) {
         return;
     }
@@ -3966,6 +3970,7 @@ void NetConnService::SchedulePreferCellularSubscribeRetry()
 
 void NetConnService::DoPreferCellularSubscribeRetry()
 {
+    std::lock_guard<ffrt::recursive_mutex> lock(preferCellularMutex_);
     if (preferCellularSubscriberPtr_ != nullptr) {
         return;
     }
@@ -4217,10 +4222,9 @@ bool NetConnService::CopyCloudPushRegexFile()
         (void)close(dstFd);
         return false;
     }
-    constexpr std::streamsize copyBufSize = 4096;
-    char copyBuf[copyBufSize];
+    char copyBuf[PREFER_CELLULAR_REGEX_COPY_BUF_SIZE] = {0};
     bool copyOk = true;
-    while (srcFile.read(copyBuf, copyBufSize) || srcFile.gcount() > 0) {
+    while (srcFile.read(copyBuf, PREFER_CELLULAR_REGEX_COPY_BUF_SIZE) || srcFile.gcount() > 0) {
         size_t toWrite = static_cast<size_t>(srcFile.gcount());
         if (fwrite(copyBuf, 1, toWrite, dstFile) < toWrite) {
             copyOk = false;
@@ -4229,9 +4233,10 @@ bool NetConnService::CopyCloudPushRegexFile()
     }
     srcFile.close();
     int flushRet = fflush(dstFile);
-    (void)fclose(dstFile);
-    if (flushRet != 0 || !copyOk) {
-        NETMGR_LOG_E("copy cloud push prefer cellular url file failure.");
+    int closeRet = fclose(dstFile);
+    if (flushRet != 0 || closeRet != 0 || !copyOk) {
+        NETMGR_LOG_E("copy cloud push prefer cellular url file failure, flushRet:%{public}d, closeRet:%{public}d",
+                     flushRet, closeRet);
         return false;
     }
     return true;
