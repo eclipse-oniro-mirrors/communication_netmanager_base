@@ -816,7 +816,8 @@ private:
     std::shared_ptr<NetConnListener> subscriberPtr_ = nullptr;
     std::shared_ptr<NetConnListener> preferCellularSubscriberPtr_ = nullptr;
     int32_t preferCellularSubscribeRetryCount_ = 0;
-    std::mutex preferredRegexMutex_;
+    ffrt::recursive_mutex preferCellularMutex_;
+    ffrt::mutex preferredRegexMutex_;
     std::tuple<std::vector<std::string>, std::vector<std::string>> preferredRegexLists_;
     bool isPreferredRegexLoaded_ = false;
     bool isScreenOn_ = true;
