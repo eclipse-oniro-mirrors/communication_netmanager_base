@@ -114,6 +114,7 @@ public:
 private:
     int32_t ExecuteCommand(const std::string &command);
     void ExecuteCommandForRes(const std::string &command);
+    void ExecuteCommandForResWithOutput(const std::string &command, std::string &out);
     void ExecuteCommandForTraffic(const std::string &command);
     void ExecuteRestoreCommand(const std::string &restoreCmd, const std::string &command);
 private:

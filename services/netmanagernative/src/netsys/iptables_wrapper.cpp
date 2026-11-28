@@ -73,10 +73,15 @@ int32_t IptablesWrapper::ExecuteCommand(const std::string &command)
 
 void IptablesWrapper::ExecuteCommandForRes(const std::string &command)
 {
+    ExecuteCommandForResWithOutput(command, result_);
+}
+
+void IptablesWrapper::ExecuteCommandForResWithOutput(const std::string &command, std::string &out)
+{
     std::string cmdWithWait = command + " -w 5 ";
     NETNATIVE_LOGI("ExecuteCommandForRes %{public}s", CommonUtils::AnonymousIpInStr(cmdWithWait).c_str());
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), IPTABLES_PROCESS_PRIORITY);
-    if (CommonUtils::ForkExec(cmdWithWait, &result_) == NETMANAGER_ERROR) {
+    if (CommonUtils::ForkExec(cmdWithWait, &out) == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("run exec faild");
     }
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), DEFAULT_PROCESS_PRIORITY);
@@ -205,18 +210,18 @@ std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::s
 std::string IptablesWrapper::RunCommandForResSync(const IpType &ipType, const std::string &command)
 {
     NETNATIVE_LOGI("IptablesWrapper::RunCommandForResSync, ipType:%{public}d", ipType);
-    result_.clear();
+    std::string result;
     if (isIptablesSystemAccess_ && (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6)) {
         std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
-        ExecuteCommandForRes(cmd);
+        ExecuteCommandForResWithOutput(cmd, result);
     }
 
     if (isIp6tablesSystemAccess_ && (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6)) {
         std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
-        ExecuteCommandForRes(cmd);
+        ExecuteCommandForResWithOutput(cmd, result);
     }
 
-    return result_;
+    return result;
 }
 
 int32_t IptablesWrapper::RunMutipleCommands(const IpType &ipType, const std::vector<std::string> &commands)

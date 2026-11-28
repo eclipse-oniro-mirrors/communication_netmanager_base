@@ -165,8 +165,10 @@ HWTEST_F(IptablesWrapperTest, RunCommandSyncTest001, TestSize.Level1)
 HWTEST_F(IptablesWrapperTest, RunCommandForResSyncTest001, TestSize.Level1)
 {
     std::shared_ptr<IptablesWrapper> wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    wrapper->result_ = "stale-result";
     std::string ret = wrapper->RunCommandForResSync(IpType::IPTYPE_IPV4, "-L -n");
-    EXPECT_EQ(ret, wrapper->result_);
+    EXPECT_EQ(wrapper->result_, "stale-result");
+    EXPECT_NE(ret, "stale-result");
 }
 } // namespace NetsysNative
 } // namespace OHOS
