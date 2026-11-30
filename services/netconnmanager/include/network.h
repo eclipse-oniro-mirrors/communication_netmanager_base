@@ -52,11 +52,12 @@ public:
     std::string GetIdent() const;
     HttpProxy GetHttpProxy() const;
     bool UpdateIpAddrs(const NetLinkInfo &newNetLinkInfo);
-    void HandleUpdateIpAddrs(const NetLinkInfo &newNetLinkInfo);
-    void UpdateInterfaces(const NetLinkInfo &newNetLinkInfo);
-    void UpdateRoutes(const NetLinkInfo &newNetLinkInfo);
-    void UpdateDns(const NetLinkInfo &netLinkInfo);
-    void UpdateMtu(const NetLinkInfo &netLinkInfo);
+    bool UpdateIpAddrs(const NetLinkInfo &newNetLinkInfo, bool &updateSuccess);
+    bool HandleUpdateIpAddrs(const NetLinkInfo &newNetLinkInfo);
+    bool UpdateInterfaces(const NetLinkInfo &newNetLinkInfo);
+    bool UpdateRoutes(const NetLinkInfo &newNetLinkInfo);
+    bool UpdateDns(const NetLinkInfo &netLinkInfo);
+    bool UpdateMtu(const NetLinkInfo &netLinkInfo);
     void UpdateTcpBufferSize(const NetLinkInfo &netLinkInfo);
     void UpdateStatsCached(const NetLinkInfo &netLinkInfo);
     void UpdateNetLinkInfoLinkType(const NetLinkInfo &netLinkInfo);
@@ -108,11 +109,17 @@ private:
     bool IsNat464Prefered(const NetLinkInfo &netLinkInfoBck);
     void StopNat464Service();
     void UpdateNat464Service();
-    void RemoveRouteByFamily(INetAddr::IpType addrFamily);
+    bool RemoveRouteByFamily(INetAddr::IpType addrFamily);
     bool IsAddressValid(const Route &route);
+    bool HasRemovedAddress(const NetLinkInfo &oldLinkInfo, const NetLinkInfo &newLinkInfo, int32_t family) const;
+    bool NeedRestoreRoute(const Route &route, bool restoreIpv4Routes, bool restoreIpv6Routes) const;
+    bool RestoreVpnRoute(const Route &route);
+    bool RemoveOldRoute(const Route &route);
+    bool UpdateOldRoutes(const NetLinkInfo &oldLinkInfo, const NetLinkInfo &newLinkInfo,
+        bool restoreIpv4Routes, bool restoreIpv6Routes);
     void ReleaseRouteList(NetLinkInfo &netLinkInfoBck);
-    void UpdateNewRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
-    void BatchUpdateRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
+    bool UpdateNewRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
+    bool BatchUpdateRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
 
 private:
     int32_t netId_ = 0;

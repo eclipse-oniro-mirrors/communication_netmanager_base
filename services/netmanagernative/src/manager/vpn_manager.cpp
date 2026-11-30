@@ -190,6 +190,10 @@ int32_t VpnManager::SetVpnAddress(const std::string &ifName, const std::string &
 
 int32_t VpnManager::SendNetlinkAddress(int ifindex, int family, const char* addrbuf, int prefix)
 {
+    if (addrbuf == nullptr || (family != AF_INET && family != AF_INET6)) {
+        NETNATIVE_LOGE("Invalid address or family: %{public}d", family);
+        return NETMANAGER_ERROR;
+    }
     if ((family == AF_INET && (prefix < 0 || prefix > IPV4_LEN)) ||
         (family == AF_INET6 && (prefix < 0 || prefix > IPV6_LEN))) {
         NETNATIVE_LOGE("Invalid prefix length: %{public}d", prefix);
@@ -216,7 +220,11 @@ int32_t VpnManager::SendNetlinkAddress(int ifindex, int family, const char* addr
         return NETMANAGER_ERROR;
     }
 
-    return nmd::SendNetlinkMsgToKernel(netMsg.GetNetLinkMessage(), 0);
+    int32_t result = nmd::SendNetlinkMsgToKernelWithAck(netMsg.GetNetLinkMessage());
+    if (result == NETMANAGER_SUCCESS || result == -EEXIST) {
+        return NETMANAGER_SUCCESS;
+    }
+    return result;
 }
 
 int32_t VpnManager::SetVpnUp()

@@ -15,6 +15,7 @@
 
 #include <arpa/inet.h>
 #include <asm/types.h>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -23,6 +24,7 @@
 #include <linux/rtnetlink.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -46,6 +48,7 @@ constexpr const uint32_t FAMILY_V4 = 1;
 constexpr const uint32_t FAMILY_V6 = 2;
 constexpr const char* ANCO_IFNAME = "anco";
 constexpr const char* RMNET_IFNAME = "rmnet";
+constexpr int32_t NETLINK_ACK_TIMEOUT_SECONDS = 1;
 
 static ssize_t SendMsgToKernel(struct nlmsghdr *msg, int32_t &kernelSocket)
 {
@@ -68,10 +71,13 @@ static ssize_t SendMsgToKernel(struct nlmsghdr *msg, int32_t &kernelSocket)
 
     ssize_t msgState = sendmsg(kernelSocket, &msgHeader, 0);
     if (msgState == -1) {
+        int32_t error = errno;
         NETNATIVE_LOGE("[NetlinkSocket] msg can not be null ");
+        errno = error;
         return -1;
     } else if (msgState == 0) {
         NETNATIVE_LOGE("[NetlinkSocket] 0 bytes send.");
+        errno = EIO;
         return -1;
     }
     NETNATIVE_LOG_D("[NetlinkSocket] msgState is %{public}zd", msgState);
@@ -103,6 +109,90 @@ int32_t SendNetlinkMsgToKernel(struct nlmsghdr *msg, uint32_t table, bool needAc
     }
     close(kernelSocket);
     return static_cast<int32_t>(msgState);
+}
+
+static int32_t ParseNetlinkAck(const void *buffer, ssize_t readLength, uint32_t expectedSeq)
+{
+    if (buffer == nullptr || readLength == 0) {
+        NETNATIVE_LOGE("[NetlinkSocket] empty ACK received");
+        return -ENODATA;
+    }
+
+    uint32_t remaining = static_cast<uint32_t>(readLength);
+    for (nlmsghdr *header = reinterpret_cast<nlmsghdr *>(const_cast<void *>(buffer)); NLMSG_OK(header, remaining);
+         header = NLMSG_NEXT(header, remaining)) {
+        if (header->nlmsg_seq != expectedSeq) {
+            continue;
+        }
+        if (header->nlmsg_type != NLMSG_ERROR) {
+            NETNATIVE_LOGE("[NetlinkSocket] unexpected ACK type: %{public}u", header->nlmsg_type);
+            return -EPROTO;
+        }
+        if (header->nlmsg_len < NLMSG_LENGTH(sizeof(nlmsgerr))) {
+            NETNATIVE_LOGE("[NetlinkSocket] invalid ACK length: %{public}u", header->nlmsg_len);
+            return -EPROTO;
+        }
+        nlmsgerr *error = reinterpret_cast<nlmsgerr *>(NLMSG_DATA(header));
+        if (error->error != 0) {
+            NETNATIVE_LOGE("[NetlinkSocket] kernel rejected message: %{public}d", error->error);
+        }
+        return error->error;
+    }
+    NETNATIVE_LOGE("[NetlinkSocket] matching ACK not found");
+    return -EPROTO;
+}
+
+static int32_t ReceiveNetlinkAck(int32_t kernelSocket, uint32_t expectedSeq)
+{
+    char readBuffer[KERNEL_BUFFER_SIZE] = {0};
+    ssize_t readLength;
+    do {
+        readLength = recv(kernelSocket, readBuffer, sizeof(readBuffer), 0);
+    } while (readLength < 0 && errno == EINTR);
+    if (readLength < 0) {
+        int32_t error = -errno;
+        NETNATIVE_LOGE("[NetlinkSocket] receive ACK failed: %{public}d", errno);
+        return error;
+    }
+    return ParseNetlinkAck(readBuffer, readLength, expectedSeq);
+}
+
+#if defined(NETMANAGER_TEST) || defined(GTEST_API_)
+int32_t ParseNetlinkAckForTest(const void *buffer, ssize_t length, uint32_t expectedSeq)
+{
+    return ParseNetlinkAck(buffer, length, expectedSeq);
+}
+#endif
+
+int32_t SendNetlinkMsgToKernelWithAck(struct nlmsghdr *msg)
+{
+    if (msg == nullptr || (msg->nlmsg_flags & NLM_F_ACK) == 0) {
+        NETNATIVE_LOGE("[NetlinkSocket] invalid message for ACK send");
+        return -EINVAL;
+    }
+    int32_t kernelSocket = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    if (kernelSocket == -1) {
+        int32_t error = -errno;
+        NETNATIVE_LOGE("[NetlinkSocket] create ACK socket failed: %{public}d", errno);
+        return error;
+    }
+
+    timeval timeout = {NETLINK_ACK_TIMEOUT_SECONDS, 0};
+    if (setsockopt(kernelSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
+        int32_t error = -errno;
+        NETNATIVE_LOGE("[NetlinkSocket] set ACK timeout failed: %{public}d", errno);
+        close(kernelSocket);
+        return error;
+    }
+
+    if (SendMsgToKernel(msg, kernelSocket) <= 0) {
+        int32_t error = errno == 0 ? -EIO : -errno;
+        close(kernelSocket);
+        return error;
+    }
+    int32_t result = ReceiveNetlinkAck(kernelSocket, msg->nlmsg_seq);
+    close(kernelSocket);
+    return result;
 }
 
 int32_t SendNetlinkMsgsToKernel(std::vector<NetlinkMsg> &msgs)

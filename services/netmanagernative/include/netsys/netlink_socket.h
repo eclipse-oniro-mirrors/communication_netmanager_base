@@ -41,6 +41,24 @@ constexpr uint32_t LOCAL_PRIORITY = 32767;
 int32_t SendNetlinkMsgToKernel(nlmsghdr *msg, uint32_t table = 0, bool needAck = false);
 
 /**
+ * Send a netlink message to kernel and wait for its ACK.
+ *
+ * This API is intended for callers that must distinguish a successful send
+ * from a kernel-side operation failure. It does not change the historical
+ * return semantics of SendNetlinkMsgToKernel.
+ *
+ * @param msg nlmsghdr struct, NLM_F_ACK must be set
+ * @return Returns 0 when the kernel acknowledges success, otherwise returns
+ *         a negative errno value
+ */
+int32_t SendNetlinkMsgToKernelWithAck(nlmsghdr *msg);
+
+#if defined(NETMANAGER_TEST) || defined(GTEST_API_)
+/** Test-only entry for validating netlink ACK parsing without kernel I/O. */
+int32_t ParseNetlinkAckForTest(const void *buffer, ssize_t length, uint32_t expectedSeq);
+#endif
+
+/**
  * Clear route or rule configure
  *
  * @param clearThing Decide to clear route or rule. Must be one of RTM_GETRULE/RTM_GETROUTE

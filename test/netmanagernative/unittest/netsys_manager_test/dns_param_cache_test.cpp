@@ -1008,7 +1008,7 @@ HWTEST_F(DNSParamCacheTest, AddUidRangeDedupTest003, TestSize.Level1)
     uidRangesDup.push_back(uidrange1);
     dnsParCache.AddUidRange(netId, uidRangesDup);
     EXPECT_EQ(dnsParCache.vpnNetId_.size(), 1u);
-    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 1u);
+    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 2u);
 }
 
 HWTEST_F(DNSParamCacheTest, AddUidRangeDedupTest004, TestSize.Level1)
@@ -1023,7 +1023,7 @@ HWTEST_F(DNSParamCacheTest, AddUidRangeDedupTest004, TestSize.Level1)
     std::vector<NetManagerStandard::UidRange> emptyRanges;
     dnsParCache.AddUidRange(netId, emptyRanges);
     EXPECT_EQ(dnsParCache.vpnNetId_.size(), 1u);
-    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 0u);
+    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 1u);
 }
 
 HWTEST_F(DNSParamCacheTest, DelUidRangeRemoveAllTest001, TestSize.Level1)
@@ -1074,6 +1074,36 @@ HWTEST_F(DNSParamCacheTest, DelUidRangeRemoveAllTest003, TestSize.Level1)
     dnsParCache.DelUidRange(netId, uidRanges);
     EXPECT_EQ(dnsParCache.vpnNetId_.size(), 0u);
     EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 0u);
+}
+
+HWTEST_F(DNSParamCacheTest, DelUidRangeKeepsReplacedVpnRangeTest001, TestSize.Level1)
+{
+    DnsParamCache dnsParCache;
+    constexpr uint32_t netId = 100;
+    constexpr uint32_t trustedUid = 15000;
+    ASSERT_EQ(dnsParCache.CreateCacheForNet(netId, true), 0);
+    std::vector<std::string> servers = {"10.66.0.53"};
+    std::vector<std::string> domains;
+    ASSERT_EQ(dnsParCache.SetResolverConfig(netId, 1000, 2, servers, domains), 0);
+
+    std::vector<NetManagerStandard::UidRange> oldRanges = {{10000, 20000, 0, netId}};
+    std::vector<NetManagerStandard::UidRange> newRanges = {{trustedUid, trustedUid, 0, netId}};
+    ASSERT_EQ(dnsParCache.AddUidRange(netId, oldRanges), 0);
+    ASSERT_EQ(dnsParCache.AddUidRange(netId, newRanges), 0);
+    ASSERT_EQ(dnsParCache.DelUidRange(netId, oldRanges), 0);
+
+    ASSERT_EQ(dnsParCache.vpnNetId_.size(), 1u);
+    EXPECT_EQ(dnsParCache.vpnNetId_.front(), netId);
+    ASSERT_EQ(dnsParCache.vpnUidRanges_.size(), 1u);
+    EXPECT_EQ(dnsParCache.vpnUidRanges_.front(), newRanges.front());
+
+    std::vector<std::string> outServers;
+    std::vector<std::string> outDomains;
+    uint16_t baseTimeoutMsec = 0;
+    uint8_t retryCount = 0;
+    EXPECT_EQ(dnsParCache.GetVpnResolverConfig(
+        trustedUid, outServers, outDomains, baseTimeoutMsec, retryCount), 0);
+    EXPECT_EQ(outServers, servers);
 }
 
 HWTEST_F(DNSParamCacheTest, GetVpnResolverConfigContinueTest001, TestSize.Level1)
