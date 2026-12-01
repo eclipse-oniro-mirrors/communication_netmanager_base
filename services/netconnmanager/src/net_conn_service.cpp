@@ -4187,7 +4187,7 @@ bool NetConnService::IsInPreferredList(const std::string &hostName, const std::v
     });
 }
 
-int32_t NetConnService::IsPreferCellularUrl(const std::string& url, PreferCellularType& preferCellular)
+int32_t NetConnService::IsPreferCellularUrl(const std::string &url, PreferCellularType &preferCellular)
 {
     std::string hostName = CommonUtils::GetHostnameFromURL(url);
     auto snapshot = GetPreferredRegexFromCache();
