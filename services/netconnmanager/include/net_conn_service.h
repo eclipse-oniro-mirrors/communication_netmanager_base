@@ -21,6 +21,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <regex>
 #include <string>
 #include <vector>
 #include <thread>
@@ -658,13 +659,22 @@ private:
     NetBearType GetDefaultNetSupplierType();
     uint32_t GetDefaultNetSupplierId();
     void RegisterAppStateAware();
-    bool IsInPreferredList(const std::string& hostName, const std::vector<std::string> &Regexlist);
+    struct PreferredRegexSnapshot {
+        std::vector<std::regex> legacyRegex;
+        std::vector<std::regex> currentRegex;
+    };
+    bool IsInPreferredList(const std::string &hostName, const std::vector<std::regex> &regexList);
     void SubscribePreferCellularCfgUpdate();
     void SchedulePreferCellularSubscribeRetry();
     void DoPreferCellularSubscribeRetry();
     void HandlePreferCellularCfgUpdate(const std::string &type, const std::string &subtype);
-    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegexFromCache();
+    std::shared_ptr<const PreferredRegexSnapshot> GetPreferredRegexFromCache();
+    std::shared_ptr<const PreferredRegexSnapshot> BuildPreferredRegexSnapshot(
+        const std::tuple<std::vector<std::string>, std::vector<std::string>> &merged);
+    std::vector<std::regex> CompilePreferredRegexList(const std::vector<std::string> &patterns);
     bool CopyCloudPushRegexFile();
+    FILE *OpenCloudPushRegexSourceFile();
+    bool PersistPreferredRegexCopy(FILE *srcFile, FILE *dstFile);
     std::tuple<std::vector<std::string>, std::vector<std::string>> MergePreferredRegex();
 
 private:
@@ -819,8 +829,10 @@ private:
     int32_t preferCellularSubscribeRetryCount_ = 0;
     ffrt::recursive_mutex preferCellularMutex_;
     ffrt::mutex preferredRegexMutex_;
-    std::tuple<std::vector<std::string>, std::vector<std::string>> preferredRegexLists_;
-    bool isPreferredRegexLoaded_ = false;
+    ffrt::mutex preferredRegexCopyMutex_;
+    std::shared_ptr<const PreferredRegexSnapshot> preferredRegexSnapshot_ = nullptr;
+    std::string cloudPushRegexPath_;
+    std::string cloudPushRegexCopyPath_;
     bool isScreenOn_ = true;
     int32_t dualStackProbeTime_ = 0;
     std::function<bool(const NetRequest &)> controlFunc_;
