@@ -25,6 +25,7 @@
       "OHOS::NetManagerStandard::NetsysController::BandwidthRemoveIfaceQuota(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::BandwidthSetIfaceQuota(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, long)";
       "OHOS::NetManagerStandard::NetsysController::BandwidthSetIfaceQuota(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, long long)";
+      "OHOS::NetManagerStandard::NetsysController::ClearAdminDown(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::ClearDefaultNetWorkNetId()";
       "OHOS::NetManagerStandard::NetsysController::ClearFirewallAllRules()";
       "OHOS::NetManagerStandard::NetsysController::ClearFirewallRules(OHOS::NetManagerStandard::NetFirewallRuleType)";
@@ -56,6 +57,7 @@
       "OHOS::NetManagerStandard::NetsysController::FirewallSetUidsDeniedListChain(unsigned int, std::__h::vector<unsigned int, std::__h::allocator<unsigned int>> const&)";
       "OHOS::NetManagerStandard::NetsysController::FlushDnsCache(unsigned short)";
       "OHOS::NetManagerStandard::NetsysController::GetAddrInfo(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, AddrInfo const&, unsigned short, std::__h::vector<AddrInfo, std::__h::allocator<AddrInfo>>&)";
+      "OHOS::NetManagerStandard::NetsysController::GetAllInterfaceStatus(std::__h::vector<OHOS::NetManagerStandard::InterfaceAdminStatus, std::__h::allocator<OHOS::NetManagerStandard::InterfaceAdminStatus>>&)";
       "OHOS::NetManagerStandard::NetsysController::GetAllRxBytes()";
       "OHOS::NetManagerStandard::NetsysController::GetAllSimStatsInfo(std::__h::vector<OHOS::NetManagerStandard::NetStatsInfo, std::__h::allocator<OHOS::NetManagerStandard::NetStatsInfo>>&)";
       "OHOS::NetManagerStandard::NetsysController::GetAllStatsInfo(std::__h::vector<OHOS::NetManagerStandard::NetStatsInfo, std::__h::allocator<OHOS::NetManagerStandard::NetStatsInfo>>&)";
@@ -87,6 +89,8 @@
       "OHOS::NetManagerStandard::NetsysController::IpEnableForwarding(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::IpfwdAddInterfaceForward(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::IpfwdRemoveInterfaceForward(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
+      "OHOS::NetManagerStandard::NetsysController::IsAdminDown(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
+      "OHOS::NetManagerStandard::NetsysController::MarkAdminDown(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::NfqBindPf(OHOS::sptr<OHOS::NetManagerStandard::NfqCtx>&, unsigned short)";
       "OHOS::NetManagerStandard::NetsysController::NfqClose(OHOS::sptr<OHOS::NetManagerStandard::NfqCtx>&)";
       "OHOS::NetManagerStandard::NetsysController::NfqOpen()";
@@ -125,6 +129,7 @@
       "OHOS::NetManagerStandard::NetsysController::SetInterfaceDown(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::SetInterfaceMtu(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, int)";
       "OHOS::NetManagerStandard::NetsysController::SetInterfaceUp(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
+      "OHOS::NetManagerStandard::NetsysController::ForceSetUp(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::SetInternetPermission(unsigned int, unsigned char)";
       "OHOS::NetManagerStandard::NetsysController::SetIpCommandForRes(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>&)";
       "OHOS::NetManagerStandard::NetsysController::SetIptablesCommandForRes(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>&, OHOS::NetsysNative::IptablesType)";

@@ -29,6 +29,8 @@
 #include "i_net_diag_callback.h"
 #include "i_net_dns_result_callback.h"
 #include "net_conn_info.h"
+#include "net_interface_admin_status.h"
+#include "net_manager_constants.h"
 #include "net_stats_info.h"
 #include "netsys_controller_callback.h"
 #include "netsys_dns_report_callback.h"
@@ -172,12 +174,79 @@ public:
     virtual int32_t SetInterfaceDown(const std::string &iface) = 0;
 
     /**
+     * Query the admin state and link state of all interfaces
+     *
+     * @param statusList Output list of admin + link status for every interface
+     * @return Return the result of this action
+     */
+    virtual int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
+
+    /**
      * Turn on the device
      *
      * @param iface Network port device name
      * @return Return the result of this action
      */
     virtual int32_t SetInterfaceUp(const std::string &iface) = 0;
+
+    /**
+     * Mark the given interface as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     *
+     * Admin-down guard boundary (applies to Mark/Clear/IsAdminDown, ForceSetUp, and
+     * GetAllInterfaceStatus alike): the adminDown flag is a **process-local memory state**
+     * (kept in NetsysControllerServiceImpl::adminDownMap_), so it only gates calls that go
+     * through this in-process facade — NetsysController::SetInterfaceUp / SetInterfaceConfig
+     * — plus the stub-layer NetConnService::SetInterfaceUp path. Direct IPC callers that
+     * invoke netsysnative SA (1158) themselves, e.g. a Wi-Fi SA issuing its own SetInterfaceConfig,
+     * are **outside this guard** and will still bring the interface up regardless of the
+     * adminDownMap_ flag.
+     *
+     * The flag is auto-cleared on: (1) reboot, (2) USB unplug (interface removed from kernel),
+     * (3) any physical link-up event on that interface (kernel IFF_UP transitions).
+     */
+    virtual int32_t MarkAdminDown(const std::string &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
+
+    /**
+     * Clear the administrative down flag of the given interface
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    virtual int32_t ClearAdminDown(const std::string &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
+
+    /**
+     * Check whether the given interface is marked as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return true if administratively down, false otherwise
+     */
+    virtual bool IsAdminDown(const std::string &)
+    {
+        return false;
+    }
+
+    /**
+     * Turn on the device bypassing the admin-down guard; EDM recovery use only.
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    virtual int32_t ForceSetUp(const std::string &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
 
     /**
      * Clear the network interface ip address

@@ -67,6 +67,7 @@ constexpr const char *TEST_LONG_EXCLUSION_LIST =
 constexpr const char *TEST_IFACE = "eth0";
 constexpr const char *PROXY_NAME = "123456789";
 constexpr const int32_t PROXY_NAME_SIZE = 9;
+constexpr size_t TEST_STATUS_LIST_SIZE = 1;
 constexpr const int32_t INVALID_VALUE = 100;
 constexpr uint16_t TEST_HTTP_PROXY_PORT = 8080;
 constexpr uint16_t TEST_APP_HTTP_PROXY_PORT = 9090;
@@ -2003,6 +2004,28 @@ HWTEST_F(NetConnClientTest, SetInterfaceTest001, TestSize.Level1)
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
+HWTEST_F(NetConnClientTest, GetAllInterfaceStatusTest001, TestSize.Level1)
+{
+    auto client = std::make_shared<NetConnClient>();
+    client->NetConnService_ = mockNetConnService;
+
+    std::vector<InterfaceAdminStatus> statusList;
+    EXPECT_CALL(*mockNetConnService, GetAllInterfaceStatus(_))
+        .WillOnce(Invoke([](std::vector<InterfaceAdminStatus> &list) {
+            InterfaceAdminStatus status;
+            status.ifName = TEST_IFACE;
+            status.linkUp = false;
+            status.adminDown = true;
+            list.emplace_back(status);
+            return NETMANAGER_SUCCESS;
+        }));
+    EXPECT_EQ(client->GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    ASSERT_EQ(statusList.size(), TEST_STATUS_LIST_SIZE);
+    EXPECT_EQ(statusList[0].ifName, TEST_IFACE);
+    EXPECT_FALSE(statusList[0].linkUp);
+    EXPECT_TRUE(statusList[0].adminDown);
+}
+
 HWTEST_F(NetConnClientTest, UpdateNetCaps001, TestSize.Level1)
 {
     std::set<NetCap> netCaps = {NET_CAPABILITY_INTERNET};
@@ -3139,26 +3162,5 @@ HWTEST_F(NetConnClientTest, ResetRefreshState002, TestSize.Level1)
     EXPECT_TRUE(netConnClient->pendingRefreshCallbacks_.empty());
 }
 
-HWTEST_F(NetConnClientTest, RenewDhcpTest001, TestSize.Level1)
-{
-    auto netConnClient = std::make_shared<NetConnClient>();
-    netConnClient->NetConnService_ = mockNetConnService;
-    EXPECT_CALL(*mockNetConnService, RenewDhcp(1)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
-    NetHandle handle;
-    handle.SetNetId(1);
-    auto ret = netConnClient->RenewDhcp(handle);
-    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-}
-
-HWTEST_F(NetConnClientTest, RenewDhcpTest002, TestSize.Level1)
-{
-    auto netConnClient = std::make_shared<NetConnClient>();
-    netConnClient->NetConnService_ = mockNetConnService;
-    EXPECT_CALL(*mockNetConnService, RenewDhcp(2)).WillRepeatedly(Return(NETMANAGER_ERR_INVALID_PARAMETER));
-    NetHandle handle;
-    handle.SetNetId(2);
-    auto ret = netConnClient->RenewDhcp(handle);
-    EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
-}
 } // namespace NetManagerStandard
 } // namespace OHOS

@@ -22,12 +22,18 @@ namespace NetManagerStandard {
 
 namespace {
 bool g_mockCheckPermissionResult = true;
+bool g_mockEdmPolicyPermissionResult = true;
 bool g_mockNetSysInternalPermissionResult = true;
 } // namespace
 
 void SetMockCheckPermissionResult(bool result)
 {
     g_mockCheckPermissionResult = result;
+}
+
+void SetMockEdmPolicyPermissionResult(bool result)
+{
+    g_mockEdmPolicyPermissionResult = result;
 }
 
 void SetMockNetSysInternalPermissionResult(bool result)
@@ -44,6 +50,9 @@ bool NetManagerPermission::CheckPermissionWithCache(const std::string &permissio
 bool NetManagerPermission::CheckPermission(const std::string &permissionName)
 {
     NETMGR_LOG_D("permissionName: %{public}s", permissionName.c_str());
+    if (permissionName == Permission::MANAGE_EDM_POLICY) {
+        return g_mockEdmPolicyPermissionResult;
+    }
     return g_mockCheckPermissionResult;
 }
 

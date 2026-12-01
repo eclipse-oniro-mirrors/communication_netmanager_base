@@ -16,6 +16,11 @@
 #ifndef NETSYS_CONTROLLER_SERVICE_IMPL_H
 #define NETSYS_CONTROLLER_SERVICE_IMPL_H
 
+#include <mutex>
+#include <set>
+#include <string>
+
+#include "ffrt.h"
 #include "i_netsys_controller_service.h"
 #include "mock_netsys_native_client.h"
 #include "netsys_native_client.h"
@@ -150,6 +155,43 @@ public:
      * @return Return the result of this action
      */
     int32_t SetInterfaceUp(const std::string &iface) override;
+
+    /**
+     * Query the admin state and link state of all interfaces
+     */
+    int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList) override;
+
+    /**
+     * Mark the given interface as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t MarkAdminDown(const std::string &iface) override;
+
+    /**
+     * Clear the administrative down flag of the given interface
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ClearAdminDown(const std::string &iface) override;
+
+    /**
+     * Check whether the given interface is marked as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return true if administratively down, false otherwise
+     */
+    bool IsAdminDown(const std::string &iface) override;
+
+    /**
+     * Turn on the device bypassing the admin-down guard; EDM recovery use only.
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ForceSetUp(const std::string &iface) override;
 
     /**
      * Clear the network interface ip address
@@ -1079,8 +1121,11 @@ public:
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
 private:
+    int32_t DoSetInterfaceUp(const std::string &iface, bool skipGuard);
     MockNetsysNativeClient mockNetsysClient_;
     std::shared_ptr<NetsysNativeClient> netsysClient_;
+    ffrt::mutex adminMutex_;
+    std::set<std::string> adminDownMap_;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

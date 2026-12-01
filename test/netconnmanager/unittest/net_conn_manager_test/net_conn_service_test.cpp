@@ -53,6 +53,7 @@
 #include "net_mgr_log_wrapper.h"
 #include "net_probe_callback_test.h"
 #include "netmanager_base_test_security.h"
+#include "common_mock_netsys_service.h"
 #include "netsys_controller.h"
 #include "netsys_controller_service_impl.h"
 #include "os_account_manager.h"
@@ -124,6 +125,15 @@ constexpr long SUCCESS_CODE = 204;
 constexpr int32_t RETRY_TIMES = 3;
 constexpr const char *PROXY_NAME = "123456789";
 constexpr int32_t PROXY_NAME_SIZE = 9;
+constexpr const char *TEST_IFNAME_WIFI = "wlan0";
+constexpr const char *TEST_IFNAME_ETHERNET = "eth0";
+constexpr const char *TEST_IFNAME_UNSUPPORTED = "usb0";
+constexpr const char *TEST_IFNAME_ADMIN_DOWN = "test_admin_down_guard";
+constexpr const char *TEST_IFNAME_ADMIN_UP = "test_admin_not_down";
+constexpr const char *TEST_IFNAME_ADMIN_NULL = "test_admin_null_service";
+constexpr const char *TEST_IFACE_FLAG_UP = "up";
+constexpr const char *TEST_IFACE_FLAG_BROADCAST = "broadcast";
+constexpr size_t TEST_UNSUPPORTED_IFACE_COUNT = 1;
 
 sptr<INetConnCallback> g_callback = new (std::nothrow) NetConnCallbackStubCb();
 sptr<INetDetectionCallback> g_detectionCallback = new (std::nothrow) NetDetectionCallbackTest();
@@ -182,7 +192,17 @@ void NetConnServiceTest::TearDownTestCase() {}
 
 void NetConnServiceTest::SetUp() {}
 
-void NetConnServiceTest::TearDown() {}
+void NetConnServiceTest::TearDown()
+{
+    // 兜底清理 NetsysController 单例的 adminDownMap_，避免前序用例残留污染后续用例。
+    // 不依赖每个用例自觉 ClearAdminDown；若用例中途 ASSERT 退出，guard 析构仍会执行，
+    // 而 TearDown 再兜底一层，双重保险。
+    auto &ctrl = NetsysController::GetInstance();
+    auto *impl = static_cast<NetsysControllerServiceImpl*>(ctrl.netsysService_.GetRefPtr());
+    if (impl != nullptr) {
+        impl->adminDownMap_.clear();
+    }
+}
 
 HWTEST_F(NetConnServiceTest, OnRemoveSystemAbility001, TestSize.Level1)
 {
@@ -2375,6 +2395,155 @@ HWTEST_F(NetConnServiceTest, SetInterfaceDownTest001, TestSize.Level1)
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
+HWTEST_F(NetConnServiceTest, GetAllInterfaceStatusTest001, TestSize.Level1)
+{
+    std::vector<InterfaceAdminStatus> statusList;
+    auto ret = NetConnService::GetInstance()->GetAllInterfaceStatus(statusList);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    for (const auto &status : statusList) {
+        EXPECT_FALSE(status.ifName.empty());
+    }
+}
+
+HWTEST_F(NetConnServiceTest, MockNetsysClientInterfaceStatusTest001, TestSize.Level1)
+{
+    auto impl = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+    ASSERT_NE(impl, nullptr);
+
+    auto &mockApi = impl->mockNetsysClient_.mockApi_;
+    const bool downMockExisted = mockApi.count(MOCK_SETINTERFACEDOWN_API) > 0;
+    const bool upMockExisted = mockApi.count(MOCK_SETINTERFACEUP_API) > 0;
+    mockApi.insert(MOCK_SETINTERFACEDOWN_API);
+    mockApi.insert(MOCK_SETINTERFACEUP_API);
+
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceDown(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+
+    if (!downMockExisted) {
+        mockApi.erase(MOCK_SETINTERFACEDOWN_API);
+    }
+    if (!upMockExisted) {
+        mockApi.erase(MOCK_SETINTERFACEUP_API);
+    }
+}
+
+namespace {
+void SetupGetAllStatusMock(const sptr<NetsysNative::MockINetsysService> &mockNetsysService,
+    const std::vector<std::string> &ifaceNames)
+{
+    EXPECT_CALL(*mockNetsysService, InterfaceGetList(::testing::_))
+        .WillRepeatedly(::testing::Invoke([ifaceNames](std::vector<std::string> &list) -> int32_t {
+            list = ifaceNames;
+            return NETMANAGER_SUCCESS;
+        }));
+    EXPECT_CALL(*mockNetsysService, GetInterfaceConfig(::testing::_))
+        .WillRepeatedly(::testing::Invoke([](nmd::InterfaceConfigurationParcel &cfg) -> int32_t {
+            if (cfg.ifName == TEST_IFNAME_UNSUPPORTED) {
+                return NETMANAGER_ERR_INVALID_INTERFACE;
+            }
+            if (cfg.ifName == TEST_IFNAME_ETHERNET) {
+                cfg.flags = {TEST_IFACE_FLAG_UP};
+            } else {
+                cfg.flags = {TEST_IFACE_FLAG_BROADCAST};
+            }
+            return NETMANAGER_SUCCESS;
+        }));
+}
+} // namespace
+
+HWTEST_F(NetConnServiceTest, NetsysControllerGetAllInterfaceStatusTest001, TestSize.Level1)
+{
+    auto impl = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->netsysClient_, nullptr);
+    sptr<NetsysNative::MockINetsysService> mockNetsysService = sptr<NetsysNative::MockINetsysService>::MakeSptr();
+    ASSERT_NE(mockNetsysService, nullptr);
+
+    auto originService = impl->netsysClient_->netsysNativeService_;
+    impl->netsysClient_->netsysNativeService_ = mockNetsysService;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+
+    std::vector<std::string> ifaceNames = {TEST_IFNAME_ETHERNET, TEST_IFNAME_WIFI, TEST_IFNAME_UNSUPPORTED};
+    SetupGetAllStatusMock(mockNetsysService, ifaceNames);
+
+    std::vector<InterfaceAdminStatus> statusList;
+    const size_t expectedStatusCount = ifaceNames.size() - TEST_UNSUPPORTED_IFACE_COUNT;
+    EXPECT_EQ(NetsysController::GetInstance().GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    EXPECT_EQ(statusList.size(), expectedStatusCount);
+    if (statusList.size() == expectedStatusCount) {
+        EXPECT_EQ(statusList[0].ifName, TEST_IFNAME_ETHERNET);
+        EXPECT_TRUE(statusList[0].linkUp);
+        EXPECT_FALSE(statusList[0].adminDown);
+        EXPECT_EQ(statusList[1].ifName, TEST_IFNAME_WIFI);
+        EXPECT_FALSE(statusList[1].linkUp);
+        EXPECT_TRUE(statusList[1].adminDown);
+    }
+
+    const bool mockConfigExisted = impl->mockNetsysClient_.mockApi_.count(MOCK_GETINTERFACECONFIG_API) > 0;
+    impl->mockNetsysClient_.mockApi_.insert(MOCK_GETINTERFACECONFIG_API);
+    statusList.clear();
+    EXPECT_EQ(NetsysController::GetInstance().GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    EXPECT_EQ(statusList.size(), ifaceNames.size());
+
+    impl->mockNetsysClient_.mockGetInterfaceConfigRet_ = NETMANAGER_ERR_OPERATION_FAILED;
+    statusList.clear();
+    EXPECT_EQ(NetsysController::GetInstance().GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(statusList.empty());
+    impl->mockNetsysClient_.mockGetInterfaceConfigRet_ = NETMANAGER_SUCCESS;
+
+    if (!mockConfigExisted) {
+        impl->mockNetsysClient_.mockApi_.erase(MOCK_GETINTERFACECONFIG_API);
+    }
+
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+    impl->netsysClient_->netsysNativeService_ = originService;
+}
+
+HWTEST_F(NetConnServiceTest, NetsysControllerAdminDownGuardTest001, TestSize.Level1)
+{
+    auto impl = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->netsysClient_, nullptr);
+    sptr<NetsysNative::MockINetsysService> mockNetsysService = sptr<NetsysNative::MockINetsysService>::MakeSptr();
+    ASSERT_NE(mockNetsysService, nullptr);
+
+    auto originService = impl->netsysClient_->netsysNativeService_;
+    impl->netsysClient_->netsysNativeService_ = mockNetsysService;
+    EXPECT_CALL(*mockNetsysService, SetInterfaceConfig(::testing::_))
+        .WillRepeatedly(::testing::Return(NETMANAGER_SUCCESS));
+
+    std::string adminDownIface = TEST_IFNAME_ADMIN_DOWN;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+
+    nmd::InterfaceConfigurationParcel cfg;
+    cfg.ifName = adminDownIface;
+    cfg.flags = {TEST_IFACE_FLAG_UP, TEST_IFACE_FLAG_BROADCAST};
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceConfig(cfg), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+
+    cfg.flags = {TEST_IFACE_FLAG_BROADCAST};
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceConfig(cfg), NETMANAGER_SUCCESS);
+
+    cfg.ifName = TEST_IFNAME_ADMIN_UP;
+    cfg.flags = {TEST_IFACE_FLAG_UP};
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceConfig(cfg), NETMANAGER_SUCCESS);
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(adminDownIface), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+    impl->netsysClient_->netsysNativeService_ = originService;
+}
+
+HWTEST_F(NetConnServiceTest, NetsysControllerForceSetUpBypassAdminDownTest001, TestSize.Level1)
+{
+    const std::string adminDownIface = TEST_IFNAME_ADMIN_DOWN;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+    ASSERT_TRUE(NetsysController::GetInstance().IsAdminDown(adminDownIface));
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(adminDownIface), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    int32_t ret = NetsysController::GetInstance().ForceSetUp(adminDownIface);
+    EXPECT_NE(ret, NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(adminDownIface));
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+}
+
 HWTEST_F(NetConnServiceTest, SetNetInterfaceIpAddressTest001, TestSize.Level1)
 {
     std::string ifName = "wlan0";
@@ -3417,6 +3586,83 @@ HWTEST_F(NetConnServiceTest, UpdateNetRequestControlState004, TestSize.Level1)
     netConnService->UpdateNetRequestControlState(netRequestList);
     EXPECT_TRUE(active->GetNetRequest().isControlled);
     EXPECT_FALSE(netConnService->netUidActivates_.empty());
+}
+
+using namespace testing;
+
+namespace {
+// RAII guard: 构造时把 NetsysController 单例的 netsysService_ 置空，
+// 析构时恢复原值。用例中途 ASSERT 退出时 guard 析构仍会执行，避免
+// 单例残留 nullptr 污染后续用例。
+class NullServiceScopeGuard {
+public:
+    NullServiceScopeGuard()
+        : saved_(NetsysController::GetInstance().netsysService_)
+    {
+        NetsysController::GetInstance().netsysService_ = nullptr;
+    }
+    ~NullServiceScopeGuard()
+    {
+        NetsysController::GetInstance().netsysService_ = saved_;
+    }
+    NullServiceScopeGuard(const NullServiceScopeGuard &) = delete;
+    NullServiceScopeGuard &operator=(const NullServiceScopeGuard &) = delete;
+
+private:
+    sptr<INetsysControllerService> saved_;
+};
+} // namespace
+
+HWTEST_F(NetConnServiceTest, AdminDownMarkClearTest001, TestSize.Level1)
+{
+    std::string testIface = "test_admin_mark";
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(testIface));
+
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownSetUpInterceptTest001, TestSize.Level1)
+{
+    std::string testIface = "test_admin_up_reject";
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETMANAGER_SUCCESS);
+
+    EXPECT_EQ(NetConnService::GetInstance()->SetInterfaceUp(testIface), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    // adminDownMap_ 由 TearDown 兜底清理，无需本用例手工 ClearAdminDown
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownSetUpAfterClearTest001, TestSize.Level1)
+{
+    std::string testIface = "test_admin_up_allow";
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownNullServiceTest001, TestSize.Level1)
+{
+    NullServiceScopeGuard nullGuard;
+
+    std::string testIface = TEST_IFNAME_ADMIN_NULL;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(testIface), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+    EXPECT_EQ(NetsysController::GetInstance().ForceSetUp(testIface), NETSYS_NETSYSSERVICE_NULL);
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownClearFailCallbackTest001, TestSize.Level1)
+{
+    NullServiceScopeGuard nullGuard;
+
+    NetConnService::NetInterfaceStateCallback stateCallback;
+    std::string testIface = "test_admin_clear_fail";
+    EXPECT_EQ(stateCallback.OnInterfaceAdded(testIface), NETMANAGER_SUCCESS);
+    EXPECT_EQ(stateCallback.OnInterfaceRemoved(testIface), NETMANAGER_SUCCESS);
+    EXPECT_EQ(stateCallback.OnInterfaceLinkStateChanged(testIface, true), NETMANAGER_SUCCESS);
+    // guard 析构自动恢复 netsysService_
 }
 
 #ifdef NETMANAGER_ENABLE_PAC_PROXY

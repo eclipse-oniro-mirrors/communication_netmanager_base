@@ -313,6 +313,44 @@ int32_t NetsysController::SetInterfaceDown(const std::string &iface)
     return netsysService_->SetInterfaceDown(iface);
 }
 
+int32_t NetsysController::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->GetAllInterfaceStatus(statusList);
+}
+
+int32_t NetsysController::MarkAdminDown(const std::string &iface)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->MarkAdminDown(iface);
+}
+
+int32_t NetsysController::ClearAdminDown(const std::string &iface)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->ClearAdminDown(iface);
+}
+
+bool NetsysController::IsAdminDown(const std::string &iface)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return false;
+    }
+    return netsysService_->IsAdminDown(iface);
+}
+
 int32_t NetsysController::SetInterfaceUp(const std::string &iface)
 {
     NETMGR_LOG_I("Set interface up: iface[%{public}s]", iface.c_str());
@@ -323,6 +361,16 @@ int32_t NetsysController::SetInterfaceUp(const std::string &iface)
     }
     // LCOV_EXCL_STOP
     return netsysService_->SetInterfaceUp(iface);
+}
+
+int32_t NetsysController::ForceSetUp(const std::string &iface)
+{
+    NETMGR_LOG_I("Force set interface up: iface[%{public}s]", iface.c_str());
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->ForceSetUp(iface);
 }
 
 void NetsysController::ClearInterfaceAddrs(const std::string &ifName)
