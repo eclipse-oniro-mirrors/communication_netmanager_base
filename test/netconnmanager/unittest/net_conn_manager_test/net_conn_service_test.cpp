@@ -4293,7 +4293,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_ValidA
     auto first = service->GetPreferredRegexFromCache();
     ASSERT_NE(first, nullptr);
     ASSERT_EQ(first->legacyRegex.size(), 1U);
-    EXPECT_TRUE(service->IsInPreferredList("idempotent1.example.com", first->legacyRegex))
+    EXPECT_TRUE(service->IsInPreferredList("idempotent1.example.com", first->legacyRegex));
     service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
     auto second = service->GetPreferredRegexFromCache();
     ASSERT_EQ(second->legacyRegex.size(), 1U);
