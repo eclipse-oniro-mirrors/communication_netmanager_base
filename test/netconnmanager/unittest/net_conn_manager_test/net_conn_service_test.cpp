@@ -159,6 +159,7 @@ public:
         return false;
     }
 };
+
 void PointRegexPathsToTest(const std::shared_ptr<NetConnService> &service);
 } // namespace
 
