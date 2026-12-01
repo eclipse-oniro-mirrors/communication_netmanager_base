@@ -194,9 +194,9 @@ HWTEST_F(SharingManagerTest, InitPptpHelperRuleFallsBackToBroadRule, TestSize.Le
 HWTEST_F(SharingManagerTest, InitPptpHelperRuleNullWrapper, TestSize.Level1)
 {
     SharingManager sharingManager(nullptr);
-    ASSERT_EQ(sharingManager.InitPptpHelperRule(), -1);
+    ASSERT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_ERROR);
     // once flag: the failure is recorded and repeated calls keep returning it
-    EXPECT_EQ(sharingManager.InitPptpHelperRule(), -1);
+    EXPECT_EQ(sharingManager.InitPptpHelperRule(), NetManagerStandard::NETMANAGER_ERROR);
 }
 
 HWTEST_F(SharingManagerTest, InitPptpHelperRuleSubmitFailed, TestSize.Level1)

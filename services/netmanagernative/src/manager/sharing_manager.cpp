@@ -281,7 +281,7 @@ int32_t SharingManager::InitPptpHelperRule()
         auto wrapper = iptablesWrapper_;
         if (wrapper == nullptr) {
             NETNATIVE_LOGE("InitPptpHelperRule iptablesWrapper_ is null");
-            pptpHelperRuleResult_ = -1;
+            pptpHelperRuleResult_ = NetManagerStandard::NETMANAGER_ERROR;
             return;
         }
         pptpHelperRuleResult_ = wrapper->SubmitTask([wrapper]() {
