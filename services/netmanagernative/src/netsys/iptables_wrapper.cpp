@@ -58,23 +58,30 @@ IptablesWrapper::~IptablesWrapper()
     iptablesWrapperFfrtQueue_.reset();
 }
 
-void IptablesWrapper::ExecuteCommand(const std::string &command)
+int32_t IptablesWrapper::ExecuteCommand(const std::string &command)
 {
     std::string cmdWithWait = command + " -w 5 ";
     NETNATIVE_LOGI("ExecuteCommand %{public}s", CommonUtils::AnonymousIpInStr(cmdWithWait).c_str());
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), IPTABLES_PROCESS_PRIORITY);
-    if (CommonUtils::ForkExec(cmdWithWait) == NETMANAGER_ERROR) {
+    int32_t ret = CommonUtils::ForkExec(cmdWithWait);
+    if (ret == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("run exec faild");
     }
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), DEFAULT_PROCESS_PRIORITY);
+    return ret;
 }
 
 void IptablesWrapper::ExecuteCommandForRes(const std::string &command)
 {
+    ExecuteCommandForResWithOutput(command, result_);
+}
+
+void IptablesWrapper::ExecuteCommandForResWithOutput(const std::string &command, std::string &out)
+{
     std::string cmdWithWait = command + " -w 5 ";
     NETNATIVE_LOGI("ExecuteCommandForRes %{public}s", CommonUtils::AnonymousIpInStr(cmdWithWait).c_str());
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), IPTABLES_PROCESS_PRIORITY);
-    if (CommonUtils::ForkExec(cmdWithWait, &result_) == NETMANAGER_ERROR) {
+    if (CommonUtils::ForkExec(cmdWithWait, &out) == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("run exec faild");
     }
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), DEFAULT_PROCESS_PRIORITY);
@@ -145,6 +152,28 @@ int32_t IptablesWrapper::RunCommand(const IpType &ipType, const std::string &com
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
+int32_t IptablesWrapper::RunCommandSync(const IpType &ipType, const std::string &command)
+{
+    NETNATIVE_LOGI("IptablesWrapper::RunCommandSync, ipType:%{public}d", ipType);
+    if (isIptablesSystemAccess_ && (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6)) {
+        std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
+        int32_t ret = ExecuteCommand(cmd);
+        if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+            return ret;
+        }
+    }
+
+    if (isIp6tablesSystemAccess_ && (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6)) {
+        std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
+        int32_t ret = ExecuteCommand(cmd);
+        if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+            return ret;
+        }
+    }
+
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
 std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::string &command)
 {
     if (!iptablesWrapperFfrtQueue_) {
@@ -175,6 +204,23 @@ std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::s
     }
 
     return result_;
+}
+
+std::string IptablesWrapper::RunCommandForResSync(const IpType &ipType, const std::string &command)
+{
+    NETNATIVE_LOGI("IptablesWrapper::RunCommandForResSync, ipType:%{public}d", ipType);
+    std::string result;
+    if (isIptablesSystemAccess_ && (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6)) {
+        std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;
+        ExecuteCommandForResWithOutput(cmd, result);
+    }
+
+    if (isIp6tablesSystemAccess_ && (ipType == IPTYPE_IPV6 || ipType == IPTYPE_IPV4V6)) {
+        std::string cmd = std::string(IP6TABLES_CMD_PATH) + " " + command;
+        ExecuteCommandForResWithOutput(cmd, result);
+    }
+
+    return result;
 }
 
 int32_t IptablesWrapper::RunMutipleCommands(const IpType &ipType, const std::vector<std::string> &commands)
@@ -260,6 +306,16 @@ int32_t IptablesWrapper::RunRestoreCommands(const IpType &ipType, const std::str
     }
 
     return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t IptablesWrapper::SubmitTask(const std::function<void()> &task)
+{
+    if (!iptablesWrapperFfrtQueue_) {
+        NETNATIVE_LOGE("FFRT Init Fail");
+        return NETMANAGER_ERROR;
+    }
+    iptablesWrapperFfrtQueue_->submit(task);
+    return NETMANAGER_SUCCESS;
 }
 } // namespace nmd
 } // namespace OHOS

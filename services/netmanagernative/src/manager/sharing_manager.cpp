@@ -19,9 +19,11 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <regex>
+#include <sstream>
 #include <unistd.h>
 #include <charconv>
 #include <net/if.h>
+#include <utility>
 
 #include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
@@ -83,6 +85,99 @@ constexpr const char *FILTER_TABLE = "*filter";
 constexpr const char *MANGLE_TABLE = "*mangle";
 constexpr const char *NAT_TABLE = "*nat";
 constexpr const char *CMD_COMMIT = "COMMIT";
+
+// The 6.6 kernel no longer assigns the conntrack helper automatically, so the pptp helper must be
+// bound to the pptp control connection by an explicit rule, otherwise the GRE call id of a pptp
+// connection that traverses the sharing NAT is not translated and the connection never comes up.
+// The rule is narrowed to the forwarding path via the addrtype match, which must be explicit
+// (-m addrtype ! --dst-type LOCAL) because --dst-type belongs to the addrtype extension and is
+// rejected by iptables without it: a pptp control connection that is local-destined on this
+// device must not be bound to the conntrack helper, only the forwarded one does. On a kernel
+// without the xt_addrtype module the narrow rule cannot be installed at all, so the task falls
+// back to the broad rule (PptpHelperRuleAddBroad) after a warning. The add rule and the
+// idempotency match are built from the very same tokens, so a text change to the rule cannot
+// silently break the match and stack a duplicate rule.
+constexpr const char *PPTP_HELPER_RULE_DUMP = "-t raw -S PREROUTING";
+constexpr const char *PPTP_HELPER_RULE_PORT = "--dport 1723";
+constexpr const char *PPTP_HELPER_RULE_ADDRTYPE = "-m addrtype ! --dst-type LOCAL";
+constexpr const char *PPTP_HELPER_RULE_TARGET = "-j CT --helper pptp";
+
+std::string PptpHelperRuleAdd()
+{
+    return std::string("-t raw -A PREROUTING -p tcp ") + PPTP_HELPER_RULE_PORT + " " +
+        PPTP_HELPER_RULE_ADDRTYPE + " " + PPTP_HELPER_RULE_TARGET;
+}
+
+// Broad fallback for kernels without the xt_addrtype module: the narrow rule is rejected there
+// with "Extension addrtype revision 0 not supported". The broad rule still lives in raw
+// PREROUTING, so it only sees inbound traffic, and binding the PPTP helper to a local-destined
+// 1723 connection is harmless on this device. It is not as narrow as the addrtype rule, which
+// is why the addrtype rule stays the primary one.
+std::string PptpHelperRuleAddBroad()
+{
+    return std::string("-t raw -A PREROUTING -p tcp ") + PPTP_HELPER_RULE_PORT + " " +
+        PPTP_HELPER_RULE_TARGET;
+}
+
+// iptables -S expands the narrow rule to " -p tcp -m tcp --dport 1723 -m addrtype
+// ! --dst-type LOCAL -j CT --helper pptp" and the broad rule to " -p tcp -m tcp --dport 1723
+// -j CT --helper pptp", so the check must look for the tokens per line instead of one substring
+// with the port and the match adjacent. requireAddrtype selects the narrow rule; without it the
+// check also accepts the broad fallback, so an existing broad rule is never stacked again.
+bool HasPptpHelperRule(const std::string &dump, bool requireAddrtype)
+{
+    std::istringstream stream(dump);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.find(PPTP_HELPER_RULE_PORT) != std::string::npos &&
+            line.find(PPTP_HELPER_RULE_TARGET) != std::string::npos &&
+            (!requireAddrtype || line.find(PPTP_HELPER_RULE_ADDRTYPE) != std::string::npos)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the add is only believed after a fresh dump shows the rule, so an exec that
+// failed but reported success cannot pass the idempotency check on the next
+// startup
+bool AddAndVerifyPptpHelperRule(const std::shared_ptr<IptablesWrapper> &wrapper, const std::string &rule,
+    bool requireAddrtype)
+{
+    if (wrapper->RunCommandSync(IPTYPE_IPV4, rule) != NetManagerStandard::NETMANAGER_SUCCESS) {
+        return false;
+    }
+    std::string dump = wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
+    return HasPptpHelperRule(dump, requireAddrtype);
+}
+
+// the rule survives a process restart, so it must not be added twice; an existing
+// narrow or a broad fallback rule both count as present. The narrow rule is the
+// primary one: installing it also proves the kernel has the xt_addrtype module
+// the broad fallback is meant for
+void RunPptpHelperRuleTask(const std::shared_ptr<IptablesWrapper> &wrapper)
+{
+    std::string dump = wrapper->RunCommandForResSync(IPTYPE_IPV4, PPTP_HELPER_RULE_DUMP);
+    if (HasPptpHelperRule(dump, true)) {
+        NETNATIVE_LOGI("InitPptpHelperRule pptp helper rule already exists");
+        return;
+    }
+    if (HasPptpHelperRule(dump, false)) {
+        NETNATIVE_LOGI("InitPptpHelperRule pptp helper broad rule already exists");
+        return;
+    }
+    if (AddAndVerifyPptpHelperRule(wrapper, PptpHelperRuleAdd(), true)) {
+        NETNATIVE_LOGI("InitPptpHelperRule add pptp helper rule done");
+        return;
+    }
+    NETNATIVE_LOGW(
+        "InitPptpHelperRule add pptp helper narrow rule failed or not found, fall back to broad rule");
+    if (!AddAndVerifyPptpHelperRule(wrapper, PptpHelperRuleAddBroad(), false)) {
+        NETNATIVE_LOGE("InitPptpHelperRule add or verify pptp helper broad rule failed");
+        return;
+    }
+    NETNATIVE_LOGI("InitPptpHelperRule add pptp helper broad rule done");
+}
 
 const std::string EnableNatCmd(const std::string &down)
 {
@@ -154,9 +249,13 @@ void Rollback()
 }
 } // namespace
 
-SharingManager::SharingManager()
+SharingManager::SharingManager() : SharingManager(IptablesWrapper::GetInstance())
 {
-    iptablesWrapper_ = IptablesWrapper::GetInstance();
+}
+
+SharingManager::SharingManager(std::shared_ptr<IptablesWrapper> iptablesWrapper)
+    : iptablesWrapper_(std::move(iptablesWrapper))
+{
 }
 
 void SharingManager::InitChildChains()
@@ -171,6 +270,28 @@ void SharingManager::InitChildChains()
     ret = (iptablesWrapper_->RunCommand(
         IPTYPE_IPV4V6, CREATE_TETHERCTRL_MANGLE_FORWARD) == NetManagerStandard::NETMANAGER_SUCCESS) && ret;
     inited_ = ret;
+}
+
+int32_t SharingManager::InitPptpHelperRule()
+{
+    // One-shot configuration: call_once guarantees that concurrent or repeated calls submit the
+    // check-and-add exactly once. The task runs on the iptables serial queue, so the dump and the
+    // add cannot interleave with another iptables command; the service startup does not wait for it.
+    std::call_once(pptpHelperRuleOnce_, [this]() {
+        auto wrapper = iptablesWrapper_;
+        if (wrapper == nullptr) {
+            NETNATIVE_LOGE("InitPptpHelperRule iptablesWrapper_ is null");
+            pptpHelperRuleResult_ = NetManagerStandard::NETMANAGER_ERROR;
+            return;
+        }
+        pptpHelperRuleResult_ = wrapper->SubmitTask([wrapper]() {
+            RunPptpHelperRuleTask(wrapper);
+        });
+        if (pptpHelperRuleResult_ != NetManagerStandard::NETMANAGER_SUCCESS) {
+            NETNATIVE_LOGE("InitPptpHelperRule submit pptp helper task failed");
+        }
+    });
+    return pptpHelperRuleResult_;
 }
 
 int32_t SharingManager::IpEnableForwarding(const std::string &requestor)
