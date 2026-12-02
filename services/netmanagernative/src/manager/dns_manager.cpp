@@ -338,9 +338,12 @@ void DnsManager::RegisterFirewallDnsProviders()
         return;
     }
     /* Server-set provider: stateless read of DnsParamCache — no lifetime
-     * coupling to this manager. */
-    bpf->RegisterDnsServerSetProvider([](std::vector<std::string> &servers) {
-        return DnsParamCache::GetInstance().GetBaseDnsServers(servers);
+     * coupling to this manager. Per-user: base chain UNION that user's
+     * RULE_DNS servers — the resolver face substitutes RULE_DNS servers
+     * into per-app configs, so the authorization face must recognize them
+     * or default-deny drops every query to them at the DNS gate. */
+    bpf->RegisterDnsServerSetProvider([](int32_t userId, std::vector<std::string> &servers) {
+        return DnsParamCache::GetInstance().GetAuthorizedDnsServers(userId, servers);
     });
     /* Pre-warm resolver: weak_ptr only — the bpf singleton may outlive this
      * manager, a dangling strong ref must never keep it half-alive. */

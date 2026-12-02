@@ -287,6 +287,26 @@
 - **教训**：①语义改动前先核实变量承载的是**枚举原值还是布尔**（`x rst` 命名不等于布尔，`sk_action` 直接透传时 1=SK_PASS）；②「实现 X 语义」类任务先写按目标语义断言的锁位 UT 矩阵、让现状代码先跑一遍——现状已绿则代码已符合、改分支必反转；③UT 报"改动前后语义互换"时第一假设是极性/映射误读，而非测试断言错；④DNS 域名门与 IP 位图链的裁决矩阵必须同版核对（两处实现刻意同语义，见 match_action Conflict & Repetition Algorithm 注释）。
 - **补遗（同日冲突矩阵锁位用例实录）**：为补齐 IP 位图链双命中锁位缺口新增 `MatchActionConflictMatrix001`（默认两态 × deny-only/allow-only/double-hit 六行），首版 1 败——**被测函数原地改写入参**（`bitmap_and`/`bitmap_and_inv` 直接 MUTATE `key->val`）× 测试跨行复用同一输入结构体 = 行间状态泄漏假失败（row 1 把 `allowOnly` 改成 0、row 3 把 `doubleHit` 改成 0x1，后续行输入已非构造形态）；修正 = 每行 EXPECT 前新建独立位图结构体。复跑 176/176 全过，DNS 门与 IP 位图链两条裁决矩阵自此同版用例背书。另：UT 跑后仅重启 netsysnative 进程**不足以**清内核态 attach 残留（`attach cgroup_sock_inet_release_socket failed: errno=7` → `LoadElf is 10`、progs 21/30），排行榜 #18 的"跑后重启**设备**恢复"须按字面执行；本例恢复链 = 整机 reboot → `echo 1 > /proc/sys/kernel/xpm/xpm_mode` → 重启 netsysnative → LoadElf is 0 + 85 maps/30 progs。
 
+### release 设备防火墙「默认拦截+出向放行」回程不通定案：release 分支漏 cherry-pick `match_loopback` 修复，恒真回环判定关死回程继承（2026-11-28 定案，ct_map 直读实测闭环）
+
+- **现象**：release 设备（HarmonyOS 7.0.0 商用镜像，源码=`release_HarmonyOS7.0.0_system_general_20261127_0250` 工作区）上「默认拦截(deny-deny) + 仅出向放行 180.101.49.44/TCP」访问不通：SYN 过 egress，SYN-ACK 每秒一条被 ingress 丢；改双向规则（OUT+IN allow）后恢复 200。
+- **根因（源码+实测双实锤）**：release 分支的 `netfirewall_match.h` `match_loopback()` 写完整回环检查后**无条件 `return true`**（且 IPv6 分支把 v6 地址拷进 key 后误查 `LOOP_BACK_IPV4_MAP`）。而 `netfirewall.h`（release 与 trunk 完全一致）的回程继承门控是 `if (!loopback && ct_evaluated(...))`——恒真回环判定使继承分支对**所有流量**永不触发。完整因果链（与设备实测逐点吻合）：
+  ① egress SYN：ct 键 miss 后因 `is_loopback=true` 走 `ct_map_lookup_entry` 的 swap-retry（**原地交换 tuple**）→ 条目以**自然方向键** `{local:<eph> -> <remote>:<port>` 创建（设备实测键形态吻合）；
+  ② ingress SYN-ACK：同样经 swap-retry **命中** egress 条目（实测 `rx_seen=0x12`）→ 但 `!loopback` 恒 false → **继承被跳过** → 全评估 → 无 IN 规则即丢弃（实测 `INGRESS_EVAL=0` + curl 超时）；
+  ③ 加 IN 规则后全评估放行 → 200（实测吻合）——即旧镜像上双向规则是唯一规避口径。
+  **修复**：trunk 早在 07-15 已修（`bebc36fd9`，2 行：`return is_loopback` + v6 查 `LOOP_BACK_IPV6_MAP`，上游 Gitcode-PR 4561/Issue 3583）；release 分支 cherry-pick 链带上了 10-27（双栈）与 11-14（含继承分支本身的大修）**却漏掉了这个 2 行修复** → 修复动作 = 把 `bebc36fd9` 补 cherry-pick 进 release 分支（对 release 工作区 `git apply --check` 验证可干净应用），随下一次镜像构建生效。修复后 egress 建 swap 方向键、ingress 自然方向键直接命中（两向键同构），继承正常触发。
+- **诊断工具（本次新落地）**：ct_map 直读器（`bpf(2)` 裸调 + setns）：bpffs 按 mount ns 隔离，shell 下 `/sys/fs/bpf/netsys` 不可见；`/proc/<netsysnative_pid>/root/sys/fs/bpf/...` open(2) 报 EIO；正确姿势 = setns 进 netsysnative mount ns 后 `bpf(BPF_OBJ_GET)`（同 BpfMapper::BpfObjGet）。条目的 EVAL 双位 + tx/rx_seen 足以区分「继承被门控关死(命中+对向位=0)/键失配(从未命中, rx_seen=0x00)/全评估无 allow」三种回程丢弃机理。
+- **陷阱 ×3（本次均实际踩中，其中①曾导致错误修改上库后回退）**：
+  ①**Wi-Fi 僵尸态产生 0.0.0.0 ct 键**：网卡被外部工具禁用（无 IP）+ 路由残留 → 内核选源 0.0.0.0 → ct 键呈 `0.0.0.0:<eph> -> <remote>:<port>`。曾被误判为「egress 钩子在选源前运行」并据此改了 `get_ct_tuple`（daddr 归零，已回退）；健康态下 egress 创建的条目带真实本机 IP、两向键对称。**任何防火墙连通性结论前必须先验 Wi-Fi**（`ip addr show wlan0` 有 IP + `hidumper -s WifiDevice -a '--wifi-stat'` 为 connected），否则超时全是网络假象。
+  ②**DB 手术孤儿位**：绕过 netmanager registry 直接删 DB 规则，重推的清理路径只清 registry 内有的规则 → map 残留孤儿 allow/deny 位；实测孤儿 IN allow 位足以让「仅出向放行」态返回 200，严重污染实验结论（把镜像缺陷掩盖成「已恢复」）。规避：规则增删走 UI/API 正规路径；确需 DB 手术时，改库后必须让 netmanager 完整重启加载新库再触发推送，且实验前后用 ct/连通性双向验证规则面真实状态。
+  ③**netmanager 重启竞态 + 锁屏空点**：kill netmanager 后仅 sleep 2s 就送 DB 文件，新进程可能在文件落地前启动并加载**旧库**（实测：推送只装 OUT 清 IN，与 DB 内容不一致）；屏幕锁定时 uinput 点击全部无效（判据：`netfirewall_status_100.xml` mtime 不变），而 **netmanager 重启本身就会触发启动推送**（从其启动时加载的库）。规避：kill → 确认进程完全退出 → 送文件 → 回读验证 → 等新进程稳定；判断「翻转是否真的发生」看 xml mtime/进程启动时间，不要信 uinput 回显。
+- **流程教训**：release 分支按 ticket 选择性 cherry-pick 时，**小粒度、提交信息随意的修复（如 `update: 防火墙修改return is_loopback`）最容易被漏**——上 release 前应对整目录做 release↔trunk diff（本次 `netfirewall` 目录唯一差异恰是这个 bug），不能只信 cherry-pick 清单。
+- **业务规避口径（修复镜像落地前）**：deny-deny + 双向 allow 规则（OUT+IN，remote 180.101.49.44/TCP/appUid=0，remotePorts 空=不限端口），实测 200 稳定。
+- **真机回归验证（2026-11-28 13:00-13:06 通过）**：修复版 netsys.o（`bebc36fd9` 2 行修复，PC 形态 `--device-type general_all_pc_standard` 构建产物，432312B）部署真机后三场景全对齐——①双向 allow：200（基线）；②**仅 OUT allow + deny-deny（原失败场景）：200×3**，ct 实测 `EGRESS_EVAL=1 INGRESS_EVAL=0, rx_seen=0x1a(SYN|ACK|PSH)`=入向走 ct 继承放行（对比修复前 `rx_seen=0x12` 后卡死）；③仅 IN allow 反向对照：000×2=出向被拒，方向语义未破坏。设备已还原原版镜像。
+- **真机部署 netsys.o 两坑（实测，通用手术知识）**：
+  ①**netsysnative 私有 mount ns**（系统服务公共 sandbox ns，samgr/netmanager 等几十个 SA 共享、跨服务重启持久存活）：全局 ns 的 bind mount 对其**不可见**，且在全局 ns 挂载后重启 netsysnative **不会**传播（新进程复用同一持久 ns 实例）。正确姿势：`nsenter -t <任一sandbox成员pid> -m -- mount --bind <新.o> /system/etc/bpf/netsys.o` → kill netsysnative → init 拉起的新进程在同一 ns 里看到新文件；撤除同路 `umount`（toybox nsenter 命令与选项之间必须加 `--` 分隔）。
+  ②**SELinux 标签**：bind mount 源文件若在 `/data`（`data_local_tmp` 上下文），`ElfLoader::CheckPath` 的 `std::filesystem::exists`→`stat()` 被 SELinux 拒 → **未捕获 filesystem_error 异常 → netsysnative 崩溃循环**（SIGABRT，faultlog 有 `LastFatalMessage` 可直接定位）。正确姿势：先 `chcon u:object_r:system_etc_file:s0 <源文件>` 再 bind mount。
+
 ## TOP 失效模式排行
 
 | 排名 | 失效模式 | 代表提交 | 规避要点 |
@@ -318,6 +338,7 @@
 | 25 | 枚举原值当布尔误读极性 → "修复"反转已正确语义 | 2026-11-17 双命中裁决反转（UT 拦截未流出，`defaultactionrst`=sk_action 透传，1=SK_PASS） | 语义改动前核实变量承载枚举原值还是布尔；先写目标语义锁位 UT 让现状代码跑一遍（现状绿=勿动分支）；"语义互换"型失败第一假设极性误读；DNS 域名门与 IP 位图链裁决矩阵同版核对 |
 | 26 | 被测函数原地改写入参 × 测试跨断言复用输入结构体 = 行间状态泄漏假失败 | 2026-11-17 MatchActionConflictMatrix001 首版（`bitmap_and` MUTATE `key->val`，复用位图结构致第 5/6 行输入被前行改写） | 断言入参会被被测函数改写时（bitmap_and/and_inv 类原地 AND），每行 EXPECT 前新建独立输入结构体，禁止跨行复用；BPF 位图类断言一律"一行一新鲜 key" |
 | 27 | UT 跑后仅重启服务进程不足以清内核态 BPF attach 残留 | 2026-11-17 LoadElf is 10（attach errno=7，progs 21/30），进程重启无效，须整机 reboot | 排行榜 #18 的"跑后重启设备恢复"按字面执行；恢复链 = reboot → 重降 xpm_mode（本地构建 .so 部署态）→ 重启 netsysnative → LoadElf is 0 + pins 齐全；"LoadElf is 10 + attach errno=7"签名 = UT 内核态残留，非产物缺陷 |
+| 28 | release 分支漏 cherry-pick 小粒度修复：`match_loopback` 恒真关死回程继承，被误诊为源码缺陷/键失配 | 2026-11-28 ct_map 直读定案（命中+对向位=0=继承被门控；键失配形态是 rx_seen=0x00；根因=release 缺 trunk 07-15 的 bebc36fd9 2 行修复） | release↔trunk 整目录 diff 是上 release 前必做项（小粒度/随意提交信息的修复最易被漏 cherry-pick）；ct_map 直读区分「继承被门控/键失配/无 allow」三种回程丢弃机理；防火墙连通结论前先验 Wi-Fi（僵尸态 0.0.0.0 ct 键是网络问题，不是钩子时序问题）；DB 手术防孤儿位与重启竞态（kill 后必须等进程退出再送文件；锁屏时 uinput 全无效，netmanager 重启本身即触发启动推送） |
 
 ## 关联知识
 

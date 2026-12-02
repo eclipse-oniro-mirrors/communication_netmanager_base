@@ -544,11 +544,16 @@ HWTEST_F(NetlinkSocketDiagTest, DestroySocketByTupleUdpWildcardRetry001, TestSiz
     int32_t destroyFds[2] = {-1, -1};
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, dumpFds), 0);
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, destroyFds), 0);
-    /* Response 1 (exact 5-tuple dump): no match — DONE only. */
+    /* Each dump response is a SEPARATE datagram: the implementation reads
+     * one datagram per dump request (SOCK_DGRAM boundary) and returns at
+     * the first NLMSG_DONE — a single concatenated write would be consumed
+     * whole by the first read and the wildcard retry would block forever
+     * on the empty socketpair. */
     char buf[512] = {0};
     size_t len = FillNlMsgDone(buf);
+    ASSERT_EQ(write(dumpFds[1], buf, len), static_cast<ssize_t>(len));
     /* Response 2 (wildcard-remote dump): one matched socket + DONE. */
-    len += FillNlMsgSocket(buf + len);
+    len = FillNlMsgSocket(buf);
     len += FillNlMsgDone(buf + len);
     ASSERT_EQ(write(dumpFds[1], buf, len), static_cast<ssize_t>(len));
 

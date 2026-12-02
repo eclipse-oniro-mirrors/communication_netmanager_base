@@ -949,6 +949,13 @@ public:
     /* Resolver set changed (network switch / DHCP renew / network destroyed):
      * re-sync every managed user and re-run the pre-warm engine. */
     void NotifyDnsResolverChanged();
+    /* RULE_DNS rules changed for this user (set completed / cleared): the
+     * authorization union includes that user's RULE_DNS servers
+     * (GetAuthorizedDnsServers), so re-sync this user's DNS_SERVER maps.
+     * Lightweight — NO pre-warm: RULE_DNS does not touch the domain face.
+     * No-op for users not meeting DnsServerSyncNeeded (their maps stay
+     * empty per the absolute-isolation condition). */
+    void NotifyDnsRuleDnsChanged(int32_t userId);
     /* User space removal (ext orchestration): drop registries and entries. */
     void RemoveDnsServerUser(int32_t userId);
 
@@ -981,9 +988,12 @@ public:
     void TriggerDnsPrewarm();
 
     /* dns-layer providers, registered by DnsManager at construction: the
-     * base-chain server set (GetResolverConfig without the RULE_DNS
-     * substitution) and the system-identity resolver. */
-    void RegisterDnsServerSetProvider(std::function<int32_t(std::vector<std::string> &)> provider);
+     * per-user authorization server set (GetAuthorizedDnsServers: base
+     * chain UNION that user's RULE_DNS servers — the resolver face
+     * substitutes RULE_DNS servers into per-app configs, so the
+     * authorization face must recognize them too) and the system-identity
+     * resolver. */
+    void RegisterDnsServerSetProvider(std::function<int32_t(int32_t userId, std::vector<std::string> &)> provider);
     void RegisterDnsPrewarmResolver(std::function<int32_t(const std::string &, std::vector<std::string> &)> resolver);
     /* dns-layer cache flush provider, registered by DnsManager at
      * construction: every completed rule/default mutation calls it so
@@ -1339,7 +1349,7 @@ private:
     std::map<int32_t, bool> dnsUserHasAllowDomain_;              /* >= 1 allow domain rule */
     std::map<int32_t, bool> dnsUserDefaultDeny_;                 /* egress default action is deny */
     std::map<int32_t, std::set<std::string>> dnsPrewarmDomains_; /* exact allow domains */
-    std::function<int32_t(std::vector<std::string> &)> dnsServerSetProvider_;
+    std::function<int32_t(int32_t userId, std::vector<std::string> &)> dnsServerSetProvider_;
     std::function<int32_t(const std::string &, std::vector<std::string> &)> dnsPrewarmResolver_;
     std::function<int32_t()> dnsCacheFlushProvider_;
 

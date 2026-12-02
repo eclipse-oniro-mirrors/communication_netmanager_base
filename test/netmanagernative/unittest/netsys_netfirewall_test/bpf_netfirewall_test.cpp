@@ -3253,6 +3253,68 @@ HWTEST_F(NetsysBpfNetFirewallTest, SetDnsServerMaps001, TestSize.Level1)
     EXPECT_EQ(bpf->ClearDnsServerMaps(userId), pinned ? NETFIREWALL_SUCCESS : NETFIREWALL_ERR);
 }
 
+HWTEST_F(NetsysBpfNetFirewallTest, NotifyDnsRuleDnsChanged001, TestSize.Level1)
+{
+    /* RULE_DNS change trigger: registry state must stay untouched (RULE_DNS
+     * does not enter the allow-domain / default-deny registries — only the
+     * map content changes) and negative userId is ignored entirely. */
+    const int32_t userId = 990010;
+    auto bpf = NewFirewallInstance();
+    bpf->NotifyDnsRuleDnsChanged(-1); /* ignored: no registry pollution, no crash */
+    EXPECT_FALSE(bpf->DnsServerSyncNeeded(userId));
+    bpf->NotifyDnsRuleDnsChanged(userId); /* fire-and-forget re-sync */
+    EXPECT_FALSE(bpf->DnsServerSyncNeeded(userId)); /* registry still untouched */
+    bpf->RemoveDnsServerUser(userId);
+}
+
+HWTEST_F(NetsysBpfNetFirewallTest, SyncUserDnsServerMapsPerUser001, TestSize.Level1)
+{
+    /* Per-user provider contract: a managed user's sync must pull THAT
+     * user's authorization set (base UNION its own RULE_DNS servers) —
+     * the provider is invoked with the map's userId, never a flat set;
+     * a user meeting no sync condition takes the clear path and the
+     * provider is not invoked at all. Map-content reconciliation itself
+     * is covered by SetDnsServerMaps001 (direct writes, no async). */
+    const int32_t userA = 990011;
+    const int32_t userB = 990012;
+    auto bpf = NewFirewallInstance();
+    std::vector<int32_t> providerUserIds;
+    std::vector<std::vector<std::string>> providerSets;
+    bpf->RegisterDnsServerSetProvider([&providerUserIds, &providerSets](int32_t userId,
+                                                                       std::vector<std::string> &servers) {
+        providerUserIds.push_back(userId);
+        servers = {"198.51.100.1"};           /* base chain for everyone */
+        if (userId == 990011) {
+            servers.push_back("203.0.113.7"); /* userA's RULE_DNS server */
+        }
+        if (userId == 990012) {
+            servers.push_back("203.0.113.99"); /* userB's RULE_DNS server */
+        }
+        providerSets.push_back(servers);
+        return NETFIREWALL_SUCCESS;
+    });
+    bpf->NotifyDnsRuleChanged(userA, true);
+    bpf->NotifyDnsDefaultActionChanged(userA, true);
+    EXPECT_TRUE(bpf->DnsServerSyncNeeded(userA));
+    BpfMapper<DnsServerV4Key, DnsServerVal> probe(MAP_PATH(DNS_SERVER_V4_MAP), BPF_F_RDONLY);
+    bool pinned = probe.IsValid();
+    EXPECT_EQ(bpf->SyncUserDnsServerMaps(userA), pinned ? NETFIREWALL_SUCCESS : NETFIREWALL_ERR);
+    /* the provider was consulted for userA — with userA's OWN set */
+    ASSERT_EQ(providerUserIds.size(), 1U);
+    EXPECT_EQ(providerUserIds[0], userA);
+    ASSERT_EQ(providerSets[0].size(), 2U);
+    EXPECT_EQ(providerSets[0][0], "198.51.100.1");
+    EXPECT_EQ(providerSets[0][1], "203.0.113.7");
+    /* userB meets no sync condition (no domain rule / default deny): the
+     * clear path runs and the provider is NOT invoked */
+    EXPECT_EQ(bpf->SyncUserDnsServerMaps(userB), pinned ? NETFIREWALL_SUCCESS : NETFIREWALL_ERR);
+    EXPECT_EQ(providerUserIds.size(), 1U);
+    /* cleanup */
+    bpf->ClearDnsServerMaps(userA);
+    bpf->RemoveDnsServerUser(userA);
+    bpf->RemoveDnsServerUser(userB);
+}
+
 HWTEST_F(NetsysBpfNetFirewallTest, AddPrewarmDomainCache001, TestSize.Level1)
 {
     /* Wildcard/empty/negative-uid rejected (完整性校验); with pins

@@ -1681,7 +1681,7 @@ int32_t NetsysBpfNetFirewall::SyncUserDnsServerMaps(int32_t userId)
     if (!DnsServerSyncNeeded(userId)) {
         return ClearDnsServerMaps(userId);
     }
-    std::function<int32_t(std::vector<std::string> &)> provider;
+    std::function<int32_t(int32_t userId, std::vector<std::string> &)> provider;
     {
         std::lock_guard<std::mutex> guard(dnsServerMutex_);
         provider = dnsServerSetProvider_;
@@ -1691,9 +1691,12 @@ int32_t NetsysBpfNetFirewall::SyncUserDnsServerMaps(int32_t userId)
         return NETFIREWALL_ERR;
     }
     std::vector<std::string> servers;
-    /* The provider returns the BASE resolver chain only — the
-     * RULE_DNS per-app substitution never leaks into the authorization map. */
-    if (provider(servers) != NETFIREWALL_SUCCESS) {
+    /* The provider returns this user's authorization set — the base
+     * resolver chain UNION the user's RULE_DNS servers. The resolver face
+     * substitutes RULE_DNS servers into per-app configs, so under default
+     * deny the data plane must recognize them too or their queries are
+     * dropped at the DNS gate. */
+    if (provider(userId, servers) != NETFIREWALL_SUCCESS) {
         NETNATIVE_LOGE("SyncUserDnsServerMaps: provider failed");
         return NETFIREWALL_ERR;
     }
@@ -1765,6 +1768,18 @@ void NetsysBpfNetFirewall::NotifyDnsDefaultActionChanged(int32_t userId, bool de
      * entries alongside the server-map sync and coalesces with any sweep
      * already in flight. */
     TriggerDnsPrewarm();
+}
+
+void NetsysBpfNetFirewall::NotifyDnsRuleDnsChanged(int32_t userId)
+{
+    if (userId < 0) {
+        return;
+    }
+    /* Registry state is untouched (RULE_DNS does not enter
+     * dnsUserHasAllowDomain_/dnsUserDefaultDeny_) — only the map content
+     * changes, so go straight to the async reconciliation. No pre-warm:
+     * the domain face is unaffected by a resolver-server change. */
+    ffrt::submit([userId]() { RunDnsServerSyncTask(userId); }, {}, {}, ffrt::task_attr().name("DnsSrvSync"));
 }
 
 void NetsysBpfNetFirewall::NotifyDnsResolverChanged()
@@ -1935,7 +1950,8 @@ void NetsysBpfNetFirewall::RunDnsPrewarmTask()
     }
 }
 
-void NetsysBpfNetFirewall::RegisterDnsServerSetProvider(std::function<int32_t(std::vector<std::string> &)> provider)
+void NetsysBpfNetFirewall::RegisterDnsServerSetProvider(
+    std::function<int32_t(int32_t userId, std::vector<std::string> &)> provider)
 {
     std::lock_guard<std::mutex> guard(dnsServerMutex_);
     dnsServerSetProvider_ = std::move(provider);
