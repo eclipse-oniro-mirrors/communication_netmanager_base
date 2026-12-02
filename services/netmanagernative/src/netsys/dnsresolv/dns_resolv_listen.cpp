@@ -43,7 +43,7 @@ static constexpr const uint32_t DNS_POST_QUERY_PARAM_SIZE =
  /* PUBLIC_DNS_SERVER moved to dns_param_cache.h: the firewall
   * authorization face (GetAuthorizedDnsServers) reads the same parameter
   * and the two must never drift apart. */
-    using namespace NetManagerStandard;
+using namespace NetManagerStandard;
 static constexpr int32_t DNS_REPLACE_NUM = 2;
 
 // LCOV_EXCL_START
