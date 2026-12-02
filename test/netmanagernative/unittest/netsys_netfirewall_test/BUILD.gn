@@ -55,6 +55,13 @@ ohos_unittest("netsys_netfirewall_test") {
     defines += [ "FEATURE_NET_FIREWALL_ENABLE" ]
   }
 
+  # Mirror the lib's public-DNS flag: GetAuthorizedDnsServers reads the
+  # PUBLIC_DNS_SERVER parameter only when the lib compiled the segment in,
+  # so the test assertions over that segment must appear/disappear with it.
+  if (netmanager_base_enable_public_dns_server) {
+    defines += [ "ENABLE_PUBLIC_DNS_SERVER" ]
+  }
+
   # external_deps is deliberately smaller than netsys_native_manager_static's
   # own set — the linker only pulls the .o files the assertions actually
   # reference. When adding assertions over new manager
@@ -63,6 +70,7 @@ ohos_unittest("netsys_netfirewall_test") {
     "c_utils:utils",
     "ffrt:libffrt",
     "hilog:libhilog",
+    "init:libbegetutil",
     "ipc:ipc_core",
     "safwk:system_ability_fwk",
   ]
