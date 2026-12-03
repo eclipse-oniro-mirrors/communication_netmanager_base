@@ -228,5 +228,43 @@ int32_t GetSelfTrafficStats(const AniNetworkInfo &networkInfo, bool hasSimId, Ne
     }
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
+
+int32_t GetUidRxBytesByBearTypeVec(rust::Vec<AniBearTypeBytesPair> &stats, uint32_t uid)
+{
+    std::unordered_map<uint32_t, uint64_t> statsMap;
+    int32_t ret = NetManagerStandard::NetStatsClient::GetInstance().GetUidRxBytesByBearType(uid, statsMap);
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    for (auto &item : statsMap) {
+        uint64_t bytes = item.second;
+        if (bytes > static_cast<uint64_t>(INT64_MAX)) {
+            bytes = static_cast<uint64_t>(INT64_MAX);
+        }
+        stats.push_back(OHOS::NetManagerAni::AniBearTypeBytesPair{
+            .bear_type = static_cast<int32_t>(item.first),
+            .bytes = static_cast<int64_t>(bytes)});
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t GetUidTxBytesByBearTypeVec(rust::Vec<AniBearTypeBytesPair> &stats, uint32_t uid)
+{
+    std::unordered_map<uint32_t, uint64_t> statsMap;
+    int32_t ret = NetManagerStandard::NetStatsClient::GetInstance().GetUidTxBytesByBearType(uid, statsMap);
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    for (auto &item : statsMap) {
+        uint64_t bytes = item.second;
+        if (bytes > static_cast<uint64_t>(INT64_MAX)) {
+            bytes = static_cast<uint64_t>(INT64_MAX);
+        }
+        stats.push_back(OHOS::NetManagerAni::AniBearTypeBytesPair{
+            .bear_type = static_cast<int32_t>(item.first),
+            .bytes = static_cast<int64_t>(bytes)});
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
 } // namespace NetManagerAni
 } // namespace OHOS

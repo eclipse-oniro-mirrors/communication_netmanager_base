@@ -16,6 +16,7 @@ use crate::register::*;
 use cxx::let_cxx_string;
 use cxx::UniquePtr;
 use ffi::NetStatsChangeInfo;
+use std::collections::HashMap;
 
 pub struct NetStatsClient;
 
@@ -100,6 +101,30 @@ impl NetStatsClient {
             return Err(ret);
         }
         Ok(bytes)
+    }
+
+    pub fn get_uid_rx_bytes_by_bear_type(uid: u32) -> Result<HashMap<i32, i64>, i32> {
+        let mut stats_vec: std::vec::Vec<ffi::AniBearTypeBytesPair> = Vec::new();
+        let ret = ffi::GetUidRxBytesByBearTypeVec(&mut stats_vec, uid);
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(stats_vec
+            .into_iter()
+            .map(|item| (item.bear_type, item.bytes))
+            .collect())
+    }
+
+    pub fn get_uid_tx_bytes_by_bear_type(uid: u32) -> Result<HashMap<i32, i64>, i32> {
+        let mut stats_vec: std::vec::Vec<ffi::AniBearTypeBytesPair> = Vec::new();
+        let ret = ffi::GetUidTxBytesByBearTypeVec(&mut stats_vec, uid);
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(stats_vec
+            .into_iter()
+            .map(|item| (item.bear_type, item.bytes))
+            .collect())
     }
 
     pub fn get_sockfd_rx_bytes(sockfd: i32) -> Result<u64, i32> {
@@ -409,6 +434,11 @@ pub mod ffi {
         pub net_stats_info: NetStatsInfoInner,
     }
 
+    pub struct AniBearTypeBytesPair {
+        pub bear_type: i32,
+        pub bytes: i64,
+    }
+
     pub struct IfaceInfo {
         pub iface: String,
         pub start_time: i32,
@@ -481,6 +511,10 @@ pub mod ffi {
             uid: u32,
             networkInfo: &mut AniNetworkInfo,
         ) -> i32;
+
+        fn GetUidRxBytesByBearTypeVec(stats: &mut Vec<AniBearTypeBytesPair>, uid: u32) -> i32;
+
+        fn GetUidTxBytesByBearTypeVec(stats: &mut Vec<AniBearTypeBytesPair>, uid: u32) -> i32;
 
         fn GetErrorCodeAndMessage(error_code: &mut i32) -> String;
 

@@ -123,6 +123,8 @@ public:
     MOCK_METHOD(int32_t, SetDpaCellularSharingTraffic, (nmd::NetworkDpaTrafficReport &traffic), (override));
     MOCK_METHOD(int32_t, GetTotalStats, (uint64_t &stats, uint32_t type), (override));
     MOCK_METHOD(int32_t, GetUidStats, (uint64_t &stats, uint32_t type, uint32_t uid), (override));
+    MOCK_METHOD(int32_t, GetUidStatsByBearType,
+        ((std::unordered_map<uint32_t, uint64_t> &stats), uint32_t type, uint32_t uid), (override));
     MOCK_METHOD(int32_t, GetIfaceStats, (uint64_t &stats, uint32_t type, const std::string &interfaceName), (override));
     MOCK_METHOD(int32_t, GetAllStatsInfo, (std::vector<OHOS::NetManagerStandard::NetStatsInfo> &stats), (override));
     MOCK_METHOD(int32_t, DeleteStatsInfo, (uint32_t uid), (override));

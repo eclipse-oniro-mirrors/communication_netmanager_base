@@ -50,6 +50,7 @@ private:
     std::map<uint32_t, ServiceInterface> opToInterfaceMap_;
     void InitNetInfoOpToInterfaceMap();
     void InitNetInfoOpToInterfaceMapPart2();
+    void InitStatsQueryOpToInterfaceMap();
     void InitBandwidthOpToInterfaceMap();
     void InitBandwidthOpToInterfaceMapExt();
     void InitFirewallOpToInterfaceMap();
@@ -144,6 +145,7 @@ private:
     int32_t CmdGetNetworkSharingTraffic(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetTotalStats(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetUidStats(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdGetUidStatsByBearType(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetIfaceStats(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetAllSimStatsInfo(MessageParcel &data, MessageParcel &reply);
     int32_t CmdDeleteSimStatsInfo(MessageParcel &data, MessageParcel &reply);

@@ -102,6 +102,7 @@ int32_t ReadPresetDomainsFromParcel(MessageParcel &data, std::map<uint32_t, std:
 NetsysNativeServiceStub::NetsysNativeServiceStub()
 {
     InitNetInfoOpToInterfaceMap();
+    InitStatsQueryOpToInterfaceMap();
     InitBandwidthOpToInterfaceMap();
     InitBandwidthOpToInterfaceMapExt();
     InitFirewallOpToInterfaceMap();
@@ -201,7 +202,7 @@ void NetsysNativeServiceStub::InitNetInfoOpToInterfaceMap()
         &NetsysNativeServiceStub::CmdSetPresetDomains;
 }
 
-void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
+void NetsysNativeServiceStub::InitStatsQueryOpToInterfaceMap()
 {
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_SHARING_NETWORK_TRAFFIC)] =
         &NetsysNativeServiceStub::CmdGetNetworkSharingTraffic;
@@ -211,6 +212,8 @@ void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
         &NetsysNativeServiceStub::CmdGetTotalStats;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_UID_STATS)] =
         &NetsysNativeServiceStub::CmdGetUidStats;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_UID_STATS_BY_BEAR_TYPE)] =
+        &NetsysNativeServiceStub::CmdGetUidStatsByBearType;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_IFACE_STATS)] =
         &NetsysNativeServiceStub::CmdGetIfaceStats;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_ALL_SIM_STATS_INFO)] =
@@ -223,6 +226,10 @@ void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
         &NetsysNativeServiceStub::CmdDeleteStatsInfo;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_COOKIE_STATS)] =
         &NetsysNativeServiceStub::CmdGetCookieStats;
+}
+
+void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
+{
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_NETWORK_CREATE_VIRTUAL)] =
         &NetsysNativeServiceStub::CmdNetworkCreateVirtual;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_NETWORK_ADD_UIDS)] =
@@ -1684,9 +1691,9 @@ int32_t NetsysNativeServiceStub::CmdGetTotalStats(MessageParcel &data, MessagePa
 int32_t NetsysNativeServiceStub::CmdGetUidStats(MessageParcel &data, MessageParcel &reply)
 {
     uint32_t type = data.ReadUint32();
-    uint32_t uId = data.ReadUint32();
+    uint32_t uid = data.ReadUint32();
     uint64_t stats = 0;
-    int32_t result = GetUidStats(stats, type, uId);
+    int32_t result = GetUidStats(stats, type, uid);
     if (!reply.WriteInt32(result)) {
         NETNATIVE_LOGE("Write parcel failed");
         return ERR_FLATTEN_OBJECT;
@@ -1694,6 +1701,36 @@ int32_t NetsysNativeServiceStub::CmdGetUidStats(MessageParcel &data, MessageParc
     if (!reply.WriteUint64(stats)) {
         NETNATIVE_LOGE("Write parcel failed");
         return ERR_FLATTEN_OBJECT;
+    }
+    return result;
+}
+
+int32_t NetsysNativeServiceStub::CmdGetUidStatsByBearType(MessageParcel &data, MessageParcel &reply)
+{
+    uint32_t type = 0;
+    uint32_t uid = 0;
+    if (!data.ReadUint32(type) || !data.ReadUint32(uid)) {
+        NETNATIVE_LOGE("read parcel failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t result = GetUidStatsByBearType(stats, type, uid);
+    if (!reply.WriteInt32(result)) {
+        NETNATIVE_LOGE("Write parcel failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (result != ERR_NONE) {
+        return result;
+    }
+    if (!reply.WriteUint32(static_cast<uint32_t>(stats.size()))) {
+        NETNATIVE_LOGE("Write parcel failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    for (const auto &item : stats) {
+        if (!reply.WriteUint32(item.first) || !reply.WriteUint64(item.second)) {
+            NETNATIVE_LOGE("Write parcel failed");
+            return ERR_FLATTEN_OBJECT;
+        }
     }
     return result;
 }

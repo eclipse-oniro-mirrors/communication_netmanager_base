@@ -254,6 +254,26 @@ int32_t NetStatsClient::GetUidTxBytes(uint64_t &stats, uint32_t uid)
     return proxy->GetUidTxBytes(stats, uid);
 }
 
+int32_t NetStatsClient::GetUidRxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType)
+{
+    sptr<INetStatsService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetUidRxBytesByBearType(uid, statsByBearType);
+}
+
+int32_t NetStatsClient::GetUidTxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType)
+{
+    sptr<INetStatsService> proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetUidTxBytesByBearType(uid, statsByBearType);
+}
+
 int32_t NetStatsClient::GetIfaceStatsDetail(const std::string &iface, uint64_t start, uint64_t end,
                                             NetStatsInfo &statsInfo)
 {

@@ -164,3 +164,19 @@ pub fn set_traffic_plan_info(sim_id: i32, param: i32, value: i64) -> Result<(), 
     NetStatsClient::set_traffic_plan_info(sim_id, param, value)
         .map_err(convert_to_business_error)
 }
+
+#[ani_rs::native]
+pub fn get_uid_rx_bytes_by_bear_type(uid: i64) -> Result<HashMap<i32, i64>, BusinessError> {
+    if uid < 0 || uid > u32::MAX as i64 {
+        return Err(convert_to_business_error(401));
+    }
+    NetStatsClient::get_uid_rx_bytes_by_bear_type(uid as u32).map_err(convert_to_business_error)
+}
+
+#[ani_rs::native]
+pub fn get_uid_tx_bytes_by_bear_type(uid: i64) -> Result<HashMap<i32, i64>, BusinessError> {
+    if uid < 0 || uid > u32::MAX as i64 {
+        return Err(convert_to_business_error(401));
+    }
+    NetStatsClient::get_uid_tx_bytes_by_bear_type(uid as u32).map_err(convert_to_business_error)
+}

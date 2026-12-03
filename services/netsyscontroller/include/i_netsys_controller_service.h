@@ -23,6 +23,7 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <unordered_map>
 
 #include "dns_config_client.h"
 #include "interface_type.h"
@@ -814,6 +815,17 @@ public:
      * @return returns the traffic of the uid
      */
     virtual int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid) = 0;
+
+    /**
+     * Get uid traffic by bearer type
+     *
+     * @param stats stats indexed by bearer type
+     * @param type type
+     * @param uid uid
+     * @return returns the traffic of the uid indexed by bearer type
+     */
+    virtual int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                          uint32_t uid) = 0;
 
     /**
      * Get Iface traffic

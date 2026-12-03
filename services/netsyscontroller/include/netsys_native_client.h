@@ -21,6 +21,7 @@
 #include <netdb.h>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 #include "i_netsys_service.h"
 #include "i_net_diag_callback.h"
@@ -769,6 +770,16 @@ public:
      * @return returns the traffic of the uid
      */
     int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid);
+
+    /**
+     * Get uid traffic by bearer type
+     *
+     * @param stats stats indexed by bearer type
+     * @param type type
+     * @param uid uid
+     * @return returns the traffic of the uid indexed by bearer type
+     */
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type, uint32_t uid);
 
     /**
      * Get Iface traffic

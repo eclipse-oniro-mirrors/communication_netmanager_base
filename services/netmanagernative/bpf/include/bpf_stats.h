@@ -21,6 +21,7 @@
 #include <string>
 #include <set>
 #include <mutex>
+#include <unordered_map>
 
 #include "bpf_def.h"
 #include "bpf_mapper.h"
@@ -58,6 +59,16 @@ public:
      * @return returns uid stats
      */
     int32_t GetUidStats(uint64_t &stats, StatsType type, uint32_t uid);
+
+    /**
+     * Get the Uid Stats indexed by bearer type
+     *
+     * @param stats Output traffic data indexed by bearer type
+     * @param type StatsType traffic data type
+     * @param uid app uid
+     * @return returns uid stats indexed by bearer type
+     */
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, StatsType type, uint32_t uid);
 
     /**
      * Get the Iface Stats

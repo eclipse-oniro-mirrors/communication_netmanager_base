@@ -399,6 +399,11 @@ public:
         return 0;
     }
 
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type, uint32_t uid) override
+    {
+        return 0;
+    }
+
     int32_t GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName) override
     {
         return 0;

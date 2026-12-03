@@ -192,6 +192,16 @@ public:
     {
         return 0;
     }
+
+    ErrCode GetUidRxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType) override
+    {
+        return 0;
+    }
+
+    ErrCode GetUidTxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType) override
+    {
+        return 0;
+    }
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

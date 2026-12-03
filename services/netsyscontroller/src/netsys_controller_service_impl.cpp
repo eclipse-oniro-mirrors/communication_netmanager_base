@@ -785,6 +785,13 @@ int32_t NetsysControllerServiceImpl::GetUidStats(uint64_t &stats, uint32_t type,
     return netsysClient_->GetUidStats(stats, type, uid);
 }
 
+int32_t NetsysControllerServiceImpl::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats,
+                                                           uint32_t type, uint32_t uid)
+{
+    NETMGR_LOG_D("GetUidStatsByBearType: type=%{public}d uid=%{public}d", type, uid);
+    return netsysClient_->GetUidStatsByBearType(stats, type, uid);
+}
+
 int32_t NetsysControllerServiceImpl::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     NETMGR_LOG_D("GetIfaceStats: type=%{public}d", type);

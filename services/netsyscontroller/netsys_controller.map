@@ -81,6 +81,8 @@
       "OHOS::NetManagerStandard::NetsysController::GetTotalStats(unsigned long long&, unsigned int)";
       "OHOS::NetManagerStandard::NetsysController::GetUidStats(unsigned long&, unsigned int, unsigned int)";
       "OHOS::NetManagerStandard::NetsysController::GetUidStats(unsigned long long&, unsigned int, unsigned int)";
+      "OHOS::NetManagerStandard::NetsysController::GetUidStatsByBearType(std::__h::unordered_map<unsigned int, unsigned long, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<std::__h::pair<unsigned int const, unsigned long>>>&, unsigned int, unsigned int)";
+      "OHOS::NetManagerStandard::NetsysController::GetUidStatsByBearType(std::__h::unordered_map<unsigned int, unsigned long long, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<std::__h::pair<unsigned int const, unsigned long long>>>&, unsigned int, unsigned int)";
       "OHOS::NetManagerStandard::NetsysController::GetUidTxBytes(unsigned int)";
       "OHOS::NetManagerStandard::NetsysController::GetUidRxBytes(unsigned int)";
       "OHOS::NetManagerStandard::NetsysController::InterfaceGetList()";

@@ -2046,7 +2046,7 @@ int32_t NetsysNativeServiceProxy::GetTotalStats(uint64_t &stats, uint32_t type)
 
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2054,7 +2054,7 @@ int32_t NetsysNativeServiceProxy::GetTotalStats(uint64_t &stats, uint32_t type)
         return ret;
     }
     if (!reply.ReadUint64(stats)) {
-        NETNATIVE_LOGE("get stats falil");
+        NETNATIVE_LOGE("get stats failed");
         return ERR_FLATTEN_OBJECT;
     }
 
@@ -2083,7 +2083,7 @@ int32_t NetsysNativeServiceProxy::GetUidStats(uint64_t &stats, uint32_t type, ui
 
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2093,8 +2093,58 @@ int32_t NetsysNativeServiceProxy::GetUidStats(uint64_t &stats, uint32_t type, ui
         return ret;
     }
     if (!reply.ReadUint64(stats)) {
-        NETNATIVE_LOGE("get stats falil");
+        NETNATIVE_LOGE("get stats failed");
         return ERR_FLATTEN_OBJECT;
+    }
+    return ERR_NONE;
+}
+
+int32_t NetsysNativeServiceProxy::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats,
+                                                        uint32_t type, uint32_t uid)
+{
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (!data.WriteUint32(type)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (!data.WriteUint32(uid)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    if (ERR_NONE !=
+        SendRequest(static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_UID_STATS_BY_BEAR_TYPE), data, reply,
+            option)) {
+        NETNATIVE_LOGE("proxy SendRequest failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+
+    int32_t ret;
+    if (!reply.ReadInt32(ret)) {
+        NETNATIVE_LOGE("get ret failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (ret != ERR_NONE) {
+        NETNATIVE_LOGE("fail to GetUidStatsByBearType ret= %{public}d", ret);
+        return ret;
+    }
+    uint32_t size = 0;
+    if (!reply.ReadUint32(size)) {
+        NETNATIVE_LOGE("get size failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    stats.clear();
+    size = (size > MAX_CONFIG_LIST_SIZE) ? MAX_CONFIG_LIST_SIZE : size;
+    for (uint32_t i = 0; i < size; ++i) {
+        uint32_t bearType = 0;
+        uint64_t bytes = 0;
+        if (!reply.ReadUint32(bearType) || !reply.ReadUint64(bytes)) {
+            NETNATIVE_LOGE("get stats entry failed");
+            return ERR_FLATTEN_OBJECT;
+        }
+        stats[bearType] = bytes;
     }
     return ERR_NONE;
 }
@@ -2121,7 +2171,7 @@ int32_t NetsysNativeServiceProxy::GetIfaceStats(uint64_t &stats, uint32_t type, 
 
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2131,7 +2181,7 @@ int32_t NetsysNativeServiceProxy::GetIfaceStats(uint64_t &stats, uint32_t type, 
         return ret;
     }
     if (!reply.ReadUint64(stats)) {
-        NETNATIVE_LOGE("get stats falil");
+        NETNATIVE_LOGE("get stats failed");
         return ERR_FLATTEN_OBJECT;
     }
     return ERR_NONE;
@@ -2154,7 +2204,7 @@ int32_t NetsysNativeServiceProxy::GetAllSimStatsInfo(std::vector<OHOS::NetManage
 
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2188,7 +2238,7 @@ int32_t NetsysNativeServiceProxy::DeleteSimStatsInfo(uint32_t uid)
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2214,7 +2264,7 @@ int32_t NetsysNativeServiceProxy::GetAllStatsInfo(std::vector<OHOS::NetManagerSt
 
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2248,7 +2298,7 @@ int32_t NetsysNativeServiceProxy::DeleteStatsInfo(uint32_t uid)
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2284,7 +2334,7 @@ int32_t NetsysNativeServiceProxy::SetNetStateTrafficMap(uint8_t flag, uint64_t a
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2320,7 +2370,7 @@ int32_t NetsysNativeServiceProxy::GetNetStateTrafficMap(uint8_t flag, uint64_t &
 
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2330,7 +2380,7 @@ int32_t NetsysNativeServiceProxy::GetNetStateTrafficMap(uint8_t flag, uint64_t &
         return ret;
     }
     if (!reply.ReadUint64(availableTraffic)) {
-        NETNATIVE_LOGE("get traffic falil");
+        NETNATIVE_LOGE("get traffic failed");
         return ERR_FLATTEN_OBJECT;
     }
     return ERR_NONE;
@@ -2357,7 +2407,7 @@ int32_t NetsysNativeServiceProxy::ClearIncreaseTrafficMap()
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2388,7 +2438,7 @@ int32_t NetsysNativeServiceProxy::ClearSimStatsBpfMap()
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -2422,7 +2472,7 @@ int32_t NetsysNativeServiceProxy::DeleteIncreaseTrafficMap(uint64_t ifIndex)
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return NETMANAGER_ERR_READ_REPLY_FAIL;
     }
     if (ret != ERR_NONE) {
@@ -2458,7 +2508,7 @@ int32_t NetsysNativeServiceProxy::UpdateIfIndexMap(int8_t key, uint64_t index)
     }
     int32_t ret;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     if (ret != ERR_NONE) {
@@ -3185,12 +3235,12 @@ int32_t NetsysNativeServiceProxy::GetCookieStats(uint64_t &stats, uint32_t type,
 
     int32_t ret = NetManagerStandard::NETMANAGER_SUCCESS;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
 
     if (!reply.ReadUint64(stats)) {
-        NETNATIVE_LOGE("get stats falil");
+        NETNATIVE_LOGE("get stats failed");
         return ERR_FLATTEN_OBJECT;
     }
     return ret;
@@ -3214,20 +3264,20 @@ int32_t NetsysNativeServiceProxy::GetNetworkSharingType(std::set<uint32_t>& shar
 
     ret = NetManagerStandard::NETMANAGER_SUCCESS;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
 
     uint32_t count = ERR_NONE;
     if (!reply.ReadUint32(count)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     uint32_t tmp = ERR_NONE;
     count = (count > MAX_SHARING_TYPE_SIZE) ? MAX_SHARING_TYPE_SIZE : count;
     for (size_t index = 0; index < count; ++index) {
         if (!reply.ReadUint32(tmp)) {
-            NETNATIVE_LOGE("GetNetworkSharingType falil");
+            NETNATIVE_LOGE("GetNetworkSharingType failed");
             return ERR_FLATTEN_OBJECT;
         }
         sharingTypeIsOn.insert(tmp);
@@ -3260,7 +3310,7 @@ int32_t NetsysNativeServiceProxy::UpdateNetworkSharingType(uint32_t type, bool i
 
     ret = NetManagerStandard::NETMANAGER_SUCCESS;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("UpdateNetworkSharingType get ret falil");
+        NETNATIVE_LOGE("UpdateNetworkSharingType get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
 
@@ -4307,7 +4357,7 @@ int32_t NetsysNativeServiceProxy::CreateVlan(const std::string &ifName, uint32_t
     }
     int32_t ret = NetManagerStandard::NETMANAGER_SUCCESS;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     // LCOV_EXCL_STOP
@@ -4335,7 +4385,7 @@ int32_t NetsysNativeServiceProxy::DestroyVlan(const std::string &ifName, uint32_
     }
     int32_t ret = NetManagerStandard::NETMANAGER_SUCCESS;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     // LCOV_EXCL_STOP
@@ -4365,7 +4415,7 @@ int32_t NetsysNativeServiceProxy::AddVlanIp(const std::string &ifName, uint32_t 
     }
     int32_t ret = NetManagerStandard::NETMANAGER_SUCCESS;
     if (!reply.ReadInt32(ret)) {
-        NETNATIVE_LOGE("get ret falil");
+        NETNATIVE_LOGE("get ret failed");
         return ERR_FLATTEN_OBJECT;
     }
     // LCOV_EXCL_STOP

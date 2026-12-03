@@ -1521,6 +1521,17 @@ int32_t NetsysNativeClient::GetUidStats(uint64_t &stats, uint32_t type, uint32_t
     return proxy->GetUidStats(stats, type, uid);
 }
 
+int32_t NetsysNativeClient::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                                  uint32_t uid)
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetUidStatsByBearType(stats, type, uid);
+}
+
 int32_t NetsysNativeClient::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     auto proxy = GetProxy();

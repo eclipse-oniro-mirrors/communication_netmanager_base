@@ -892,6 +892,17 @@ int32_t NetsysNativeService::GetUidStats(uint64_t &stats, uint32_t type, uint32_
     return bpfStats_->GetUidStats(stats, static_cast<OHOS::NetManagerStandard::StatsType>(type), uid);
 }
 
+int32_t NetsysNativeService::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                                   uint32_t uid)
+{
+    if (bpfStats_ == nullptr) {
+        NETNATIVE_LOGE("bpfStats is null.");
+        return NetManagerStandard::NETMANAGER_ERROR;
+    }
+
+    return bpfStats_->GetUidStatsByBearType(stats, static_cast<OHOS::NetManagerStandard::StatsType>(type), uid);
+}
+
 int32_t NetsysNativeService::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     if (bpfStats_ == nullptr) {
