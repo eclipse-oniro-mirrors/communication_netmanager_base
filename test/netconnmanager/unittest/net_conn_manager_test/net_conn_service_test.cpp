@@ -2942,6 +2942,26 @@ HWTEST_F(NetConnServiceTest, IsInPreferredListTest005, TestSize.Level1) {
     EXPECT_FALSE(ret);
 }
 
+HWTEST_F(NetConnServiceTest, IsInPreferredListTest006, TestSize.Level1) {
+    std::string hostName = "example.com";
+    std::string oversizedPattern(257, 'a');
+    std::vector<std::string> patterns = {"^example\\.[a-z]{2,}$", oversizedPattern};
+    auto compiled = NetConnService::GetInstance()->CompilePreferredRegexList(patterns);
+    ASSERT_EQ(compiled.size(), 1);
+    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, compiled);
+    EXPECT_TRUE(ret);
+}
+
+HWTEST_F(NetConnServiceTest, IsInPreferredListTest007, TestSize.Level1) {
+    std::string hostName = "example.com";
+    std::string maxLengthPattern(256, 'a');
+    std::vector<std::string> patterns = {maxLengthPattern};
+    auto compiled = NetConnService::GetInstance()->CompilePreferredRegexList(patterns);
+    ASSERT_EQ(compiled.size(), 1);
+    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, compiled);
+    EXPECT_FALSE(ret);
+}
+
 HWTEST_F(NetConnServiceTest, UpdateUidDeadFlowResetTest001, TestSize.Level1)
 {
     std::vector<std::string> bundleNameVec;
@@ -4686,7 +4706,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceTooLarg
     if (!PrepareCloudRegexFileOrSkip(std::string(TEST_CLOUD_PUSH_OVERSIZE_FILE_SIZE, 'x'))) {
         return;
     }
-        auto service = std::make_shared<NetConnService>();
+    auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
     EXPECT_FALSE(service->CopyCloudPushRegexFile());
     EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
