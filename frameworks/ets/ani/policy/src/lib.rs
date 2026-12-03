@@ -55,6 +55,8 @@ ani_constructor! {
         "onNetBackgroundPolicyChangeSync": register::on_net_background_policy_change,
         "offNetBackgroundPolicyChangeSync": register::off_net_background_policy_change,
         "showAppNetPolicySettingsSync": policy::show_app_net_policy_settings,
+        "setAppNetAccessPolicySync" : policy::set_app_net_access_policy,
+        "getAppNetAccessPolicySync" : policy::get_app_net_access_policy,
     ]
 }
 

@@ -38,6 +38,8 @@
 #include "set_network_access_policy_context.h"
 #include "get_network_access_policy_context.h"
 #include "get_self_network_access_policy_context.h"
+#include "set_app_net_access_policy_context.h"
+#include "get_app_net_access_policy_context.h"
 #include "show_app_net_policy_settings.h"
 
 #define DEFINE_REMIND(REMIND) \
@@ -92,6 +94,8 @@ constexpr const char *NET_BACKGROUND_POLICY = "NetBackgroundPolicy";
 constexpr const char *FUNCTION_SET_NETWORK_ACCESS_POLICY = "setNetworkAccessPolicy";
 constexpr const char *FUNCTION_GET_NETWORK_ACCESS_POLICY = "getNetworkAccessPolicy";
 constexpr const char *FUNCTION_GET_SELF_NETWORK_ACCESS_POLICY = "getNetAccessPolicy";
+constexpr const char *FUNCTION_SET_APP_NET_ACCESS_POLICY = "setAppNetAccessPolicy";
+constexpr const char *FUNCTION_GET_APP_NET_ACCESS_POLICY = "getAppNetAccessPolicy";
 constexpr const char *FUNCTION_SHOW_APP_NET_POLICY_SETTINGS = "showAppNetPolicySettings";
 
 enum MeteringMode {
@@ -242,6 +246,20 @@ napi_value GetSelfNetworkAccessPolicy(napi_env env, napi_callback_info info)
         NetPolicyAsyncWork::GetSelfNetworkAccessPolicyCallback);
 }
 
+napi_value SetAppNetAccessPolicy(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<SetAppNetAccessPolicyContext>(
+        env, info, FUNCTION_SET_APP_NET_ACCESS_POLICY, nullptr, NetPolicyAsyncWork::ExecSetAppNetAccessPolicy,
+        NetPolicyAsyncWork::SetAppNetAccessPolicyCallback);
+}
+
+napi_value GetAppNetAccessPolicy(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<GetAppNetAccessPolicyContext>(
+        env, info, FUNCTION_GET_APP_NET_ACCESS_POLICY, nullptr, NetPolicyAsyncWork::ExecGetAppNetAccessPolicy,
+        NetPolicyAsyncWork::GetAppNetAccessPolicyCallback);
+}
+
 napi_value On(napi_env env, napi_callback_info info)
 {
     return PolicyObserverWrapper::GetInstance().On(env, info,
@@ -360,6 +378,8 @@ napi_value InitPolicyModule(napi_env env, napi_value exports)
             DECLARE_NAPI_FUNCTION(FUNCTION_SET_NETWORK_ACCESS_POLICY, SetNetworkAccessPolicy),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_NETWORK_ACCESS_POLICY, GetNetworkAccessPolicy),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_SELF_NETWORK_ACCESS_POLICY, GetSelfNetworkAccessPolicy),
+            DECLARE_NAPI_FUNCTION(FUNCTION_SET_APP_NET_ACCESS_POLICY, SetAppNetAccessPolicy),
+            DECLARE_NAPI_FUNCTION(FUNCTION_GET_APP_NET_ACCESS_POLICY, GetAppNetAccessPolicy),
             DECLARE_NAPI_FUNCTION(FUNCTION_SHOW_APP_NET_POLICY_SETTINGS, ShowAppNetPolicySettings),
             DECLARE_NAPI_FUNCTION(FUNCTION_ON, On),
             DECLARE_NAPI_FUNCTION(FUNCTION_OFF, Off),

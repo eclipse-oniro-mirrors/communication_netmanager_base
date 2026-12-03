@@ -69,6 +69,8 @@ ohos_shared_library("policy") {
     "src/update_remind_policy_context.cpp",
     "src/show_app_net_policy_settings.cpp",
     "src/get_self_network_access_policy_context.cpp",
+    "src/set_app_net_access_policy_context.cpp",
+    "src/get_app_net_access_policy_context.cpp",
   ]
 
   configs = [ ":policy_config" ]

@@ -259,6 +259,28 @@ bool NetPolicyExec::ExecGetSelfNetworkAccessPolicy(GetSelfNetworkAccessPolicyCon
     return true;
 }
 
+bool NetPolicyExec::ExecSetAppNetAccessPolicy(SetAppNetAccessPolicyContext *context)
+{
+    int32_t errorCode = NetPolicyClient::GetInstance().SetAppNetAccessPolicy(context->policy_);
+    if (errorCode != NETMANAGER_SUCCESS) {
+        NETMANAGER_BASE_LOGE("exec SetAppNetAccessPolicy failed errorCode: %{public}d", errorCode);
+        context->SetErrorCode(errorCode);
+        return false;
+    }
+    return true;
+}
+
+bool NetPolicyExec::ExecGetAppNetAccessPolicy(GetAppNetAccessPolicyContext *context)
+{
+    int32_t errorCode = NetPolicyClient::GetInstance().GetAppNetAccessPolicy(context->policy_);
+    if (errorCode != NETMANAGER_SUCCESS) {
+        NETMANAGER_BASE_LOGE("exec GetAppNetAccessPolicy failed errorCode: %{public}d", errorCode);
+        context->SetErrorCode(errorCode);
+        return false;
+    }
+    return true;
+}
+
 napi_value NetPolicyExec::SetPolicyByUidCallback(SetPolicyByUidContext *context)
 {
     return NapiUtils::GetUndefined(context->GetEnv());
@@ -434,6 +456,19 @@ napi_value NetPolicyExec::GetNetworkAccessPolicyCallback(GetNetworkAccessPolicyC
 }
 
 napi_value NetPolicyExec::GetSelfNetworkAccessPolicyCallback(GetSelfNetworkAccessPolicyContext *context)
+{
+    napi_value obj = NapiUtils::CreateObject(context->GetEnv());
+    NapiUtils::SetBooleanProperty(context->GetEnv(), obj, "allowWiFi", context->policy_.allowWiFi);
+    NapiUtils::SetBooleanProperty(context->GetEnv(), obj, "allowCellular", context->policy_.allowCellular);
+    return obj;
+}
+
+napi_value NetPolicyExec::SetAppNetAccessPolicyCallback(SetAppNetAccessPolicyContext *context)
+{
+    return NapiUtils::GetUndefined(context->GetEnv());
+}
+
+napi_value NetPolicyExec::GetAppNetAccessPolicyCallback(GetAppNetAccessPolicyContext *context)
 {
     napi_value obj = NapiUtils::CreateObject(context->GetEnv());
     NapiUtils::SetBooleanProperty(context->GetEnv(), obj, "allowWiFi", context->policy_.allowWiFi);
