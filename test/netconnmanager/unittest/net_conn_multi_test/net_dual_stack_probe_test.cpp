@@ -33,10 +33,12 @@ constexpr const char *TEST_HTTP_URL = "http://connectivitycheck.platform.hicloud
 constexpr const char *TEST_HTTPS_URL = "https://connectivitycheck.platform.hicloud.com/generate_204";
 class TestMonitorCallback : public INetMonitorCallback {
 public:
-    inline void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect) override
+    inline void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+        const PortalCapability &capability) override
     {
         (void)netDetectionState;
         (void)urlRedirect;
+        (void)capability;
     }
     inline void OnHandleDualStackProbeResult(DualStackProbeResultCode dualStackProbeResultCode) override
     {

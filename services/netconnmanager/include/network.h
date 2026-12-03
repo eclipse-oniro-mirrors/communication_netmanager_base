@@ -74,7 +74,8 @@ public:
     void UpdateGlobalHttpProxy(const HttpProxy &httpProxy);
     void NetDetectionForDnsHealth(bool dnsHealthSuccess);
 
-    void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect) override;
+    void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+        const PortalCapability &capability) override;
     void OnHandleDualStackProbeResult(DualStackProbeResultCode dualStackProbeResultCode) override;
 
     bool ResumeNetworkInfo();
@@ -96,9 +97,11 @@ private:
     bool ReleaseBasicNetwork();
     bool ReleaseVirtualNetwork();
     void InitNetMonitor();
-    void HandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect);
+    void HandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+        const PortalCapability &capability);
     void HandleNetProbeResult(DualStackProbeResultCode DualStackProbeResultCode);
-    void NotifyNetDetectionResult(NetDetectionResultCode detectionResult, const std::string &urlRedirect);
+    void NotifyNetDetectionResult(NetDetectionResultCode detectionResult, const std::string &urlRedirect,
+        const PortalCapability &capability);
     NetDetectionResultCode NetDetectionResultConvert(int32_t internalRet);
     void SendConnectionChangedBroadcast(const NetConnState &netConnState) const;
     void SendSupplierFaultHiSysEvent(NetConnSupplerFault errorType, const std::string &errMsg);

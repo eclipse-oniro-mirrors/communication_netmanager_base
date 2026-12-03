@@ -18,6 +18,7 @@
 
 #include "net_conn_types.h"
 #include "dual_stack_probe_callback.h"
+#include "net_link_info.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -26,7 +27,8 @@ public:
     virtual ~INetMonitorCallback() = default;
 
 public:
-    virtual void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect) = 0;
+    virtual void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+        const PortalCapability &capability) = 0;
     virtual void OnHandleDualStackProbeResult(DualStackProbeResultCode dualStackProbeResultCode);
 };
 } // namespace NetManagerStandard

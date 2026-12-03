@@ -24,6 +24,7 @@
 #include "net_link_info.h"
 #include "net_manager_constants.h"
 #include "net_proxy_userinfo.h"
+#include "portal_capability.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -245,6 +246,181 @@ HWTEST_F(NetHttpProbeTest, FillProxyUserInfoTest002, TestSize.Level1)
     instance_->FillProxyUserInfo(proxyConfig);
     EXPECT_EQ(proxyConfig.username, "seeduser");
     EXPECT_EQ(proxyConfig.password, "seedpass");
+}
+
+/**
+ * @tc.number: NetHttpProbeResultCapabilityTest001
+ * @tc.name: Test NetHttpProbeResult capability constructor and capability comparison
+ * @tc.desc: Verify the capability constructor stores fields retrievable via GetCapability,
+ *           portal results compare equal only when redirect url and capability both match,
+ *           and operator= copies the capability.
+ */
+HWTEST_F(NetHttpProbeTest, NetHttpProbeResultCapabilityTest001, TestSize.Level1)
+{
+    PortalCapability capability;
+    capability.multiDeviceNoAuth = true;
+    capability.maxDevicesPerAccount = 3;
+    capability.authByAtomicService = true;
+    capability.atomicServiceUrl = "https://example.com/atomic";
+    NetHttpProbeResult portalResult(302, "http://portal.example.com", capability);
+    EXPECT_TRUE(portalResult.IsNeedPortal());
+    EXPECT_TRUE(portalResult.GetCapability().HasMultiDeviceCapability());
+    EXPECT_EQ(portalResult.GetCapability().maxDevicesPerAccount, 3);
+    EXPECT_EQ(portalResult.GetCapability().atomicServiceUrl, "https://example.com/atomic");
+
+    /* Both portal results share the redirect url and the capability. */
+    NetHttpProbeResult sameResult(302, "http://portal.example.com", capability);
+    EXPECT_TRUE(portalResult == sameResult);
+    EXPECT_FALSE(portalResult != sameResult);
+
+    /* Same redirect url but a different capability breaks the portal equality. */
+    PortalCapability different = capability;
+    different.maxDevicesPerAccount = 5;
+    NetHttpProbeResult diffResult(302, "http://portal.example.com", different);
+    EXPECT_FALSE(portalResult == diffResult);
+    EXPECT_TRUE(portalResult != diffResult);
+
+    /* Assignment must carry the capability over. */
+    NetHttpProbeResult assigned;
+    assigned = portalResult;
+    EXPECT_TRUE(assigned == portalResult);
+    EXPECT_EQ(assigned.GetCapability().atomicServiceUrl, "https://example.com/atomic");
+}
+
+/**
+ * @tc.number: ParsePortalCapabilityEdgeTest001
+ * @tc.name: Test ParsePortalCapability with malformed fastAuth script bodies
+ * @tc.desc: Verify graceful false returns when the fastAuth tag lacks a close tag, lacks a
+ *           json object before the close tag, holds a json end before json start, embeds
+ *           unparsable json, or carries a data object without any capability keys.
+ */
+HWTEST_F(NetHttpProbeTest, ParsePortalCapabilityEdgeTest001, TestSize.Level1)
+{
+    constexpr const char *tagOpen = "<script type=\"application/json\" id=\"portal-fastAuth-data\">";
+    PortalCapability parsed;
+    /* FastAuth tag present but the close tag is truncated away. */
+    EXPECT_FALSE(ParsePortalCapability(std::string(tagOpen) + "{\"data\":", parsed));
+    /* No '}' in front of the close tag: jsonEnd cannot be located. */
+    EXPECT_FALSE(ParsePortalCapability(std::string(tagOpen) + "{</script>", parsed));
+    /* A '}' only before the tag: jsonEnd ends up before jsonStart. */
+    EXPECT_FALSE(ParsePortalCapability(std::string("{\"x\":1}") + tagOpen + "{</script>", parsed));
+    /* Extracted segment is not parsable json. */
+    EXPECT_FALSE(ParsePortalCapability(std::string(tagOpen) + "{invalid}</script>", parsed));
+    /* Data object exists but none of the four capability keys is present. */
+    EXPECT_FALSE(
+        ParsePortalCapability(std::string(tagOpen) + "{\"data\":{\"answer\":42}}</script>", parsed));
+}
+
+/**
+ * @tc.number: ParsePortalCapabilityClampTest001
+ * @tc.name: Test ParsePortalCapability clamp rules and atomicServiceUrl validation
+ * @tc.desc: Verify negative or oversized maxDevicesPerAccount values are clamped to 0 and the
+ *           upper limit, and an atomicServiceUrl is kept only when it is a string, https and
+ *           within the length limit; multiDeviceNoAuth shadows the raw json value.
+ */
+HWTEST_F(NetHttpProbeTest, ParsePortalCapabilityClampTest001, TestSize.Level1)
+{
+    constexpr const char *tagOpen = "<script type=\"application/json\" id=\"portal-fastAuth-data\">";
+    constexpr const char *tagClose = "</script>";
+    PortalCapability parsed;
+
+    /* Negative device count is clamped down to 0. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) + "{\"data\":{\"multiDeviceNoAuth\":true,\"maxDevicesPerAccount\":-2}}" + tagClose,
+        parsed));
+    EXPECT_TRUE(parsed.multiDeviceNoAuth);
+    EXPECT_EQ(parsed.maxDevicesPerAccount, 0);
+
+    /* Oversized device count is clamped to the server-side limit. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) + "{\"data\":{\"maxDevicesPerAccount\":99}}" + tagClose, parsed));
+    EXPECT_EQ(parsed.maxDevicesPerAccount, 8);
+
+    /* A non-string atomicServiceUrl is dropped. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) + "{\"data\":{\"multiDeviceNoAuth\":true,\"atomicServiceUrl\":123}}" + tagClose,
+        parsed));
+    EXPECT_TRUE(parsed.atomicServiceUrl.empty());
+
+    /* A non-https atomicServiceUrl is dropped. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) +
+            "{\"data\":{\"multiDeviceNoAuth\":true,\"atomicServiceUrl\":\"http://example.com/atomic\"}}" + tagClose,
+        parsed));
+    EXPECT_TRUE(parsed.atomicServiceUrl.empty());
+
+    /* An https atomicServiceUrl beyond the length limit is dropped. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) + "{\"data\":{\"multiDeviceNoAuth\":true,\"atomicServiceUrl\":\"https://" +
+            std::string(1030, 'a') + "\"}}" + tagClose,
+        parsed));
+    EXPECT_TRUE(parsed.atomicServiceUrl.empty());
+
+    /* The https scheme alone does not rescue an oversized url, but the other
+     * capability fields are still parsed. */
+    EXPECT_TRUE(parsed.multiDeviceNoAuth);
+}
+
+/**
+ * @tc.number: ParsePortalCapabilityGarbageTest001
+ * @tc.name: Test capability extraction immunity to junk containing braces
+ * @tc.desc: Verify the extraction is brace-balanced: json followed by brace junk
+ *           between the object end and the close tag or after the close tag must
+ *           not corrupt the segment, braces inside string values must not
+ *           truncate it, and an extracted json beyond the capability size limit
+ *           is dropped as unsupported.
+ */
+HWTEST_F(NetHttpProbeTest, ParsePortalCapabilityGarbageTest001, TestSize.Level1)
+{
+    constexpr const char *tagOpen = "<script type=\"application/json\" id=\"portal-fastAuth-data\">";
+    constexpr const char *tagClose = "</script>";
+    PortalCapability parsed;
+
+    /* Junk carrying '{'/'}' between the json end and the close tag must not
+     * stretch the extracted segment (review example class). */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) + "{\"data\":{\"multiDeviceNoAuth\":true,\"maxDevicesPerAccount\":5}} <!-- {x} -->" +
+            tagClose,
+        parsed));
+    EXPECT_TRUE(parsed.multiDeviceNoAuth);
+    EXPECT_EQ(parsed.maxDevicesPerAccount, 5);
+
+    /* Junk carrying '{'/'}' after the close tag (later DOM, inline styles). */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(std::string(tagOpen) +
+                                          "{\"data\":{\"multiDeviceNoAuth\":true,\"maxDevicesPerAccount\":6}}" +
+                                          tagClose + "<div style=\"x:{a}\">...</div>",
+                                      parsed));
+    EXPECT_EQ(parsed.maxDevicesPerAccount, 6);
+
+    /* A brace inside a string value must not truncate the object. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) +
+            "{\"data\":{\"multiDeviceNoAuth\":true,\"atomicServiceUrl\":\"https://example.com/{userId}/atomic\"}}" +
+            tagClose,
+        parsed));
+    EXPECT_EQ(parsed.atomicServiceUrl, "https://example.com/{userId}/atomic");
+
+    /* The scheme comparison is case-insensitive; the original url is kept. */
+    parsed = PortalCapability();
+    EXPECT_TRUE(ParsePortalCapability(
+        std::string(tagOpen) +
+            "{\"data\":{\"multiDeviceNoAuth\":true,\"atomicServiceUrl\":\"HTTPS://example.com/atomic\"}}" + tagClose,
+        parsed));
+    EXPECT_EQ(parsed.atomicServiceUrl, "HTTPS://example.com/atomic");
+
+    /* An extracted json beyond the capability json size limit is dropped. */
+    parsed = PortalCapability();
+    EXPECT_FALSE(ParsePortalCapability(std::string(tagOpen) + "{\"data\":{\"maxDevicesPerAccount\":5,\"pad\":\"" +
+                                           std::string(1024 * 1024, 'a') + "\"}}" + tagClose,
+                                       parsed));
 }
 } // namespace
 } // namespace NetManagerStandard
