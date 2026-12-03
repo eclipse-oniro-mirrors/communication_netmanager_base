@@ -117,6 +117,7 @@ constexpr const char *PREFER_CELLULAR_REGEX_CLOUD_PUSH_COPY_PATH =
     "/data/service/el1/public/netmanager/prefer_cellular_regex_push_list.txt";
 constexpr size_t PREFER_CELLULAR_REGEX_COPY_BUF_SIZE = 4096;
 constexpr off_t PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE = 1024 * 1024;
+constexpr size_t PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN = 256;
 constexpr const char *DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_UPDATED";
 constexpr const char *RECEIVE_UPDATE_PERMISSION = "ohos.permission.RECEIVE_UPDATE_MESSAGE";
 constexpr const char *PREFER_CELLULAR_EVENT_PARAM_TYPE = "type";
@@ -4191,10 +4192,6 @@ int32_t NetConnService::IsPreferCellularUrl(const std::string &url, PreferCellul
 {
     std::string hostName = CommonUtils::GetHostnameFromURL(url);
     auto snapshot = GetPreferredRegexFromCache();
-    if (snapshot == nullptr) {
-        preferCellular = PreferCellularType::NOT_PREFER;
-        return 0;
-    }
     if (IsInPreferredList(hostName, snapshot->legacyRegex)) {
         preferCellular = PreferCellularType::LEGACY;
     } else if (IsInPreferredList(hostName, snapshot->currentRegex)) {
@@ -4211,6 +4208,10 @@ std::vector<std::regex> NetConnService::CompilePreferredRegexList(const std::vec
     std::vector<std::regex> compiled;
     compiled.reserve(patterns.size());
     for (const auto &pattern : patterns) {
+        if (pattern.size() > PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN) {
+            NETMGR_LOG_W("discard oversized prefer cellular url regex, length:%{public}zu", pattern.size());
+            continue;
+        }
         try {
             compiled.emplace_back(pattern);
         } catch (const std::regex_error &e) {
@@ -4229,6 +4230,7 @@ std::shared_ptr<const NetConnService::PreferredRegexSnapshot> NetConnService::Bu
     return snapshot;
 }
 
+// Contract: never returns null; on allocation failure std::bad_alloc propagates instead.
 std::shared_ptr<const NetConnService::PreferredRegexSnapshot> NetConnService::GetPreferredRegexFromCache()
 {
     {
