@@ -402,6 +402,24 @@ void GetTrafficPlanInfoFuzzTest(const uint8_t *data, size_t size)
     dataParcel.WriteInt32(param);
     OnRemoteRequest(static_cast<uint32_t>(INetStatsServiceIpcCode::COMMAND_GET_TRAFFIC_PLAN_INFO), dataParcel);
 }
+
+void GetUidRxBytesByBearTypeFuzzTest(const uint8_t *data, size_t size)
+{
+    MessageParcel dataParcel;
+    CheckParamVaild(dataParcel, data, size);
+    uint32_t uid = NetStatsGetData<uint32_t>();
+    dataParcel.WriteUint32(uid);
+    OnRemoteRequest(static_cast<uint32_t>(INetStatsServiceIpcCode::COMMAND_GET_UID_RX_BYTES_BY_BEAR_TYPE), dataParcel);
+}
+
+void GetUidTxBytesByBearTypeFuzzTest(const uint8_t *data, size_t size)
+{
+    MessageParcel dataParcel;
+    CheckParamVaild(dataParcel, data, size);
+    uint32_t uid = NetStatsGetData<uint32_t>();
+    dataParcel.WriteUint32(uid);
+    OnRemoteRequest(static_cast<uint32_t>(INetStatsServiceIpcCode::COMMAND_GET_UID_TX_BYTES_BY_BEAR_TYPE), dataParcel);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS
 
@@ -484,5 +502,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::NetManagerStandard::GetAllSimStatsInfoFuzzTest(data, size);
     OHOS::NetManagerStandard::SetDpaAppStatsFuzzTest(data, size);
     OHOS::NetManagerStandard::SaveSharingTrafficFuzzTest(data, size);
+    OHOS::NetManagerStandard::GetUidRxBytesByBearTypeFuzzTest(data, size);
+    OHOS::NetManagerStandard::GetUidTxBytesByBearTypeFuzzTest(data, size);
     return 0;
 }

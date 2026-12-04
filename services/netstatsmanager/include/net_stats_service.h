@@ -75,6 +75,8 @@ public:
     int32_t GetAllTxBytes(uint64_t &stats) override;
     int32_t GetUidRxBytes(uint64_t &stats, uint32_t uid) override;
     int32_t GetUidTxBytes(uint64_t &stats, uint32_t uid) override;
+    int32_t GetUidRxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType) override;
+    int32_t GetUidTxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType) override;
     int32_t GetAllStatsInfo(std::vector<NetStatsInfo> &infos) override;
     int32_t GetAllSimStatsInfo(std::vector<NetStatsInfo> &infos) override;
     int32_t GetTrafficStatsByNetwork(std::unordered_map<uint32_t, NetStatsInfo> &infos,

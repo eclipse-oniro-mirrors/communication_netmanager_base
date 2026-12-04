@@ -212,6 +212,16 @@ public:
     {
         return 0;
     }
+
+    int32_t GetUidRxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType) override
+    {
+        return 0;
+    }
+
+    int32_t GetUidTxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType) override
+    {
+        return 0;
+    }
 };
 
 class TestNetStatsServiceStub : public testing::Test {
@@ -840,6 +850,46 @@ HWTEST_F(TestNetStatsServiceStub, GetCookieTxBytesTest001, TestSize.Level1)
     int32_t ret = instance_->OnRemoteRequest(static_cast<uint32_t>(StatsInterfaceCode::CMD_GET_COOKIE_TXBYTES), data,
                                              reply, option);
     EXPECT_LE(ret, 5);
+}
+
+/**
+ * @tc.name: GetUidRxBytesByBearTypeTest001
+ * @tc.desc: Test NetStatsServiceStub GetUidRxBytesByBearType.
+ * @tc.type: FUNC
+ */
+HWTEST_F(TestNetStatsServiceStub, GetUidRxBytesByBearTypeTest001, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    MessageParcel data;
+    ASSERT_NE(data.WriteInterfaceToken(NetStatsServiceStub::GetDescriptor()), false);
+    if (!data.WriteUint32(TEST_UID)) {
+        return;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(INetStatsServiceIpcCode::COMMAND_GET_UID_RX_BYTES_BY_BEAR_TYPE), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.name: GetUidTxBytesByBearTypeTest001
+ * @tc.desc: Test NetStatsServiceStub GetUidTxBytesByBearType.
+ * @tc.type: FUNC
+ */
+HWTEST_F(TestNetStatsServiceStub, GetUidTxBytesByBearTypeTest001, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    MessageParcel data;
+    ASSERT_NE(data.WriteInterfaceToken(NetStatsServiceStub::GetDescriptor()), false);
+    if (!data.WriteUint32(TEST_UID)) {
+        return;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t ret = instance_->OnRemoteRequest(
+        static_cast<uint32_t>(INetStatsServiceIpcCode::COMMAND_GET_UID_TX_BYTES_BY_BEAR_TYPE), data, reply, option);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 } // namespace
 } // namespace NetManagerStandard

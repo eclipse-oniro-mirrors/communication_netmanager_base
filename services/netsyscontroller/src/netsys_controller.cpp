@@ -1209,6 +1209,18 @@ int32_t NetsysController::GetUidStats(uint64_t &stats, uint32_t type, uint32_t u
     return netsysService_->GetUidStats(stats, static_cast<uint32_t>(type), uid);
 }
 
+int32_t NetsysController::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                                uint32_t uid)
+{
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->GetUidStatsByBearType(stats, static_cast<uint32_t>(type), uid);
+}
+
 int32_t NetsysController::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     // LCOV_EXCL_START This will never happen.

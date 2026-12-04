@@ -17,7 +17,6 @@
 
 #include "ipc_object_stub.h"
 #include "iservice_registry.h"
-#include "ipc_object_stub.h"
 #include "netsys_ipc_interface_code.h"
 #include "system_ability_definition.h"
 
@@ -123,11 +122,33 @@ public:
             }
             reply.WriteInt32(0);
         }
+        if (code == static_cast<uint32_t>(NetsysNative::NetsysInterfaceCode::NETSYS_GET_UID_STATS_BY_BEAR_TYPE)) {
+            if (sendRequestErr != ERR_NONE) {
+                return sendRequestErr;
+            }
+            if (!replyValid) {
+                return ERR_NONE;
+            }
+            reply.WriteInt32(serviceRet);
+            if (serviceRet == ERR_NONE) {
+                if (writeSize) {
+                    reply.WriteUint32(sizeValue);
+                }
+                for (uint32_t i = 0; i < entryCount; ++i) {
+                    reply.WriteUint32(i);
+                    reply.WriteUint64(100 + i); // traffic : 100  + i bytes
+                }
+            }
+        }
         return ERR_NONE;
     }
 
     int32_t sendRequestErr = ERR_NONE;
     bool replyValid = true;
+    int32_t serviceRet = ERR_NONE;
+    bool writeSize = true;
+    uint32_t sizeValue = 2u;
+    uint32_t entryCount = 2u;
 };
 
 // Built in a noinline factory so that calls dispatch virtually through the exported vtable,
@@ -215,7 +236,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, AddInterfaceToNetworkTest001, TestSize.Le
     NetAllCapabilities netAllCap;
     NetConnClient::GetInstance().GetNetCapabilities(handle, netAllCap);
     ASSERT_NE(netAllCap.bearerTypes_.count(NetManagerStandard::BEARER_CELLULAR) > 0 ||
-        netAllCap.bearerTypes_.count(NetManagerStandard::BEARER_WIFI) > 0, true);
+              netAllCap.bearerTypes_.count(NetManagerStandard::BEARER_WIFI) > 0, true);
 
     netsysNativeService->NetworkAddInterface(NETID, INTERFACENAME, BEARER_DEFAULT);
     netsysNativeService->AddInterfaceAddress(INTERFACENAME, "192.168.113.209", 24);
@@ -829,7 +850,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, GetNetworkCellularSharingTraffic001, Test
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     nmd::NetworkSharingTraffic traffic;
     std::string ifaceName = "virnic";
 
@@ -841,7 +862,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, SetGetClearNetStateTrafficMap001, TestSiz
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     uint8_t flag = 1;
     uint64_t availableTraffic = 1000000;
 
@@ -857,7 +878,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, UpdateIfIndexMap001, TestSize.Level1)
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     uint8_t key = 1;
     uint64_t index = 10;
     int32_t ret = netsysNativeService->UpdateIfIndexMap(key, index);
@@ -868,7 +889,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, RegisterNetsysTrafficCallback001, TestSiz
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     sptr<NetsysNative::INetsysTrafficCallback> callback = nullptr;
     int32_t ret = netsysNativeService->RegisterNetsysTrafficCallback(callback);
     EXPECT_NE(ret, NetManagerStandard::NETMANAGER_SUCCESS);
@@ -878,7 +899,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, StartStopClat001, TestSize.Level1)
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     std::string interfaceName = "eth0";
     int32_t netId = 1;
     std::string nat64PrefixStr = "2001:db8::/64";
@@ -893,7 +914,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, SetNicTrafficAllowed001, TestSize.Level1)
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     std::vector<std::string> ifaceNames = {"eth0", "wlan0"};
     bool status = true;
 
@@ -905,7 +926,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, UnRegisterNetsysTrafficCallback001, TestS
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
     ASSERT_NE(netsysNativeService, nullptr);
-    
+
     sptr<NetsysNative::INetsysTrafficCallback> callback = nullptr;
     int32_t ret = netsysNativeService->UnRegisterNetsysTrafficCallback(callback);
     EXPECT_NE(ret, NetManagerStandard::NETMANAGER_SUCCESS);
@@ -948,7 +969,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, UpdateEnterpriseRouteTest001, TestSize.Le
     auto ret = netsysNativeService->UpdateEnterpriseRoute(ifname, uid, add);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceProxyTest, UpdateEnterpriseRouteTest002, TestSize.Level1)
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
@@ -959,7 +980,7 @@ HWTEST_F(NetsysNativeServiceProxyTest, UpdateEnterpriseRouteTest002, TestSize.Le
     auto ret = netsysNativeService->UpdateEnterpriseRoute(ifname, uid, add);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceProxyTest, UpdateEnterpriseRouteTest003, TestSize.Level1)
 {
     OHOS::sptr<OHOS::NetsysNative::INetsysService> netsysNativeService = ConnManagerGetProxy();
@@ -1091,6 +1112,95 @@ HWTEST_F(NetsysNativeServiceProxyTest, RenewDhcpClientTest005, TestSize.Level1)
     ASSERT_NE(netsysNativeService, nullptr);
     int32_t ret = netsysNativeService->RenewDhcpClient(INTERFACENAME, false);
     EXPECT_EQ(ret, IPC_INVOKER_ERR);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest001, TestSize.Level1)
+{
+    // In-process stub returns two entries - covers the full parse loop and stats assembly
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, ERR_NONE);
+    EXPECT_EQ(stats.size(), 2u);
+    EXPECT_EQ(stats[0], 100u);
+    EXPECT_EQ(stats[1], 101u);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest002, TestSize.Level1)
+{
+    // In-process stub returns SendRequest error - covers proxy branch: SendRequest failed
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    remote->sendRequestErr = IPC_INVOKER_ERR;
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest003, TestSize.Level1)
+{
+    // In-process stub writes no reply - covers proxy branch: reply.ReadInt32 failed
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    remote->replyValid = false;
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest004, TestSize.Level1)
+{
+    // In-process stub returns service error - covers proxy branch: ret != ERR_NONE
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    remote->serviceRet = -1;
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, -1);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest005, TestSize.Level1)
+{
+    // In-process stub omits the map size - covers proxy branch: reply.ReadUint32(size) failed
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    remote->writeSize = false;
+    remote->entryCount = 0u;
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest006, TestSize.Level1)
+{
+    // Declared size larger than the entries written - covers proxy branch: entry read failed
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    remote->sizeValue = 2u;
+    remote->entryCount = 0u;
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest007, TestSize.Level1)
+{
+    // Declared size exceeds MAX_CONFIG_LIST_SIZE - covers the size clamp branch, then read fails
+    sptr<NetsysNativeTestRemoteStub> remote = new NetsysNativeTestRemoteStub();
+    remote->sizeValue = 0xFFFFFFFFu;
+    remote->entryCount = 2u;
+    OHOS::sptr<OHOS::NetsysNative::INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
 } // namespace NetsysNative
 } // namespace OHOS

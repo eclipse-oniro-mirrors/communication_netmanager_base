@@ -29,6 +29,7 @@ struct NetStatsInfoInner;
 struct AniNetworkInfo;
 struct AniUidNetStatsInfoPair;
 struct AniNetStatsInfoSequenceItem;
+struct AniBearTypeBytesPair;
 struct IfaceInfo;
 struct UidInfo;
 
@@ -53,6 +54,8 @@ int32_t GetTrafficStatsByUidNetworkVec(rust::Vec<AniNetStatsInfoSequenceItem> &n
 int32_t UpdateIfacesStats(const std::string &iface, uint32_t start, uint32_t end, const NetStatsInfoInner &stats);
 int32_t SetCalibrationTraffic(uint32_t simId, int64_t remainingData, int64_t totalData, bool hasTotalData);
 int32_t GetSelfTrafficStats(const AniNetworkInfo &networkInfo, bool hasSimId, NetStatsInfoInner &result);
+int32_t GetUidRxBytesByBearTypeVec(rust::Vec<AniBearTypeBytesPair> &stats, uint32_t uid);
+int32_t GetUidTxBytesByBearTypeVec(rust::Vec<AniBearTypeBytesPair> &stats, uint32_t uid);
 } // namespace NetManagerAni
 } // namespace OHOS
 
