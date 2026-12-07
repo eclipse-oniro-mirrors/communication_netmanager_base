@@ -115,8 +115,11 @@ void DnsParamCache::SetPresetDomains(const std::map<uint32_t, std::vector<std::s
         presetDomains_ = std::move(validDomains);
         // dns_ip_to_domain_map is written only by the preset domain pipeline and SetPresetDomains is
         // a full replacement, so stale entries of removed domains (including the empty case) must be
-        // cleared while holding the same lock to serialize with TrySyncPresetDomainIp
+        // cleared while holding the same lock to serialize with SyncDnsResultToBpfMap
         ClearPresetDomainIps();
+        // A full replacement resets the shared-IP eviction memory too: the new preset list
+        // re-judges every IP from scratch, and collisions re-detect on the next resolutions
+        sharedPresetConflictIps_.clear();
         if (!presetDomains_.empty()) {
             // Cached results of the newly delivered preset domains may contain AAAA records resolved
             // while the domain was not preset, which would bypass the skip-AAAA single A query on
@@ -135,12 +138,8 @@ std::map<uint32_t, std::vector<std::string>> DnsParamCache::GetPresetDomains() c
     return presetDomains_;
 }
 
-bool DnsParamCache::IsPresetDomainLocked(uint32_t uid, const std::string &hostName) const
+std::string DnsParamCache::TrimHostName(const std::string &hostName)
 {
-    auto uidIter = presetDomains_.find(uid);
-    if (uidIter == presetDomains_.end()) {
-        return false;
-    }
     // The resolv client sends the host name with a trailing NUL (nameLen = strlen + 1), and the
     // receiver keeps it verbatim in the std::string. Trim it before matching, otherwise both the
     // exact compare and the dot-separator index of the suffix match are shifted and always fail
@@ -152,17 +151,33 @@ bool DnsParamCache::IsPresetDomainLocked(uint32_t uid, const std::string &hostNa
     if (!host.empty() && host.back() == '.') {
         host.pop_back();
     }
-    for (const auto &presetDomain : uidIter->second) {
-        if (host == presetDomain) {
+    return host;
+}
+
+bool DnsParamCache::MatchPresetDomainLocked(const std::vector<std::string> &domains, const std::string &bareHost)
+{
+    // The host must already be trimmed by TrimHostName; matching must not copy it per uid/domain
+    for (const auto &presetDomain : domains) {
+        if (bareHost == presetDomain) {
             return true;
         }
-        if (host.length() > presetDomain.length() + 1 &&
-            host.compare(host.length() - presetDomain.length(), presetDomain.length(), presetDomain) == 0 &&
-            host[host.length() - presetDomain.length() - 1] == '.') {
+        if (bareHost.length() > presetDomain.length() + 1 &&
+            bareHost.compare(bareHost.length() - presetDomain.length(), presetDomain.length(), presetDomain) == 0 &&
+            bareHost[bareHost.length() - presetDomain.length() - 1] == '.') {
             return true;
         }
     }
     return false;
+}
+
+bool DnsParamCache::IsPresetDomainLocked(uint32_t uid, const std::string &hostName) const
+{
+    auto uidIter = presetDomains_.find(uid);
+    if (uidIter == presetDomains_.end()) {
+        return false;
+    }
+    std::string host = TrimHostName(hostName);
+    return MatchPresetDomainLocked(uidIter->second, host);
 }
 
 bool DnsParamCache::IsPresetDomain(uint32_t uid, const std::string &hostName) const
@@ -629,7 +644,8 @@ void DnsParamCache::SetDnsCacheCommon(uint16_t netId, uint32_t uid, const std::s
         it->second.GetCache().Put(MakeCacheKey(uid, hostName), addrInfoWithTtl);
     }
     // Bpf sync is done outside cacheMutex_ to keep the hot critical section short
-    TrySyncPresetDomainIp(uid, hostName, ExtractIpStrings(addrInfo));
+    auto ipAddresses = ExtractIpStrings(addrInfo);
+    SyncDnsResultToBpfMap(uid, hostName, ipAddresses);
 }
 
 void DnsParamCache::SetDnsCache(uint16_t netId, uint32_t uid, const std::string &hostName, const AddrInfo &addrInfo)
@@ -673,8 +689,10 @@ std::vector<AddrInfo> DnsParamCache::GetDnsCache(uint16_t netId, uint32_t uid, c
         ipAddresses.insert(ipAddresses.end(), ips.begin(), ips.end());
     }
     // Cache hit does not trigger a real dns query, so re-sync the preset domain ips into the bpf map
-    // here to keep the bpf map consistent with the still valid dns cache
-    TrySyncPresetDomainIp(uid, hostName, ipAddresses);
+    // here to keep the bpf map consistent with the still valid dns cache. The same single-lock entry
+    // also re-runs the shared-IP eviction so a non-preset host hitting its cached shared-CDN answer
+    // still evicts it, otherwise the eviction only works once per ttl
+    SyncDnsResultToBpfMap(uid, hostName, ipAddresses);
     return addrInfo;
 }
 
@@ -1282,19 +1300,28 @@ bool DnsParamCache::IsInSkipIpv6UidPerHost(uint16_t netId, uint32_t uid, const s
     return true;
 }
 
-void DnsParamCache::TrySyncPresetDomainIp(uint32_t uid, const std::string &hostName,
+void DnsParamCache::SyncDnsResultToBpfMap(uint32_t uid, const std::string &hostName,
                                           const std::vector<std::string> &ipAddresses)
 {
     if (ipAddresses.empty()) {
         return;
     }
     std::string host = GetBareHostName(hostName);
+    // The preset write and the shared-IP eviction are two sides of the same DNS result, so they
+    // are decided under a single presetDomainsMutex_ acquisition in a fixed order:
+    // 1) preset for this uid   -> write its IPs (never treated as a shared collision);
+    // 2) preset for another uid -> nothing (the map is global, so neither this uid's write nor a collision);
+    // 3) not preset for any uid -> evict IPs shared with non-preset hostnames.
     std::lock_guard<ffrt::mutex> guard(presetDomainsMutex_);
-    if (!IsPresetDomainLocked(uid, host)) {
+    if (IsPresetDomainLocked(uid, host)) {
+        NETNATIVE_LOG_D("SyncDnsResultToBpfMap preset domain hit, uid:%{public}u", uid);
+        WritePresetDomainIps(ipAddresses);
         return;
     }
-    NETNATIVE_LOG_D("TrySyncPresetDomainIp preset domain hit, uid:%{public}u", uid);
-    WritePresetDomainIps(ipAddresses);
+    if (presetDomains_.empty() || IsPresetDomainForAnyUidLocked(host)) {
+        return;
+    }
+    RemoveSharedPresetDomainIpsLocked(ipAddresses);
 }
 
 int32_t DnsParamCache::WritePresetDomainIps(const std::vector<std::string> &ipAddresses)
@@ -1305,6 +1332,14 @@ int32_t DnsParamCache::WritePresetDomainIps(const std::vector<std::string> &ipAd
     for (const auto &ip : ipAddresses) {
         struct in_addr addr;
         if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) {
+            continue;
+        }
+        // Locking contract: the caller holds presetDomainsMutex_, so the conflict set read
+        // here cannot race with SyncDnsResultToBpfMap or SetPresetDomains. IPs already
+        // evicted as shared (a non-preset hostname resolved to the same address, e.g. a common
+        // CDN node) must not re-enter the map, otherwise a non-preset mini-game's sockets would
+        // match again on the next cache-hit re-sync
+        if (sharedPresetConflictIps_.count(addr.s_addr) != 0) {
             continue;
         }
         ipKeys.emplace(addr.s_addr);
@@ -1355,6 +1390,69 @@ void DnsParamCache::ClearPresetDomainIps()
         }
     }
     NETNATIVE_LOGI("ClearPresetDomainIps total:%{public}zu cleared:%{public}d", keys.size(), clearNum);
+}
+
+bool DnsParamCache::IsPresetDomainForAnyUidLocked(const std::string &hostName) const
+{
+    // dns_ip_to_domain_map is global (not per uid), so preset eligibility must not be judged by
+    // the querying uid alone: a host preset for another uid keeps its write path in
+    // SyncDnsResultToBpfMap and must never be treated as collision evidence. Trim the host once
+    // instead of copying it on every uid lookup.
+    std::string host = TrimHostName(hostName);
+    for (const auto &entry : presetDomains_) {
+        if (MatchPresetDomainLocked(entry.second, host)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t DnsParamCache::RemoveSharedPresetDomainIpsLocked(const std::vector<std::string> &ipAddresses)
+{
+    // Convert first, mirroring WritePresetDomainIps: non-IPv4 is never in the map
+    std::set<uint32_t> ipKeys;
+    for (const auto &ip : ipAddresses) {
+        struct in_addr addr;
+        if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) {
+            continue;
+        }
+        ipKeys.emplace(addr.s_addr);
+    }
+    if (ipKeys.empty()) {
+        return 0;
+    }
+
+    OHOS::NetManagerStandard::BpfMapper<dns_ip_to_domain_key, dns_ip_exists_value> ipExistsMap(
+        OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH, BPF_ANY);
+    if (!ipExistsMap.IsValid()) {
+        NETNATIVE_LOGE("RemoveSharedPresetDomainIpsLocked: ipExistsMap is not valid");
+        return -1;
+    }
+
+    // A non-preset hostname resolving to an IP that is currently in dns_ip_to_domain_map proves
+    // the IP sits on a shared node (common CDN). The BPF side matches by IP only, so such an IP
+    // cannot distinguish which mini-game a socket belongs to and would let non-whitelisted
+    // mini-games trigger cloud acceleration: evict it and remember the conflict so later preset
+    // writes (including cache-hit re-syncs) refuse it
+    int32_t evictedNum = 0;
+    for (const auto &ipKey : ipKeys) {
+        dns_ip_to_domain_key key = {};
+        key.ipAddr = ipKey;
+        dns_ip_exists_value value = {};
+        if (ipExistsMap.Read(key, value) != 0) {
+            continue;
+        }
+        if (ipExistsMap.Delete(key) == 0) {
+            sharedPresetConflictIps_.insert(ipKey);
+            evictedNum++;
+        } else {
+            NETNATIVE_LOGE("RemoveSharedPresetDomainIpsLocked: failed to delete IP mapping, errno:%{public}d", errno);
+        }
+    }
+    if (evictedNum > 0) {
+        NETNATIVE_LOGI("RemoveSharedPresetDomainIpsLocked evicted shared CDN ip, num:%{public}d", evictedNum);
+    }
+    return evictedNum;
 }
 
 bool DnsParamCache::IsPresetCacheKey(const std::string &cacheKey) const
