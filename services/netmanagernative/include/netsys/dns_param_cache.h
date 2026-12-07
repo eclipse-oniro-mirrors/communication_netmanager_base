@@ -229,12 +229,29 @@ private:
     // without taking the mutex itself)
     bool IsPresetDomainLocked(uint32_t uid, const std::string &hostName) const;
 
-    void TrySyncPresetDomainIp(uint32_t uid, const std::string &hostName,
-                               const std::vector<std::string> &ipAddresses);
+    // Single-lock entry for one DNS result: the preset write and the shared-IP eviction are two
+    // sides of the same result and must be decided in this order under one presetDomainsMutex_
+    // acquisition (preset-for-this-uid -> write, preset-for-another-uid -> nothing, else evict)
+    void SyncDnsResultToBpfMap(uint32_t uid, const std::string &hostName, const std::vector<std::string> &ipAddresses);
 
     int32_t WritePresetDomainIps(const std::vector<std::string> &ipAddresses);
 
     static void ClearPresetDomainIps();
+
+    // Locking contract: the caller must hold presetDomainsMutex_. Returns true when the host
+    // is preset for at least one configured uid (dns_ip_to_domain_map is global, so preset
+    // eligibility must not be judged by the querying uid alone)
+    bool IsPresetDomainForAnyUidLocked(const std::string &hostName) const;
+
+    // Locking contract: the caller must hold presetDomainsMutex_. Deletes the given IPs from
+    // dns_ip_to_domain_map when present and records them in sharedPresetConflictIps_
+    int32_t RemoveSharedPresetDomainIpsLocked(const std::vector<std::string> &ipAddresses);
+
+    // Match an already trimmed host against one uid's preset domain list, without copying it again
+    static bool MatchPresetDomainLocked(const std::vector<std::string> &domains, const std::string &bareHost);
+
+    // Trim the trailing NUL added by the resolv client and the optional FQDN trailing dot
+    static std::string TrimHostName(const std::string &hostName);
 
     bool IsPresetCacheKey(const std::string &cacheKey) const;
 
@@ -270,6 +287,9 @@ private:
     // preset domain cache
     std::map<uint32_t, std::vector<std::string>> presetDomains_;
     mutable ffrt::mutex presetDomainsMutex_;
+    // IPv4 keys evicted from dns_ip_to_domain_map as shared with non-preset hostnames,
+    // guarded by presetDomainsMutex_; cleared on every SetPresetDomains full replacement
+    std::set<uint32_t> sharedPresetConflictIps_;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     int32_t GetUserId(int32_t appUid);
 
