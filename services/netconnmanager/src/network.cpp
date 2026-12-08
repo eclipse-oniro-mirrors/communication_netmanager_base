@@ -24,6 +24,7 @@
 #include "net_stats_client.h"
 #include "netmanager_base_common_utils.h"
 #include "netsys_controller.h"
+#include "portal_capability.h"
 #include "network.h"
 #include "route_utils.h"
 #include "securec.h"
@@ -1078,23 +1079,30 @@ void Network::InitNetMonitor()
     netMonitor_->Start();
 }
 
-void Network::HandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect)
+void Network::HandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+    const PortalCapability &capability)
 {
     NETMGR_LOG_D("HNMR, [%{public}d]", netDetectionState);
     isDetectingForDns_ = false;
-    NotifyNetDetectionResult(NetDetectionResultConvert(static_cast<int32_t>(netDetectionState)), urlRedirect);
+    NotifyNetDetectionResult(NetDetectionResultConvert(static_cast<int32_t>(netDetectionState)), urlRedirect,
+        capability);
     if (netCallback_ && (detectResult_ != netDetectionState)) {
         detectResult_ = netDetectionState;
         netCallback_(supplierId_, netDetectionState);
     }
 }
 
-void Network::NotifyNetDetectionResult(NetDetectionResultCode detectionResult, const std::string &urlRedirect)
+void Network::NotifyNetDetectionResult(NetDetectionResultCode detectionResult, const std::string &urlRedirect,
+    const PortalCapability &capability)
 {
+    std::string notifyUrl = urlRedirect;
+    if (capability.HasMultiDeviceCapability()) {
+        notifyUrl += PORTAL_CAPABILITY_TAIL + BuildPortalCapabilityJson(capability);
+    }
     for (const auto &callback : netDetectionRetCallback_) {
         NETMGR_LOG_D("start callback!");
         if (callback) {
-            callback->OnNetDetectionResultChanged(detectionResult, urlRedirect);
+            callback->OnNetDetectionResultChanged(detectionResult, notifyUrl);
         }
     }
 }
@@ -1213,13 +1221,14 @@ void Network::UpdateGlobalHttpProxy(const HttpProxy &httpProxy)
     StartNetDetection(true);
 }
 
-void Network::OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect)
+void Network::OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+    const PortalCapability &capability)
 {
     if (eventHandler_) {
         auto network = shared_from_this();
-        eventHandler_->PostAsyncTask([netDetectionState, urlRedirect,
-                                      network]() { network->HandleNetMonitorResult(netDetectionState, urlRedirect); },
-                                     0);
+        eventHandler_->PostAsyncTask([netDetectionState, urlRedirect, capability, network]() {
+            network->HandleNetMonitorResult(netDetectionState, urlRedirect, capability);
+            }, 0);
     }
 }
 

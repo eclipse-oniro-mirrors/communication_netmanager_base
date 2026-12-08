@@ -27,6 +27,12 @@ NetHttpProbeResult::NetHttpProbeResult(int32_t code, const std::string &redirect
 {
 }
 
+NetHttpProbeResult::NetHttpProbeResult(int32_t code, const std::string &redirectUrl,
+    const PortalCapability &capability)
+    : responseCode_(code), redirectUrl_(redirectUrl), capability_(capability)
+{
+}
+
 int32_t NetHttpProbeResult::GetCode() const
 {
     return responseCode_;
@@ -35,6 +41,11 @@ int32_t NetHttpProbeResult::GetCode() const
 std::string NetHttpProbeResult::GetRedirectUrl() const
 {
     return redirectUrl_;
+}
+
+const PortalCapability &NetHttpProbeResult::GetCapability() const
+{
+    return capability_;
 }
 
 bool NetHttpProbeResult::IsSuccessful() const
@@ -57,7 +68,8 @@ bool NetHttpProbeResult::operator==(const NetHttpProbeResult &result) const
     if (IsSuccessful() && result.IsSuccessful()) {
         return true;
     }
-    if (IsNeedPortal() && result.IsNeedPortal() && (redirectUrl_ == result.redirectUrl_)) {
+    if (IsNeedPortal() && result.IsNeedPortal() && (redirectUrl_ == result.redirectUrl_) &&
+        (capability_ == result.capability_)) {
         return true;
     }
     if (IsFailed() && result.IsFailed()) {
@@ -75,6 +87,7 @@ NetHttpProbeResult &NetHttpProbeResult::operator=(const NetHttpProbeResult &resu
 {
     responseCode_ = result.responseCode_;
     redirectUrl_ = result.redirectUrl_;
+    capability_ = result.capability_;
     return *this;
 }
 } // namespace NetManagerStandard

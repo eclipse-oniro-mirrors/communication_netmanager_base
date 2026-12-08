@@ -1162,7 +1162,8 @@ HWTEST_F(NetworkTest, HandleNetMonitorResultTest001, TestSize.Level1)
     NetDetectionStatus state = UNKNOWN_STATE;
     std::string urlRedirect = "test";
     network->netCallback_ = nullptr;
-    network->HandleNetMonitorResult(state, urlRedirect);
+    PortalCapability capability;
+    network->HandleNetMonitorResult(state, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, HandleNetMonitorResultTest003, TestSize.Level1)
@@ -1174,7 +1175,8 @@ HWTEST_F(NetworkTest, HandleNetMonitorResultTest003, TestSize.Level1)
     std::string urlRedirect = "test";
     network->netCallback_ = [](uint32_t supplierId, NetDetectionStatus netState) {};
     network->detectResult_ = state;
-    network->HandleNetMonitorResult(state, urlRedirect);
+    PortalCapability capability;
+    network->HandleNetMonitorResult(state, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, HandleNetMonitorResultTest002, TestSize.Level1)
@@ -1186,7 +1188,8 @@ HWTEST_F(NetworkTest, HandleNetMonitorResultTest002, TestSize.Level1)
     std::string urlRedirect = "test";
     network->netCallback_ = [](uint32_t supplierId, NetDetectionStatus netState) {};
     network->detectResult_ = INVALID_DETECTION_STATE;
-    network->HandleNetMonitorResult(state, urlRedirect);
+    PortalCapability capability;
+    network->HandleNetMonitorResult(state, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, NotifyNetDetectionResultTest001, TestSize.Level1)
@@ -1197,7 +1200,8 @@ HWTEST_F(NetworkTest, NotifyNetDetectionResultTest001, TestSize.Level1)
     NetDetectionResultCode detectionResult = NET_DETECTION_FAIL;
     std::string urlRedirect = "test";
     network->netDetectionRetCallback_.push_back(nullptr);
-    network->NotifyNetDetectionResult(detectionResult, urlRedirect);
+    PortalCapability capability;
+    network->NotifyNetDetectionResult(detectionResult, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, NetDetectionResultConvertTest001, TestSize.Level1)

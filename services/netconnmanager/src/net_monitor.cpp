@@ -170,7 +170,7 @@ void NetMonitor::ProcessDetection(NetHttpProbeResult& probeResult, NetDetectionS
         Stop();
         return;
     }
-    monitorCallback->OnHandleNetMonitorResult(result, probeResult.GetRedirectUrl());
+    monitorCallback->OnHandleNetMonitorResult(result, probeResult.GetRedirectUrl(), probeResult.GetCapability());
 
     struct EventInfo eventInfo = {.monitorStatus = static_cast<int32_t>(result)};
     EventReport::SendMonitorBehaviorEvent(eventInfo);
@@ -278,33 +278,37 @@ void NetMonitor::CreateProbeThread(std::shared_ptr<ProbeThread>& httpThread, std
         if (netBearType_ == BEARER_CELLULAR) {
             NETMGR_LOG_I("create primary probeThread for cellular");
             httpsThread = std::make_shared<ProbeThread>(
-                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTPS, httpUrl_, httpsUrl_);
+                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTPS, httpUrl_,
+                httpsUrl_, "");
             httpThread = std::make_shared<ProbeThread>(
-                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTP, httpUrl_, httpsUrl_);
+                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTP, httpUrl_,
+                httpsUrl_, "");
         } else {
             NETMGR_LOG_D("create primary probeThread for others");
             httpThread = std::make_shared<ProbeThread>(
-                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTP, httpUrl_, httpsUrl_);
+                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTP, httpUrl_,
+                httpsUrl_, "");
             httpsThread = std::make_shared<ProbeThread>(
-                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTPS, httpUrl_, httpsUrl_);
+                netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTPS, httpUrl_,
+                httpsUrl_, "");
         }
     } else {
         if (netBearType_ == BEARER_CELLULAR) {
             NETMGR_LOG_I("create fallback probeThread for cellular");
             httpsThread = std::make_shared<ProbeThread>(
                 netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTPS_FALLBACK, fallbackHttpUrl_,
-                fallbackHttpsUrl_);
+                fallbackHttpsUrl_, "");
             httpThread = std::make_shared<ProbeThread>(
                 netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTP_FALLBACK, fallbackHttpUrl_,
-                fallbackHttpsUrl_);
+                fallbackHttpsUrl_, "");
         } else {
             NETMGR_LOG_D("create fallback probeThread for others");
             httpThread = std::make_shared<ProbeThread>(
                 netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTP_FALLBACK, fallbackHttpUrl_,
-                fallbackHttpsUrl_);
+                fallbackHttpsUrl_, "");
             httpsThread = std::make_shared<ProbeThread>(
                 netId_, netBearType_, netLinkInfo_, latch, latchAll, ProbeType::PROBE_HTTPS_FALLBACK, fallbackHttpUrl_,
-                fallbackHttpsUrl_);
+                fallbackHttpsUrl_, "");
         }
     }
 }

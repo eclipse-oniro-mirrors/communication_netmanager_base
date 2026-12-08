@@ -20,11 +20,14 @@
 #include "i_net_monitor_callback.h"
 #include "net_manager_constants.h"
 #define private public
-#include "net_monitor.h"
 #include "net_conn_service.h"
+#include "net_monitor.h"
+#include "net_http_probe.h"
+#include "net_manager_center.h"
 #undef private
 #include "netmanager_base_common_utils.h"
 #include "net_http_proxy_tracker.h"
+#include "portal_capability.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -42,10 +45,12 @@ constexpr const char *NET_CONN_MANAGER_WORK_THREAD = "NET_CONN_MANAGER_WORK_THRE
 
 class TestMonitorCallback : public INetMonitorCallback {
 public:
-    inline void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect) override
+    inline void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+                                         const PortalCapability &capability) override
     {
         (void)netDetectionState;
         (void)urlRedirect;
+        (void)capability;
     }
     inline void OnHandleDualStackProbeResult(DualStackProbeResultCode dualStackProbeResultCode) override
     {
@@ -491,18 +496,61 @@ HWTEST_F(NetMonitorTest, ExtractDomainFormUrlTest002, TestSize.Level1)
     std::string ret = "";
     ret = CommonUtils::ExtractDomainFormUrl(url);
     EXPECT_EQ(ret.size(), 0);
-    
+
     url = "//[::1]";
     ret = CommonUtils::ExtractDomainFormUrl(url);
     EXPECT_NE(ret.size(), 0);
-    
+
     url = "//test:";
     ret = CommonUtils::ExtractDomainFormUrl(url);
     EXPECT_EQ(ret, "test");
-    
+
     url = "//test1";
     ret = CommonUtils::ExtractDomainFormUrl(url);
     EXPECT_EQ(ret, "test1");
+}
+
+HWTEST_F(NetMonitorTest, BuildPortalCapabilityJsonTest001, TestSize.Level1)
+{
+    PortalCapability capability;
+    capability.multiDeviceNoAuth = true;
+    capability.maxDevicesPerAccount = 5;
+    capability.authByAtomicService = true;
+    capability.atomicServiceUrl = "https://example.com/atomic";
+    std::string json = BuildPortalCapabilityJson(capability);
+    EXPECT_NE(json.find("\"multiDeviceNoAuth\":true"), std::string::npos);
+    EXPECT_NE(json.find("\"maxDevicesPerAccount\":5"), std::string::npos);
+    EXPECT_NE(json.find("\"authByAtomicService\":true"), std::string::npos);
+    EXPECT_NE(json.find("\"atomicServiceUrl\":\"https://example.com/atomic\""), std::string::npos);
+
+    PortalCapability parsed;
+    std::string body = "<script type=\"application/json\" id=\"portal-fastAuth-data\">{\"data\":" + json +
+        "}</script>";
+    EXPECT_TRUE(ParsePortalCapability(body, parsed));
+    EXPECT_TRUE(parsed.multiDeviceNoAuth);
+    EXPECT_EQ(parsed.maxDevicesPerAccount, 5);
+    EXPECT_TRUE(parsed.authByAtomicService);
+    EXPECT_EQ(parsed.atomicServiceUrl, "https://example.com/atomic");
+}
+
+HWTEST_F(NetMonitorTest, BuildPortalCapabilityJsonTest002, TestSize.Level1)
+{
+    PortalCapability capability;
+    std::string json = BuildPortalCapabilityJson(capability);
+    EXPECT_NE(json.find("\"multiDeviceNoAuth\":false"), std::string::npos);
+    EXPECT_NE(json.find("\"maxDevicesPerAccount\":0"), std::string::npos);
+    EXPECT_EQ(json.find("atomicServiceUrl"), std::string::npos);
+}
+
+HWTEST_F(NetMonitorTest, ParsePortalCapabilityTest001, TestSize.Level1)
+{
+    PortalCapability parsed;
+    EXPECT_FALSE(ParsePortalCapability("", parsed));
+    EXPECT_FALSE(ParsePortalCapability("<html>normal portal page</html>", parsed));
+    EXPECT_FALSE(ParsePortalCapability(
+        "<script type=\"application/json\" id=\"portal-fastAuth-data\">not-json</script>", parsed));
+    EXPECT_FALSE(ParsePortalCapability(
+        "<script type=\"application/json\" id=\"portal-fastAuth-data\">{\"data\":null}</script>", parsed));
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
