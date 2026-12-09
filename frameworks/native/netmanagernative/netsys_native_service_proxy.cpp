@@ -4853,5 +4853,98 @@ int32_t NetsysNativeServiceProxy::NfqPktVerdictMark(sptr<NfqCtx> &ctx, const spt
     return ret;
 }
 #endif
+
+int32_t NetsysNativeServiceProxy::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                                   int32_t &fd)
+{
+    // 出参先置哨兵值，任何失败路径都不得把未初始化值带给调用方。
+    tproxyId = -1;
+    fd = -1;
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        NETNATIVE_LOGE("TproxySocketOpen write token failed");
+        return NetManagerStandard::NETMANAGER_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!data.WriteUint16(port) || !data.WriteUint8(family)) {
+        NETNATIVE_LOGE("TproxySocketOpen write params failed");
+        return NetManagerStandard::NETMANAGER_ERR_WRITE_DATA_FAIL;
+    }
+
+    MessageParcel reply;
+    MessageOption option;
+    int32_t err = SendRequest(
+        static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_OPEN), data, reply, option);
+    if (err != ERR_NONE) {
+        NETNATIVE_LOGE("TproxySocketOpen SendRequest failed, error=%{public}d", err);
+        return NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    int32_t ret = 0;
+    if (!reply.ReadInt32(ret)) {
+        return NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    if (!reply.ReadInt32(tproxyId)) {
+        return NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    // Binder 框架已把 fd 过户进本进程，失败语义显式化；使用方负责 close
+    fd = reply.ReadFileDescriptor();
+    if (fd < 0) {
+        NETNATIVE_LOGE("TproxySocketOpen read fd failed");
+        return NetManagerStandard::NETMANAGER_ERR_INTERNAL;
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeServiceProxy::TproxySocketClose(int32_t tproxyId)
+{
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        NETNATIVE_LOGE("TproxySocketClose write token failed");
+        return NetManagerStandard::NETMANAGER_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    if (!data.WriteInt32(tproxyId)) {
+        NETNATIVE_LOGE("TproxySocketClose write tproxyId failed");
+        return NetManagerStandard::NETMANAGER_ERR_WRITE_DATA_FAIL;
+    }
+
+    MessageParcel reply;
+    MessageOption option;
+    int32_t err = SendRequest(
+        static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE), data, reply, option);
+    if (err != ERR_NONE) {
+        NETNATIVE_LOGE("TproxySocketClose SendRequest failed, error=%{public}d", err);
+        return NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    int32_t ret = 0;
+    if (!reply.ReadInt32(ret)) {
+        return NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    return ret;
+}
+
+int32_t NetsysNativeServiceProxy::TproxySocketCloseAll()
+{
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        NETNATIVE_LOGE("TproxySocketCloseAll write token failed");
+        return NetManagerStandard::NETMANAGER_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+
+    MessageParcel reply;
+    MessageOption option;
+    int32_t err = SendRequest(
+        static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE_ALL), data, reply, option);
+    if (err != ERR_NONE) {
+        NETNATIVE_LOGE("TproxySocketCloseAll SendRequest failed, error=%{public}d", err);
+        return NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL;
+    }
+    int32_t ret = 0;
+    if (!reply.ReadInt32(ret)) {
+        return NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    return ret;
+}
 } // namespace NetsysNative
 } // namespace OHOS

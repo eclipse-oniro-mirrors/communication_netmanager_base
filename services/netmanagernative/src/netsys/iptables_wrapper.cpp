@@ -41,6 +41,20 @@ constexpr const char *IPTABLES_RULE_PATH = "/data/service/el1/public/netsysnativ
 constexpr const int32_t MAX_IPTABLES_FFRT_TASK_NUM = 200;
 constexpr const int32_t IPTABLES_PROCESS_PRIORITY = -20;
 constexpr const int32_t DEFAULT_PROCESS_PRIORITY = 0;
+
+/* 清理类 iptables 操作：删除/清空不存在的规则或链时非 0 退出是幂等清理常态。
+ * 不含 -X：链仍被引用时同样返回非 0，属真实错误，不能容忍。 */
+constexpr const char *IPTABLES_CLEANUP_TOKENS[] = {" -D ", " --delete ", " -F ", " --flush "};
+
+bool IsCleanupCommand(const std::string &command)
+{
+    for (const char *token : IPTABLES_CLEANUP_TOKENS) {
+        if (command.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 IptablesWrapper::IptablesWrapper()
@@ -81,8 +95,20 @@ void IptablesWrapper::ExecuteCommandForResWithOutput(const std::string &command,
     std::string cmdWithWait = command + " -w 5 ";
     NETNATIVE_LOGI("ExecuteCommandForRes %{public}s", CommonUtils::AnonymousIpInStr(cmdWithWait).c_str());
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), IPTABLES_PROCESS_PRIORITY);
-    if (CommonUtils::ForkExec(cmdWithWait, &out) == NETMANAGER_ERROR) {
+    int32_t exitCode = -1;
+    if (CommonUtils::ForkExecWithExitCode(cmdWithWait, &out, &exitCode) == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("run exec faild");
+        exitCode = -1;
+    }
+    if (exitCode != 0) {
+        if (IsCleanupCommand(cmdWithWait)) {
+            // 删除/清空不存在的规则或链时非 0 退出是幂等清理常态，不向 SetIptablesCommandForRes 报失败。
+            NETNATIVE_LOGW("cleanup command:[%{public}s] exitCode:%{public}d, treated as success",
+                           CommonUtils::AnonymousIpInStr(cmdWithWait).c_str(), exitCode);
+        } else {
+            // 记录失败状态，由 SetIptablesCommandForRes 向上传递，避免命令失败被当作成功。
+            lastRunExitCode_.store(exitCode > 0 ? exitCode : -1);
+        }
     }
     setpriority(PRIO_PROCESS, syscall(SYS_gettid), DEFAULT_PROCESS_PRIORITY);
 }
@@ -176,10 +202,21 @@ int32_t IptablesWrapper::RunCommandSync(const IpType &ipType, const std::string 
 
 std::string IptablesWrapper::RunCommandForRes(const IpType &ipType, const std::string &command)
 {
+    // 每次调用先清空输出，避免失败路径返回上一条命令的旧结果。
+    result_.clear();
     if (!iptablesWrapperFfrtQueue_) {
         NETNATIVE_LOGE("FFRT Init Fail");
+        // 队列不可用，命令未执行，必须标记失败，避免上层沿用默认成功退出码误判规则已写入。
+        lastRunExitCode_.store(-1);
         return result_;
     }
+    if (ipType != IPTYPE_IPV4 && ipType != IPTYPE_IPV6 && ipType != IPTYPE_IPV4V6) {
+        // 未匹配任何协议族时命令不会执行，同样按失败处理。
+        NETNATIVE_LOGE("invalid ipType:%{public}d", ipType);
+        lastRunExitCode_.store(-1);
+        return result_;
+    }
+    lastRunExitCode_.store(0);
 
     if (ipType == IPTYPE_IPV4 || ipType == IPTYPE_IPV4V6) {
         std::string cmd = std::string(IPATBLES_CMD_PATH) + " " + command;

@@ -2134,5 +2134,48 @@ int32_t NetsysController::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx,
     return netsysService_->NfqPktVerdictMark(ctx, qh, packetId, verdict, mark);
 }
 #endif
+
+int32_t NetsysController::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                           int32_t &fd)
+{
+    // netsysService_ 为空时直接返回，出参先置哨兵值，避免调用方拿到未初始化值。
+    tproxyId = -1;
+    fd = -1;
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketOpen netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // 监听 socket 按族单建（family 由 ext 侧按首条 UDP 规则的 dstIp 声明，族非法由 base 拒绝）
+    NETMGR_LOG_I("TproxySocketOpen, port=%{public}u family=%{public}u", port, family);
+    return netsysService_->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysController::TproxySocketClose(int32_t tproxyId)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketClose netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    NETMGR_LOG_I("TproxySocketClose, id=%{public}d", tproxyId);
+    return netsysService_->TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysController::TproxySocketCloseAll()
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketCloseAll netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    NETMGR_LOG_I("TproxySocketCloseAll");
+    return netsysService_->TproxySocketCloseAll();
+}
+
+uint64_t NetsysController::GetTproxyBackendGeneration() const
+{
+    if (netsysService_ == nullptr) {
+        return 0;
+    }
+    return netsysService_->GetTproxyBackendGeneration();
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

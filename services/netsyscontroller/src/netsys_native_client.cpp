@@ -1162,6 +1162,7 @@ void NetsysNativeClient::OnRemoteDied(const wptr<IRemoteObject> &remote)
         NETMGR_LOG_E("proxy and stub is not same remote object");
         return;
     }
+    backendGeneration_.fetch_add(1, std::memory_order_acq_rel);
     local->RemoveDeathRecipient(deathRecipient_);
 
     if (access(NETSYS_ROUTE_INIT_DIR_PATH, F_OK) == 0) {
@@ -2311,6 +2312,45 @@ int32_t NetsysNativeClient::SetInternetAccessByIpForWifiShare(
         return NETMANAGER_ERR_GET_PROXY_FAIL;
     }
     return proxy->SetInternetAccessByIpForWifiShare(ipAddr, family, accessInternet, clientNetIfName);
+}
+
+int32_t NetsysNativeClient::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                             int32_t &fd)
+{
+    // GetProxy 失败等早退路径不经过 proxy，这里同样先给出安全出参。
+    tproxyId = -1;
+    fd = -1;
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysNativeClient::TproxySocketClose(int32_t tproxyId)
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysNativeClient::TproxySocketCloseAll()
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketCloseAll();
+}
+
+uint64_t NetsysNativeClient::GetTproxyBackendGeneration() const
+{
+    return backendGeneration_.load(std::memory_order_acquire);
 }
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE

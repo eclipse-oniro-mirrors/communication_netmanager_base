@@ -15,6 +15,7 @@
 
 #include <csignal>
 #include <cerrno>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <atomic>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #include "netmanager_base_common_utils.h"
 #include "netnative_log_wrapper.h"
 #include "netsys_native_service.h"
+#include "tproxy_socket_manager.h"
 #ifdef SUPPORT_SYSVPN
 #include "system_vpn_wrapper.h"
 #endif // SUPPORT_SYSVPN
@@ -1052,6 +1054,12 @@ int32_t NetsysNativeService::SetIptablesCommandForRes(const std::string &cmd, st
             NETNATIVE_LOGE("IptablesWrapper ipputType is invalid");
             return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
     }
+    const int32_t exitCode = iptablesWrapper_->GetLastRunExitCode();
+    if (exitCode != 0) {
+        NETNATIVE_LOGE("IptablesWrapper command:[%{public}s] exitCode:%{public}d",
+            cmd.c_str(), exitCode);
+        return NetManagerStandard::NETMANAGER_ERROR;
+    }
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
@@ -1061,7 +1069,11 @@ int32_t NetsysNativeService::SetIpCommandForRes(const std::string &cmd, std::str
         NETNATIVE_LOGE("SetIpCommandForRes netDiagWrapper is null");
         return NetManagerStandard::NETMANAGER_ERROR;
     }
-    netDiagWrapper->ExecuteCommandForResult(cmd, respond);
+    int32_t ret = netDiagWrapper->ExecuteCommandForResult(cmd, respond);
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        NETNATIVE_LOGE("SetIpCommandForRes command:[%{public}s] failed, ret:%{public}d", cmd.c_str(), ret);
+        return ret;
+    }
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
@@ -2174,5 +2186,35 @@ int32_t NetsysNativeService::NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<Nfq
     return SendToKernel(ctx->fd, nlh);
 }
 #endif
+
+int32_t NetsysNativeService::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                              int32_t &fd)
+{
+    // tproxyId 全链路统一以 -1 表示无效，避免与 manager 层 0 口径混用
+    tproxyId = -1;
+    fd = -1;
+    if (family != AF_INET && family != AF_INET6) {
+        NETNATIVE_LOGE("TproxySocketOpen invalid family=%{public}u", family);
+        return NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    // 监听 socket 按族单建（family 由 ext 侧按首条 UDP 规则的 dstIp 声明）
+    int32_t ret = TproxySocketManager::GetInstance().TproxySocketOpen(port, family, tproxyId, fd);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETNATIVE_LOGE("TproxySocketOpen failed, port=%{public}u family=%{public}u ret=%{public}d",
+                       port, family, ret);
+        return ret;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeService::TproxySocketClose(int32_t tproxyId)
+{
+    return TproxySocketManager::GetInstance().TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysNativeService::TproxySocketCloseAll()
+{
+    return TproxySocketManager::GetInstance().TproxySocketCloseAll();
+}
 } // namespace NetsysNative
 } // namespace OHOS

@@ -14,9 +14,11 @@
  */
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <sys/socket.h>
 #include <thread>
 
 #include "netmanager_base_test_security.h"
@@ -2194,6 +2196,101 @@ HWTEST_F(NetsysControllerTest, NetsysControllerNfqPktVerdictMarkNullCtx001, Test
     EXPECT_EQ(ret, NetManagerStandard::ERR_INVALID_DATA);
 }
 #endif
+
+HWTEST_F(NetsysControllerTest, RenewDhcpClientTest001, TestSize.Level1)
+{
+    auto netsysController = std::make_shared<NetsysController>();
+    netsysController->netsysService_ = nullptr;
+    int32_t ret = netsysController->RenewDhcpClient(IF_NAME, false);
+    EXPECT_EQ(ret, NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+}
+
+HWTEST_F(NetsysControllerTest, RenewDhcpClientTest002, TestSize.Level1)
+{
+    auto netsysController = std::make_shared<NetsysController>();
+    auto netsysControllerServiceImpl = sptr<NetsysControllerServiceImpl>::MakeSptr();
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    netsysController->netsysService_ = netsysControllerServiceImpl;
+
+    int32_t ret = netsysController->RenewDhcpClient(IF_NAME, false);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerTest, RenewDhcpClientTest003, TestSize.Level1)
+{
+    auto netsysController = std::make_shared<NetsysController>();
+    auto netsysControllerServiceImpl = sptr<NetsysControllerServiceImpl>::MakeSptr();
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    netsysController->netsysService_ = netsysControllerServiceImpl;
+
+    int32_t ret = netsysController->RenewDhcpClient(IF_NAME, true);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.name: TproxySocketOpenClose001
+ * @tc.desc: Null service is rejected; with a mocked service the out params are forwarded back.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysControllerTest, TproxySocketOpenClose001, TestSize.Level1)
+{
+    auto netsysController = std::make_shared<NetsysController>();
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(netsysController->TproxySocketOpen(60123, AF_INET, tproxyId, fd),
+              NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(netsysController->TproxySocketClose(1), NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(netsysController->TproxySocketCloseAll(), NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(netsysController->GetTproxyBackendGeneration(), 0u);
+
+    auto service = sptr<NetsysControllerServiceImpl>::MakeSptr();
+    service->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    netsysController->netsysService_ = service;
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketOpen(60123, AF_INET, testing::_, testing::_))
+        .WillOnce(testing::DoAll(testing::SetArgReferee<2>(7), testing::SetArgReferee<3>(8),
+                                 testing::Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+    EXPECT_EQ(netsysController->TproxySocketOpen(60123, AF_INET, tproxyId, fd), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(tproxyId, 7);
+    EXPECT_EQ(fd, 8);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketClose(7))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(netsysController->TproxySocketClose(7), NetManagerStandard::NETMANAGER_SUCCESS);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketCloseAll())
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(netsysController->TproxySocketCloseAll(), NetManagerStandard::NETMANAGER_SUCCESS);
+    service->netsysClient_->backendGeneration_.store(9, std::memory_order_release);
+    EXPECT_EQ(netsysController->GetTproxyBackendGeneration(), 9u);
+    service->netsysClient_ = nullptr;
+    EXPECT_EQ(service->GetTproxyBackendGeneration(), 0u);
+}
+
+/**
+ * @tc.name: TproxySocketOpenClose002
+ * @tc.desc: Service-side failure code is propagated unchanged by the controller.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysControllerTest, TproxySocketOpenClose002, TestSize.Level1)
+{
+    auto netsysController = std::make_shared<NetsysController>();
+    auto service = sptr<NetsysControllerServiceImpl>::MakeSptr();
+    service->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    netsysController->netsysService_ = service;
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_CALL(*mockNetsysService_, TproxySocketOpen(60123, AF_INET6, testing::_, testing::_))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE));
+    EXPECT_EQ(netsysController->TproxySocketOpen(60123, AF_INET6, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketClose(7)).WillOnce(testing::Return(-ENOENT));
+    EXPECT_EQ(netsysController->TproxySocketClose(7), -ENOENT);
+}
 
 } // namespace NetManagerStandard
 } // namespace OHOS

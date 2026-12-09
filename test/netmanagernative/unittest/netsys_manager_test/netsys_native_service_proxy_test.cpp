@@ -13,7 +13,10 @@
  * limitations under the License.
  */
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "ipc_object_stub.h"
 #include "iservice_registry.h"
@@ -1201,6 +1204,240 @@ HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest007, TestSize.Le
     std::unordered_map<uint32_t, uint64_t> stats;
     int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+namespace {
+constexpr uint16_t TPROXY_TEST_PORT = 60123;
+constexpr int32_t TPROXY_TEST_ID = 7;
+
+// In-process remote that answers TPROXY_SOCKET_OPEN/CLOSE so the proxy
+// marshalling and all reply-parsing branches can be exercised without the SA.
+class TproxyTestRemote : public IPCObjectStub {
+public:
+    TproxyTestRemote() : IPCObjectStub(u"TproxyTestRemote") {}
+    ~TproxyTestRemote() override = default;
+
+    int32_t OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
+    {
+        ++calls;
+        if (code == static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_OPEN)) {
+            data.ReadUint16(port);
+            data.ReadUint8(family);
+            if (!writeResult) {
+                return ERR_NONE;
+            }
+            reply.WriteInt32(result);
+            if (result == NetManagerStandard::NETMANAGER_SUCCESS && writeTproxyId) {
+                reply.WriteInt32(tproxyId);
+                if (writeFd) {
+                    reply.WriteFileDescriptor(fd);
+                }
+            }
+        } else if (code == static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE)) {
+            data.ReadInt32(closeId);
+            if (writeResult) {
+                reply.WriteInt32(result);
+            }
+        } else if (code == static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE_ALL)) {
+            EXPECT_EQ(data.ReadInterfaceToken(), INetsysService::GetDescriptor());
+            closeAllPayloadBytes = data.GetReadableBytes();
+            if (writeResult) {
+                reply.WriteInt32(result);
+            }
+        }
+        return ERR_NONE;
+    }
+
+    uint32_t calls = 0;
+    uint16_t port = 0;
+    uint8_t family = 0;
+    int32_t closeId = 0;
+    size_t closeAllPayloadBytes = 0;
+    int32_t result = NetManagerStandard::NETMANAGER_SUCCESS;
+    int32_t tproxyId = TPROXY_TEST_ID;
+    int32_t fd = -1;
+    bool writeResult = true;
+    bool writeTproxyId = true;
+    bool writeFd = true;
+};
+
+sptr<INetsysService> CreateTproxyProxy(const sptr<TproxyTestRemote> &remote)
+{
+    return new NetsysNativeServiceProxy(remote);
+}
+} // namespace
+
+/**
+ * @tc.name: TproxySocketOpen001
+ * @tc.desc: Successful open round trip: params are written, id and fd are read back.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketOpen001, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->fd = open("/dev/null", O_RDONLY);
+    ASSERT_GE(remote->fd, 0);
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(proxy->TproxySocketOpen(TPROXY_TEST_PORT, AF_INET, tproxyId, fd), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(remote->calls, 1u);
+    EXPECT_EQ(remote->port, TPROXY_TEST_PORT);
+    EXPECT_EQ(remote->family, AF_INET);
+    EXPECT_EQ(tproxyId, TPROXY_TEST_ID);
+    EXPECT_GE(fd, 0);
+    if (fd != remote->fd) {
+        close(fd);
+    }
+    close(remote->fd);
+}
+
+/**
+ * @tc.name: TproxySocketOpen002
+ * @tc.desc: Service-side failure code is returned unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketOpen002, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->result = NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(proxy->TproxySocketOpen(TPROXY_TEST_PORT, AF_INET, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+}
+
+/**
+ * @tc.name: TproxySocketOpen003
+ * @tc.desc: Null remote is reported as an IPC connect failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketOpen003, TestSize.Level1)
+{
+    sptr<INetsysService> proxy = new NetsysNativeServiceProxy(nullptr);
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(proxy->TproxySocketOpen(TPROXY_TEST_PORT, AF_INET, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL);
+}
+
+/**
+ * @tc.name: TproxySocketOpen004
+ * @tc.desc: Empty reply is reported as a read-data failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketOpen004, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->writeResult = false;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(proxy->TproxySocketOpen(TPROXY_TEST_PORT, AF_INET, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.name: TproxySocketOpen005
+ * @tc.desc: Missing tproxyId in reply is reported as a read-data failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketOpen005, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->writeTproxyId = false;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(proxy->TproxySocketOpen(TPROXY_TEST_PORT, AF_INET, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL);
+}
+
+/**
+ * @tc.name: TproxySocketOpen006
+ * @tc.desc: Missing fd in reply is reported as an internal error.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketOpen006, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->writeFd = false;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(proxy->TproxySocketOpen(TPROXY_TEST_PORT, AF_INET, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+}
+
+/**
+ * @tc.name: TproxySocketClose001
+ * @tc.desc: Successful close round trip: tproxyId is written and result read back.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketClose001, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    EXPECT_EQ(proxy->TproxySocketClose(TPROXY_TEST_ID), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(remote->calls, 1u);
+    EXPECT_EQ(remote->closeId, TPROXY_TEST_ID);
+}
+
+/**
+ * @tc.name: TproxySocketClose002
+ * @tc.desc: Service-side close failure code is returned unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketClose002, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->result = -ENOENT;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    EXPECT_EQ(proxy->TproxySocketClose(TPROXY_TEST_ID), -ENOENT);
+}
+
+/**
+ * @tc.name: TproxySocketClose003
+ * @tc.desc: Null remote is reported as an IPC connect failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketClose003, TestSize.Level1)
+{
+    sptr<INetsysService> nullProxy = new NetsysNativeServiceProxy(nullptr);
+    EXPECT_EQ(nullProxy->TproxySocketClose(TPROXY_TEST_ID), NetManagerStandard::NETMANAGER_ERR_IPC_CONNECT_STUB_FAIL);
+}
+
+/**
+ * @tc.name: TproxySocketClose004
+ * @tc.desc: Empty reply is reported as a read-data failure.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketClose004, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->writeResult = false;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+    EXPECT_EQ(proxy->TproxySocketClose(TPROXY_TEST_ID), NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketCloseAll001, TestSize.Level1)
+{
+    sptr<TproxyTestRemote> remote = new TproxyTestRemote();
+    remote->result = -ENOENT;
+    sptr<INetsysService> proxy = CreateTproxyProxy(remote);
+
+    EXPECT_EQ(proxy->TproxySocketCloseAll(), -ENOENT);
+    EXPECT_EQ(remote->calls, 1u);
+    EXPECT_EQ(remote->closeAllPayloadBytes, 0u);
 }
 } // namespace NetsysNative
 } // namespace OHOS

@@ -14,6 +14,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/socket.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -24,6 +25,7 @@
 #include "net_manager_constants.h"
 #include "net_stats_constants.h"
 #include "netsys_native_client.h"
+#include "netsys_native_service_proxy.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "netfirewall_callback_stub.h"
 #include "netfirewall_parcel.h"
@@ -960,5 +962,61 @@ HWTEST_F(NetsysNativeClientTest, NetsysNativeClientNfqPktVerdictMarkNullCtx001, 
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_GET_PROXY_FAIL);
 }
 #endif
+
+/**
+ * @tc.name: TproxySocketOpenTest001
+ * @tc.desc: Invalid family is rejected by the service (or proxy is unavailable) without touching out params.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeClientTest, TproxySocketOpenTest001, TestSize.Level1)
+{
+    auto nativeClient = std::make_shared<NetsysNativeClient>();
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = nativeClient->TproxySocketOpen(60123, AF_UNSPEC, tproxyId, fd);
+    EXPECT_TRUE(ret == NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER ||
+                ret == NetManagerStandard::NETMANAGER_ERR_GET_PROXY_FAIL);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+}
+
+/**
+ * @tc.name: TproxySocketCloseTest001
+ * @tc.desc: Closing an unknown id is either successful or short-circuited by proxy unavailability.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeClientTest, TproxySocketCloseTest001, TestSize.Level1)
+{
+    auto nativeClient = std::make_shared<NetsysNativeClient>();
+    int32_t ret = nativeClient->TproxySocketClose(-1);
+    EXPECT_TRUE(ret == NetManagerStandard::NETMANAGER_SUCCESS ||
+                ret == NetManagerStandard::NETMANAGER_ERR_GET_PROXY_FAIL);
+}
+
+HWTEST_F(NetsysNativeClientTest, TproxyBackendGenerationTest001, TestSize.Level1)
+{
+    auto nativeClient = std::make_shared<NetsysNativeClient>();
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    wptr<IRemoteObject> nullRemote = nullptr;
+    nativeClient->OnRemoteDied(nullRemote);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    sptr<IRemoteObject> currentRemote = new IPCObjectProxy(1, std::u16string());
+    wptr<IRemoteObject> currentWptr = currentRemote;
+    nativeClient->OnRemoteDied(currentWptr);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    nativeClient->netsysNativeService_ = new NetsysNative::NetsysNativeServiceProxy(currentRemote);
+    nativeClient->deathRecipient_ =
+        sptr<NetsysNativeClient::NetNativeConnDeathRecipient>::MakeSptr(nativeClient);
+    sptr<IRemoteObject> staleRemote = new IPCObjectProxy(2, std::u16string());
+    wptr<IRemoteObject> staleWptr = staleRemote;
+    nativeClient->OnRemoteDied(staleWptr);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 1u);
+
+    nativeClient->OnRemoteDied(currentWptr);
+    EXPECT_EQ(nativeClient->GetTproxyBackendGeneration(), 2u);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

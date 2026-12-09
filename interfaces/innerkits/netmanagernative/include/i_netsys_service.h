@@ -270,6 +270,10 @@ public:
     virtual int32_t NetworkAddRoutes(int32_t netId, const std::vector<nmd::NetworkRouteInfo> &infos) = 0;
     virtual int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) = 0;
     virtual int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) = 0;
+    virtual int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                     int32_t &fd) = 0;
+    virtual int32_t TproxySocketClose(int32_t tproxyId) = 0;
+    virtual int32_t TproxySocketCloseAll() = 0;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     virtual sptr<NfqCtx> NfqOpen() = 0;
     virtual int32_t NfqClose(sptr<NfqCtx> &ctx) = 0;

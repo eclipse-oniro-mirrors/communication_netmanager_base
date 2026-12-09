@@ -16,6 +16,7 @@
 #ifndef NETMANAGER_BASE_IPTABLES_WRAPPER_H
 #define NETMANAGER_BASE_IPTABLES_WRAPPER_H
 
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <functional>
@@ -111,6 +112,15 @@ public:
     
     int32_t RunRestoreCommands(const IpType &ipType, const std::string &command);
 
+    /**
+     * @brief 最近一次 RunCommandForRes 中 iptables 子进程的退出码。
+     *        0 表示命令执行成功；非 0 表示执行失败（此前该失败被吞掉）。
+     */
+    int32_t GetLastRunExitCode() const
+    {
+        return lastRunExitCode_.load();
+    }
+
 private:
     int32_t ExecuteCommand(const std::string &command);
     void ExecuteCommandForRes(const std::string &command);
@@ -123,6 +133,7 @@ private:
     bool isRunningFlag_ = false;
     bool isIptablesSystemAccess_ = false;
     bool isIp6tablesSystemAccess_ = false;
+    std::atomic<int32_t> lastRunExitCode_ { 0 };
     std::string result_;
     std::string resultTraffic_;
     std::thread iptablesWrapperThread_;

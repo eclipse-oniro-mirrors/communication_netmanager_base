@@ -1131,6 +1131,11 @@ public:
         const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName) override;
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd) override;
+    int32_t TproxySocketClose(int32_t tproxyId) override;
+    int32_t TproxySocketCloseAll() override;
+    uint64_t GetTproxyBackendGeneration() const override;
 private:
     int32_t DoSetInterfaceUp(const std::string &iface, bool skipGuard);
     MockNetsysNativeClient mockNetsysClient_;

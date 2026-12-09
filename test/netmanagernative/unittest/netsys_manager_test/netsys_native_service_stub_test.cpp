@@ -227,9 +227,9 @@ HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsPermissionDenied, TestSize.Le
 
 HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level1)
 {
-    // Mirror the stub limits MAX_PRESET_UID_NUM / MAX_DOMAIN_NUM (both 128)
-    constexpr int32_t MAX_PRESET_UID_NUM = 128;
-    constexpr int32_t MAX_DOMAIN_NUM = 128;
+    // Mirror the stub limits maxPresetUidNum / maxDomainNum (both 128)
+    constexpr int32_t maxPresetUidNum = 128;
+    constexpr int32_t maxDomainNum = 128;
     // Each block fails exactly one read or one range check in ReadPresetDomainsFromParcel
     {
         // Nothing written - read uid num failed
@@ -245,10 +245,10 @@ HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
-        // Uid num exceeds MAX_PRESET_UID_NUM
+        // Uid num exceeds maxPresetUidNum
         MessageParcel data;
         MessageParcel reply;
-        ASSERT_TRUE(data.WriteInt32(MAX_PRESET_UID_NUM + 1));
+        ASSERT_TRUE(data.WriteInt32(maxPresetUidNum + 1));
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
@@ -276,12 +276,12 @@ HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
-        // Domain num exceeds MAX_DOMAIN_NUM
+        // Domain num exceeds maxDomainNum
         MessageParcel data;
         MessageParcel reply;
         ASSERT_TRUE(data.WriteInt32(1));
         ASSERT_TRUE(data.WriteUint32(20000001));
-        ASSERT_TRUE(data.WriteInt32(MAX_DOMAIN_NUM + 1));
+        ASSERT_TRUE(data.WriteInt32(maxDomainNum + 1));
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
