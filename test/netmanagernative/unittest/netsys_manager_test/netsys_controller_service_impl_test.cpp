@@ -151,7 +151,12 @@ void NetsysControllerServiceImplTest::AddExtMockApi()
     }
 }
 
-void NetsysControllerServiceImplTest::TearDownTestCase() {}
+void NetsysControllerServiceImplTest::TearDownTestCase()
+{
+    if (instance_ != nullptr && instance_->netsysClient_ != nullptr) {
+        instance_->netsysClient_->netsysNativeService_ = nullptr;
+    }
+}
 
 void NetsysControllerServiceImplTest::SetUp() {}
 
@@ -1313,6 +1318,36 @@ HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceUpMockApiBranchTest001, Te
     EXPECT_TRUE(instance_->adminDownMap_.find("eth0") == instance_->adminDownMap_.end());
     auto ret2 = instance_->SetInterfaceUp("eth0");
     EXPECT_EQ(ret2, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetNetworkWaterMarkTest001, TestSize.Level1)
+{
+    auto netsysControllerServiceImpl = std::make_shared<NetsysControllerServiceImpl>();
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    EXPECT_CALL(*mockNetsysService_, SetNetworkWaterMark(3))
+        .WillOnce(Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(netsysControllerServiceImpl->SetNetworkWaterMark(3), NetManagerStandard::NETMANAGER_SUCCESS);
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = nullptr;
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetNetworkWaterMarkFailedTest001, TestSize.Level1)
+{
+    auto netsysControllerServiceImpl = std::make_shared<NetsysControllerServiceImpl>();
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    EXPECT_CALL(*mockNetsysService_, SetNetworkWaterMark(8))
+        .WillOnce(Return(NetManagerStandard::NETMANAGER_ERR_INTERNAL));
+    EXPECT_EQ(netsysControllerServiceImpl->SetNetworkWaterMark(8), NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = nullptr;
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetNetworkWaterMarkNullClientTest001, TestSize.Level1)
+{
+    // A service instance that never got its native client must report netsysnative as unavailable
+    // instead of dereferencing the null client.
+    auto netsysControllerServiceImpl = std::make_shared<NetsysControllerServiceImpl>();
+    ASSERT_NE(netsysControllerServiceImpl, nullptr);
+    netsysControllerServiceImpl->netsysClient_.reset();
+    EXPECT_EQ(netsysControllerServiceImpl->SetNetworkWaterMark(3), NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
 }
 
 

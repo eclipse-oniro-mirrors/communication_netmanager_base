@@ -41,7 +41,8 @@
             "netmanager_base_update_netcap",
             "netmanager_base_enable_automotive_traffic_stat",
             "netmanager_base_enable_wifi_priority_ether",
-            "netmanager_base_ip_cmd_quick_config"
+            "netmanager_base_ip_cmd_quick_config",
+            "netmanager_base_enable_feature_network_watermark"
         ],
         "adapted_system_type": [
             "standard"

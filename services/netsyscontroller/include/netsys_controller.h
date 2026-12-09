@@ -932,6 +932,7 @@ public:
     int32_t GetIpNeighTable(std::vector<NetIpMacInfo> &ipMacInfo);
     int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo, int32_t &uid);
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo);
+    int32_t SetNetworkWaterMark(int32_t mark);
 
     /**
      * Register Dns Result Callback Listener.

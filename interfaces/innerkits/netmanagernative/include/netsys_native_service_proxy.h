@@ -203,6 +203,7 @@ public:
     int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo,
                                int32_t &ownerUid) override;
     int32_t GetSystemNetPortStates(NetManagerStandard::NetPortStatesInfo &netPortStatesInfo) override;
+    int32_t SetNetworkWaterMark(int32_t mark) override;
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
     int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,

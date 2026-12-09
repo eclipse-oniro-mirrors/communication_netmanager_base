@@ -3135,6 +3135,32 @@ int32_t NetsysNativeServiceProxy::GetSystemNetPortStates(NetManagerStandard::Net
     return ret;
 }
 
+int32_t NetsysNativeServiceProxy::SetNetworkWaterMark(int32_t mark)
+{
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (!data.WriteInt32(mark)) {
+        NETNATIVE_LOGE("SetNetworkWaterMark write mark failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    MessageParcel reply;
+    MessageOption option;
+    int32_t error = SendRequest(static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_NETWORK_WATER_MARK),
+        data, reply, option);
+    if (error != ERR_NONE) {
+        NETNATIVE_LOGE("SetNetworkWaterMark proxy SendRequest failed, error=%{public}d", error);
+        return error;
+    }
+    int32_t result = 0;
+    if (!reply.ReadInt32(result)) {
+        NETNATIVE_LOGE("SetNetworkWaterMark proxy read result failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    return result;
+}
+
 int32_t NetsysNativeServiceProxy::RegisterDnsResultCallback(
     const sptr<OHOS::NetsysNative::INetDnsResultCallback> &callback, uint32_t timeStep)
 {

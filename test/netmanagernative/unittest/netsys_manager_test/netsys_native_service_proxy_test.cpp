@@ -1205,6 +1205,69 @@ HWTEST_F(NetsysNativeServiceProxyTest, GetUidStatsByBearTypeTest007, TestSize.Le
     int32_t ret = proxy->GetUidStatsByBearType(stats, TEST_STATS_TYPE1, TEST_UID_U32);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
+
+class WatermarkRemote : public IPCObjectStub {
+public:
+    int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
+    {
+        ++calls;
+        EXPECT_EQ(code, static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_NETWORK_WATER_MARK));
+        EXPECT_EQ(data.ReadInterfaceToken(), INetsysService::GetDescriptor());
+        EXPECT_TRUE(data.ReadInt32(mark));
+        if (writeReply) {
+            EXPECT_TRUE(reply.WriteInt32(result));
+        }
+        return transportResult;
+    }
+
+    uint32_t calls = 0;
+    int32_t mark = -1;
+    bool writeReply = true;
+    int32_t result = NETMANAGER_SUCCESS;
+    int32_t transportResult = ERR_NONE;
+};
+
+HWTEST_F(NetsysNativeServiceProxyTest, WatermarkRoundTrip, TestSize.Level1)
+{
+    sptr<WatermarkRemote> remote = new WatermarkRemote();
+    sptr<INetsysService> proxy = new NetsysNativeServiceProxy(remote);
+    for (int32_t mark : {0, 3, 8}) {
+        EXPECT_EQ(proxy->SetNetworkWaterMark(mark), NETMANAGER_SUCCESS);
+        EXPECT_EQ(remote->mark, mark);
+    }
+    remote->result = NETMANAGER_ERR_INTERNAL;
+    EXPECT_EQ(proxy->SetNetworkWaterMark(-1), NETMANAGER_ERR_INTERNAL);
+    EXPECT_EQ(remote->calls, 4u);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, WatermarkNullRemote, TestSize.Level1)
+{
+    sptr<INetsysService> proxy = new NetsysNativeServiceProxy(nullptr);
+    ASSERT_NE(proxy, nullptr);
+    EXPECT_EQ(proxy->SetNetworkWaterMark(NETWORK_WATER_MARK_MIN), ERR_FLATTEN_OBJECT);
+    EXPECT_EQ(proxy->SetNetworkWaterMark(NETWORK_WATER_MARK_MAX), ERR_FLATTEN_OBJECT);
+    EXPECT_EQ(proxy->SetNetworkWaterMark(NETWORK_WATER_MARK_DISABLED), ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, WatermarkSendFailure, TestSize.Level1)
+{
+    sptr<WatermarkRemote> remote = new WatermarkRemote();
+    remote->transportResult = ERR_INVALID_DATA;
+    sptr<INetsysService> proxy = new NetsysNativeServiceProxy(remote);
+    // SetNetworkWaterMark forwards the transport result unchanged, it never rewrites it.
+    EXPECT_EQ(proxy->SetNetworkWaterMark(3), ERR_INVALID_DATA);
+    EXPECT_EQ(remote->calls, 1u);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, WatermarkMissingReply, TestSize.Level1)
+{
+    sptr<WatermarkRemote> remote = new WatermarkRemote();
+    remote->writeReply = false;
+    sptr<INetsysService> proxy = new NetsysNativeServiceProxy(remote);
+    EXPECT_EQ(proxy->SetNetworkWaterMark(3), ERR_FLATTEN_OBJECT);
+    EXPECT_EQ(remote->calls, 1u);
+}
+
 namespace {
 constexpr uint16_t TPROXY_TEST_PORT = 60123;
 constexpr int32_t TPROXY_TEST_ID = 7;

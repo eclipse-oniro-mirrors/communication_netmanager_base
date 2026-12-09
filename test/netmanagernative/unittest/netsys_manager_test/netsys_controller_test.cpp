@@ -36,6 +36,7 @@
 #include "netmanager_base_common_utils.h"
 #include "net_conn_constants.h"
 #include "net_diag_callback_stub.h"
+#include "net_manager_constants.h"
 #include "netnative_log_wrapper.h"
 #include "netsys_controller.h"
 #include "netsys_ipc_interface_code.h"
@@ -2196,6 +2197,39 @@ HWTEST_F(NetsysControllerTest, NetsysControllerNfqPktVerdictMarkNullCtx001, Test
     EXPECT_EQ(ret, NetManagerStandard::ERR_INVALID_DATA);
 }
 #endif
+
+HWTEST_F(NetsysControllerTest, SetNetworkWaterMarkNoServiceTest001, TestSize.Level1)
+{
+    // No netsys service at all: the controller must report the netsysnative service as null instead
+    // of dereferencing it.
+    auto netsysController = std::make_shared<NetsysController>();
+    ASSERT_NE(netsysController, nullptr);
+    EXPECT_EQ(netsysController->SetNetworkWaterMark(NETWORK_WATER_MARK_MAX),
+        NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(netsysController->SetNetworkWaterMark(NETWORK_WATER_MARK_DISABLED),
+        NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+}
+
+HWTEST_F(NetsysControllerTest, SetNetworkWaterMarkForwardTest001, TestSize.Level1)
+{
+    // With a service the mark is forwarded unchanged and the netsysnative result is returned as is,
+    // both for the enable range and for the disabled value.
+    auto netsysController = std::make_shared<NetsysController>();
+    ASSERT_NE(netsysController, nullptr);
+    auto service = sptr<NetsysControllerServiceImpl>::MakeSptr();
+    ASSERT_NE(service, nullptr);
+    service->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    netsysController->netsysService_ = service;
+
+    EXPECT_CALL(*mockNetsysService_, SetNetworkWaterMark(NETWORK_WATER_MARK_MAX))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(netsysController->SetNetworkWaterMark(NETWORK_WATER_MARK_MAX), NetManagerStandard::NETMANAGER_SUCCESS);
+
+    EXPECT_CALL(*mockNetsysService_, SetNetworkWaterMark(NETWORK_WATER_MARK_DISABLED))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_ERR_INTERNAL));
+    EXPECT_EQ(netsysController->SetNetworkWaterMark(NETWORK_WATER_MARK_DISABLED),
+        NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+}
 
 HWTEST_F(NetsysControllerTest, RenewDhcpClientTest001, TestSize.Level1)
 {

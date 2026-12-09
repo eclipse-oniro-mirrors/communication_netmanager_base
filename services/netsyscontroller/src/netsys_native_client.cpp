@@ -1818,6 +1818,19 @@ int32_t NetsysNativeClient::GetSystemNetPortStates(NetPortStatesInfo &netPortSta
     return proxy->GetSystemNetPortStates(netPortStatesInfo);
 }
 
+int32_t NetsysNativeClient::SetNetworkWaterMark(int32_t mark)
+{
+    NETMGR_LOG_D("set network water mark: %{public}d", mark);
+    auto proxy = GetProxy();
+    // LCOV_EXCL_START This will never happen.
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    return proxy->SetNetworkWaterMark(mark);
+}
+
 int32_t NetsysNativeClient::RegisterDnsResultCallback(
     const sptr<OHOS::NetManagerStandard::NetsysDnsReportCallback> &callback, uint32_t timeStep)
 {

@@ -223,6 +223,7 @@ private:
     int32_t CmdAddVlanIp(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetConnectOwnerUid(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetSystemNetPortStates(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply);
     int32_t CmdSetIpv6UidBlackList(MessageParcel &data, MessageParcel &reply);
     int32_t CmdSetPresetDomains(MessageParcel &data, MessageParcel &reply);
 

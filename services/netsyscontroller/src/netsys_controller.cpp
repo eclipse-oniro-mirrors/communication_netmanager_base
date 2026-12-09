@@ -2003,6 +2003,16 @@ int32_t NetsysController::GetSystemNetPortStates(NetPortStatesInfo &netPortState
     // LCOV_EXCL_STOP
     return netsysService_->GetSystemNetPortStates(netPortStatesInfo);
 }
+
+int32_t NetsysController::SetNetworkWaterMark(int32_t mark)
+{
+    NETMGR_LOG_D("SetNetworkWaterMark mark=%{public}d", mark);
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->SetNetworkWaterMark(mark);
+}
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 sptr<NetsysNative::NfqCtx> NetsysController::NfqOpen()
 {

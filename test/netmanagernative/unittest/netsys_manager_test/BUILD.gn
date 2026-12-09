@@ -68,6 +68,12 @@ ohos_unittest("netsys_native_manager_test") {
     "vpn_manager_test.cpp",
   ]
 
+  # The watermark cases call WatermarkManager directly, so they may only be compiled when the
+  # product feature puts that class into libnetsys_bpf_utils (PC/2in1 products only).
+  if (netmanager_base_enable_feature_network_watermark) {
+    sources += [ "../netsys_netfirewall_test/watermark_test.cpp" ]
+  }
+
   include_dirs = [
     "$INNERKITS_ROOT/netmanagernative/include",
     "$NETSYSNATIVE_SOURCE_DIR/include/manager",
@@ -236,7 +242,20 @@ ohos_unittest("netsys_native_manager_netsys_native_service_test") {
   ldflags = [
     "-Wl,--wrap=_ZN4OHOS3nmd14ClearRouteInfoEtj",
     "-Wl,--wrap=_ZN4OHOS3nmd22SendNetlinkMsgToKernelEP8nlmsghdrjb",
+    "-Wl,--wrap=setrlimit",
   ]
+
+  # WatermarkManager only exists when the product feature is compiled in.
+  if (netmanager_base_enable_feature_network_watermark) {
+    ldflags += [
+      # Init is wrapped so a case can drive the "watermark init failed" branch of
+      # NetsysNativeService::Init() without letting the test process open the real bpf pins and
+      # attach its program to every device interface.
+      "-Wl,--wrap=_ZN4OHOS18NetManagerStandard16WatermarkManager4InitEv",
+      # SetMark is wrapped so the service result can be driven without a real bpf map.
+      "-Wl,--wrap=_ZN4OHOS18NetManagerStandard16WatermarkManager7SetMarkEi",
+    ]
+  }
 
   include_dirs = [
     "$INNERKITS_ROOT/netmanagernative/include",
@@ -291,6 +310,10 @@ ohos_unittest("netsys_native_manager_netsys_native_service_test") {
 
   if (netmanager_base_enable_feature_net_firewall) {
     defines += [ "FEATURE_NET_FIREWALL_ENABLE" ]
+  }
+
+  if (netmanager_base_enable_feature_network_watermark) {
+    defines += [ "FEATURE_NETWORK_WATERMARK_ENABLE" ]
   }
 
   external_deps += [ "hilog:libhilog" ]
@@ -453,8 +476,14 @@ ohos_unittest("netsys_native_service_proxy_test") {
 
   module_out_path =
       "netmanager_base/netmanager_base/netsys_native_service_proxy_test"
+
+  # Compile the proxy translation unit locally so that the link-step undefined
+  # symbol check (triggered by cfi_cross_dso + --no-undefined) can resolve every
+  # NetsysNativeServiceProxy method. Without this, NetsysNativeServiceProxy::*
+  # are hidden behind the shared library's version script `local: *`.
   sources = [
     "$NETMANAGER_BASE_ROOT/test/security/netmanager_base_test_security.cpp",
+    "$NETMANAGER_BASE_ROOT/frameworks/native/netmanagernative/netsys_native_service_proxy.cpp",
     "netsys_native_service_proxy_test.cpp",
   ]
 

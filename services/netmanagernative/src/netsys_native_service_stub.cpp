@@ -479,6 +479,8 @@ void NetsysNativeServiceStub::InitNetStatsInterfaceMap()
         &NetsysNativeServiceStub::CmdGetIpNeighTable;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_SYSTEM_NET_PORT_STATES)] =
         &NetsysNativeServiceStub::CmdGetSystemNetPortStates;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_NETWORK_WATER_MARK)] =
+        &NetsysNativeServiceStub::CmdSetNetworkWaterMark;
 }
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
@@ -2379,6 +2381,27 @@ int32_t NetsysNativeServiceStub::CmdGetSystemNetPortStates(MessageParcel &data, 
         }
     }
     // LCOV_EXCL_STOP
+    return result;
+}
+
+int32_t NetsysNativeServiceStub::CmdSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply)
+{
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdSetNetworkWaterMark CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
+
+    int32_t mark = 0;
+    if (!data.ReadInt32(mark)) {
+        NETNATIVE_LOGE("CmdSetNetworkWaterMark read mark failed");
+        return NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    int32_t result = SetNetworkWaterMark(mark);
+    if (!reply.WriteInt32(result)) {
+        NETNATIVE_LOGE("CmdSetNetworkWaterMark write result failed");
+        return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+    }
     return result;
 }
 
