@@ -23,6 +23,9 @@
 #include "system_ability_status_change_stub.h"
 
 #include "bpf_stats.h"
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+#include "watermark_manager.h"
+#endif
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "bpf_netfirewall.h"
 #include "ffrt.h"
@@ -195,6 +198,7 @@ public:
     int32_t RegisterNetFirewallCallback(const sptr<INetFirewallCallback> &callback) override;
     int32_t UnRegisterNetFirewallCallback(const sptr<INetFirewallCallback> &callback) override;
 #endif
+    int32_t SetNetworkWaterMark(int32_t mark) override;
 #ifdef FEATURE_WEARABLE_DISTRIBUTED_NET_ENABLE
     int32_t EnableWearableDistributedNetForward(const int32_t tcpPortId, const int32_t udpPortId) override;
     int32_t DisableWearableDistributedNetForward() override;
@@ -274,6 +278,8 @@ protected:
 private:
     NetsysNativeService();
     bool Init();
+    bool CreateSubManagers();
+    void InitWatermark(bool bpfLoaded);
     void GetDumpMessage(std::string &message);
     void OnNetManagerRestart();
 #ifdef FEATURE_NET_FIREWALL_ENABLE

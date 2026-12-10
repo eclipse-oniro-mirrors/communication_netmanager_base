@@ -912,6 +912,7 @@ public:
                                int32_t &ownerUid) override;
 
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo) override;
+    int32_t SetNetworkWaterMark(int32_t mark) override;
     /**
      * Register Dns Result Callback Listener.
      *

@@ -1212,6 +1212,16 @@ int32_t NetsysControllerServiceImpl::GetSystemNetPortStates(NetPortStatesInfo &n
     return netsysClient_->GetSystemNetPortStates(netPortStatesInfo);
 }
 
+int32_t NetsysControllerServiceImpl::SetNetworkWaterMark(int32_t mark)
+{
+    NETMGR_LOG_I("SetNetworkWaterMark mark=%{public}d", mark);
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("SetNetworkWaterMark netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysClient_->SetNetworkWaterMark(mark);
+}
+
 #ifdef FEATURE_ENTERPRISE_ROUTE_CUSTOM
 int32_t NetsysControllerServiceImpl::UpdateEnterpriseRoute(const std::string &interfaceName, uint32_t uid, bool add)
 {

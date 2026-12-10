@@ -37,6 +37,10 @@ config("netsys_native_manager_config") {
     defines += [ "FEATURE_NET_FIREWALL_ENABLE" ]
   }
 
+  if (netmanager_base_enable_feature_network_watermark) {
+    defines += [ "FEATURE_NETWORK_WATERMARK_ENABLE" ]
+  }
+
   if (netmanager_base_enable_feature_wearable_distributed_net) {
     defines += [ "FEATURE_WEARABLE_DISTRIBUTED_NET_ENABLE" ]
   }

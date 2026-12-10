@@ -184,6 +184,7 @@ enum class NetsysInterfaceCode {
     NETSYS_TPROXY_SOCKET_OPEN,
     NETSYS_TPROXY_SOCKET_CLOSE,
     NETSYS_TPROXY_SOCKET_CLOSE_ALL,
+    NETSYS_SET_NETWORK_WATER_MARK
 };
 
 enum class NotifyInterfaceCode {

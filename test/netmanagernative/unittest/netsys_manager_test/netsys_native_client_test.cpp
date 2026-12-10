@@ -518,6 +518,24 @@ HWTEST_F(NetsysNativeClientTest, SetPresetDomainsTest002, TestSize.Level1)
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
 
+HWTEST_F(NetsysNativeClientTest, SetNetworkWaterMarkTest001, TestSize.Level1)
+{
+    // Covers the forwarding path of NetsysNativeClient::SetNetworkWaterMark. The returned value
+    // depends on whether the watermark bpf map is ready on the test device, so only the proxy
+    // failure path is ruled out here.
+    auto nativeClient = std::make_shared<NetsysNativeClient>();
+    int32_t ret = nativeClient->SetNetworkWaterMark(3);
+    EXPECT_NE(ret, NetManagerStandard::NETMANAGER_ERR_GET_PROXY_FAIL);
+}
+
+HWTEST_F(NetsysNativeClientTest, SetNetworkDnsFamilyCapabilityTest001, TestSize.Level1)
+{
+    // Covers the forwarding path of NetsysNativeClient::SetNetworkDnsFamilyCapability.
+    auto nativeClient = std::make_shared<NetsysNativeClient>();
+    int32_t ret = nativeClient->SetNetworkDnsFamilyCapability(0, true, false);
+    EXPECT_NE(ret, NetManagerStandard::NETMANAGER_ERR_GET_PROXY_FAIL);
+}
+
 HWTEST_F(NetsysNativeClientTest, SetIpv6AutoConfTest001, TestSize.Level1)
 {
     auto nativeClient = std::make_shared<NetsysNativeClient>();

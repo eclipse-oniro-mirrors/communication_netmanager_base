@@ -243,6 +243,7 @@ public:
         const std::string &ip, uint32_t mask));
     MOCK_METHOD(int32_t, GetConnectOwnerUid, (const NetConnInfo &netConnInfo, int32_t &ownerUid));
     MOCK_METHOD(int32_t, GetSystemNetPortStates, (NetPortStatesInfo &netPortStatesInfo));
+    MOCK_METHOD(int32_t, SetNetworkWaterMark, (int32_t mark), (override));
     MOCK_METHOD(int32_t, TproxySocketOpen,
         (uint16_t port, uint8_t family, int32_t &tproxyId, int32_t &fd),
         (override));

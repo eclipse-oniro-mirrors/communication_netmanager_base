@@ -176,6 +176,9 @@ void NetsysNativeService::OnStop()
     state_ = ServiceRunningState::STATE_STOPPED;
     NETNATIVE_LOGI("stop listener");
     manager_->StopListener();
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    OHOS::NetManagerStandard::WatermarkManager::GetInstance().Stop();
+#endif
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     bpfNetFirewall_->StopListener();
     UnregisterFirewallEgressHandler();
@@ -221,33 +224,15 @@ bool NetsysNativeService::Init()
     (void)signal(SIGTERM, ExitHandler);
     (void)signal(SIGABRT, ExitHandler);
 
-    netsysService_ = std::make_unique<nmd::NetManagerNative>();
-    if (netsysService_ == nullptr) {
-        NETNATIVE_LOGE("netsysService_ is nullptr!");
+    if (!CreateSubManagers()) {
         return false;
     }
-    netsysService_->Init();
-
-    manager_ = std::make_unique<OHOS::nmd::NetlinkManager>();
-    if (manager_ == nullptr) {
-        NETNATIVE_LOGE("manager_ is nullptr!");
-        return false;
-    }
-    bpfStats_ = std::make_unique<OHOS::NetManagerStandard::NetsysBpfStats>();
-    dhcpController_ = std::make_unique<OHOS::nmd::DhcpController>();
-    fwmarkNetwork_ = std::make_unique<OHOS::nmd::FwmarkNetwork>();
-    sharingManager_ = std::make_unique<SharingManager>();
-    if (sharingManager_ != nullptr) {
-        // independent one-shot configuration, kept out of the hotspot setup path and off the startup
-        // thread so that neither the hotspot switch nor the service startup waits for iptables
-        sharingManager_->InitPptpHelperRule();
-    }
-    iptablesWrapper_ = IptablesWrapper::GetInstance();
-    netDiagWrapper = NetDiagWrapper::GetInstance();
-    clatManager_ = std::make_unique<OHOS::nmd::ClatManager>();
 
     auto ret = OHOS::NetManagerStandard::LoadElf(BFP_NAME_NETSYS_PATH);
     NETNATIVE_LOGI("LoadElf is %{public}d", ret);
+    // The watermark works on the map and program pinned by the load step, so it is initialized only
+    // when the bpf object could be loaded; a failure here must not stop the rest of the service.
+    InitWatermark(ret == ElfLoadError::ELF_LOAD_ERR_NONE);
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     bpfNetFirewall_ = NetsysBpfNetFirewall::GetInstance();
@@ -267,6 +252,56 @@ bool NetsysNativeService::Init()
         NETNATIVE_LOGE("add ipc full failed");
     }
     return true;
+}
+
+// Split out of Init() so both stay under the 50 nb-nc line budget. Creating the sub managers is a
+// self contained step: it only reports whether the required members could be allocated.
+bool NetsysNativeService::CreateSubManagers()
+{
+    netsysService_ = std::make_unique<nmd::NetManagerNative>();
+    // LCOV_EXCL_START make_unique aborts instead of returning null (the build disables exceptions).
+    if (netsysService_ == nullptr) {
+        NETNATIVE_LOGE("netsysService_ is nullptr!");
+        return false;
+    }
+    // LCOV_EXCL_STOP
+    netsysService_->Init();
+
+    manager_ = std::make_unique<OHOS::nmd::NetlinkManager>();
+    // LCOV_EXCL_START see above, this arm is unreachable.
+    if (manager_ == nullptr) {
+        NETNATIVE_LOGE("manager_ is nullptr!");
+        return false;
+    }
+    // LCOV_EXCL_STOP
+    bpfStats_ = std::make_unique<OHOS::NetManagerStandard::NetsysBpfStats>();
+    dhcpController_ = std::make_unique<OHOS::nmd::DhcpController>();
+    fwmarkNetwork_ = std::make_unique<OHOS::nmd::FwmarkNetwork>();
+    sharingManager_ = std::make_unique<SharingManager>();
+    // independent one-shot configuration, kept out of the hotspot setup path and off the startup
+    // thread so that neither the hotspot switch nor the service startup waits for iptables
+    sharingManager_->InitPptpHelperRule();
+    iptablesWrapper_ = IptablesWrapper::GetInstance();
+    netDiagWrapper = NetDiagWrapper::GetInstance();
+    clatManager_ = std::make_unique<OHOS::nmd::ClatManager>();
+    return true;
+}
+
+// The watermark is a product specific feature: when it is compiled out the call is a no-op, so the
+// bpf load result is only consumed by the configurations that actually own the watermark.
+void NetsysNativeService::InitWatermark(bool bpfLoaded)
+{
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    if (!bpfLoaded) {
+        return;
+    }
+    int32_t watermarkRet = OHOS::NetManagerStandard::WatermarkManager::GetInstance().Init();
+    if (watermarkRet != 0) {
+        NETNATIVE_LOGE("watermark init failed, ret=%{public}d", watermarkRet);
+    }
+#else
+    (void)bpfLoaded;
+#endif
 }
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
@@ -308,6 +343,26 @@ void NetsysNativeService::UnregisterFirewallEgressHandler()
     socketDiag_ = nullptr;
 }
 #endif
+
+int32_t NetsysNativeService::SetNetworkWaterMark(int32_t mark)
+{
+    NETNATIVE_LOGI("NetsysNativeService::SetNetworkWaterMark mark=%{public}d", mark);
+    if (mark < OHOS::NetManagerStandard::NETWORK_WATER_MARK_MIN ||
+        mark > OHOS::NetManagerStandard::NETWORK_WATER_MARK_DISABLED) {
+        return OHOS::NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+#ifndef FEATURE_NETWORK_WATERMARK_ENABLE
+    // The watermark is a product specific feature: when it is compiled out the request is reported
+    // as unsupported instead of failing later in a code path that does not exist.
+    NETNATIVE_LOGW("SetNetworkWaterMark: feature is not enabled in this product");
+    return OHOS::NetManagerStandard::NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+#else
+    if (OHOS::NetManagerStandard::WatermarkManager::GetInstance().SetMark(mark) != 0) {
+        return OHOS::NetManagerStandard::NETMANAGER_ERR_INTERNAL;
+    }
+    return OHOS::NetManagerStandard::NETMANAGER_SUCCESS;
+#endif
+}
 
 void NetsysNativeService::OnNetManagerRestart()
 {
