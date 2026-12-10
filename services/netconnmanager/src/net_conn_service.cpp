@@ -1338,49 +1338,6 @@ void NetConnService::HandlePreFindBestNetworkForDelay(uint32_t supplierId, const
     }
 }
 
-#ifdef SUPPORT_SYSVPN
-bool NetConnService::IsCallingUserSupplier(uint32_t supplierId)
-{
-    NETMGR_LOG_D("IsCallingUserSupplier, supplierId:%{public}d", supplierId);
-    sptr<NetSupplier> supplier = FindNetSupplier(supplierId);
-    if (supplier == nullptr) {
-        NETMGR_LOG_E("IsCallingUserSupplier FindNetSupplier error");
-        return false;
-    }
-
-    int32_t supplierUid = supplier->GetSupplierUid();
-    if (supplierUid == ROOT_USER_ID) {
-        NETMGR_LOG_D("supplierUid is ROOT_USER_ID");
-        return true;
-    }
-
-    int32_t callingUserId = INVALID_USER_ID;
-    int32_t supplierUserId = INVALID_USER_ID;
-
-    if (AccountSA::OsAccountManager::GetOsAccountLocalIdFromUid(realCallingUid_, callingUserId) != ERR_OK) {
-        NETMGR_LOG_D("GetOsAccountLocalIdFromUid fail, realCallingUid_: %{public}d", realCallingUid_);
-        return false;
-    }
-
-    if (callingUserId == ROOT_USER_ID) {
-        NETMGR_LOG_D("IsCallingUserSupplier callingUserId is ROOT_USER_ID");
-        return true;
-    }
-
-    if (AccountSA::OsAccountManager::GetOsAccountLocalIdFromUid(supplierUid, supplierUserId) != ERR_OK) {
-        NETMGR_LOG_D("GetOsAccountLocalIdFromUid fail, supplierUid: %{public}d", supplierUid);
-        return false;
-    }
-
-    NETMGR_LOG_D("callingUserId: %{public}d  supplierUserId: %{public}d", callingUserId, supplierUserId);
-    if (callingUserId == supplierUserId) {
-        NETMGR_LOG_D("IsCallingUserSupplier is true, userId: %{public}d", supplierUserId);
-        return true;
-    }
-    return false;
-}
-#endif // SUPPORT_SYSVPN
-
 int32_t NetConnService::NetDetectionAsync(int32_t netId)
 {
     NETMGR_LOG_D("Enter NetDetection, netId=[%{public}d]", netId);

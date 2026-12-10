@@ -143,7 +143,8 @@ ohos_shared_library("netsys_native_manager") {
 
   branch_protector_ret = "pac_ret"
 
-  configs = [ ":netsys_native_manager_config" ]
+  # netsys_native_manager_config is applied via public_configs below (a
+  # public config also applies to the target itself).
 
   cflags = common_cflags + [
     "-fvisibility=hidden",
@@ -202,7 +203,18 @@ ohos_shared_library("netsys_native_manager") {
     defines += [ "ENABLE_NETSYS_ACCESS_POLICY_DIAG_LISTEN" ]
   }
 
-  public_configs = [ "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config" ]
+  # netsys_native_manager_config is public so its layout-affecting feature
+  # defines (FEATURE_NET_FIREWALL_ENABLE / SUPPORT_SYSVPN / ... guard data
+  # members in netsys_native_service.h, dns_param_cache.h, dns_manager.h)
+  # reach every dependent TU. Test/fuzz targets that instantiate these
+  # classes in their own TU must compile with the same defines as this
+  # library, otherwise the allocated object is smaller than the layout the
+  # library constructor writes (ASan tail heap-buffer-overflow, see
+  # historical-failures.md #33).
+  public_configs = [
+    ":netsys_native_manager_config",
+    "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config",
+  ]
 
   if (enable_sys_func) {
     defines += [ "SYS_FUNC" ]
@@ -235,7 +247,8 @@ ohos_static_library("netsys_native_manager_static") {
 
   sources = netsys_native_manager_sources
 
-  configs = [ ":netsys_native_manager_config" ]
+  # netsys_native_manager_config is applied via public_configs below (a
+  # public config also applies to the target itself).
 
   deps = netsys_native_manager_deps
 
@@ -280,7 +293,18 @@ ohos_static_library("netsys_native_manager_static") {
     defines += [ "ENABLE_NETSYS_ACCESS_POLICY_DIAG_LISTEN" ]
   }
 
-  public_configs = [ "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config" ]
+  # netsys_native_manager_config is public so its layout-affecting feature
+  # defines (FEATURE_NET_FIREWALL_ENABLE / SUPPORT_SYSVPN / ... guard data
+  # members in netsys_native_service.h, dns_param_cache.h, dns_manager.h)
+  # reach every dependent TU. Test/fuzz targets that instantiate these
+  # classes in their own TU must compile with the same defines as this
+  # library, otherwise the allocated object is smaller than the layout the
+  # library constructor writes (ASan tail heap-buffer-overflow, see
+  # historical-failures.md #33).
+  public_configs = [
+    ":netsys_native_manager_config",
+    "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config",
+  ]
 
   if (enable_sys_func) {
     defines += [ "SYS_FUNC" ]

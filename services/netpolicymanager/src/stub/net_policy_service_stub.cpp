@@ -156,7 +156,18 @@ void NetPolicyServiceStub::ExtraNetPolicyServiceStub()
     return;
 }
 
-NetPolicyServiceStub::~NetPolicyServiceStub() = default;
+NetPolicyServiceStub::~NetPolicyServiceStub()
+{
+#ifndef UNITTEST_FORBID_FFRT
+    // The delayed report task captures `this`. Cancel it if it has not started
+    // and wait for completion if it has, so it never touches the stub members
+    // (setNetworkPolicyMutex_ / appNetworkPolicyMap_) after they are destroyed.
+    if (reportTaskHandle_) {
+        ffrtQueue_.cancel(reportTaskHandle_);
+        ffrtQueue_.wait(reportTaskHandle_);
+    }
+#endif
+}
 
 void NetPolicyServiceStub::InitEventHandler()
 {
@@ -801,7 +812,7 @@ void NetPolicyServiceStub::HandleStoreNetworkPolicy(uint32_t uid, NetworkAccessP
     if (!isPostDelaySetNetworkPolicy_) {
         isPostDelaySetNetworkPolicy_ = true;
 #ifndef UNITTEST_FORBID_FFRT
-        ffrtQueue_.submit([this]() {
+        reportTaskHandle_ = ffrtQueue_.submit_h([this]() {
 #endif
             HandleReportNetworkPolicy();
 #ifndef UNITTEST_FORBID_FFRT
