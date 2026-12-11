@@ -135,6 +135,8 @@ void NetsysNativeServiceStub::InitNetInfoOpToInterfaceMap()
 {
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_RESOLVER_CONFIG)] =
         &NetsysNativeServiceStub::CmdSetResolverConfig;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_PRIVATE_DNS_CONFIG)] =
+        &NetsysNativeServiceStub::CmdSetPrivateDnsConfig;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_RESOLVER_CONFIG)] =
         &NetsysNativeServiceStub::CmdGetResolverConfig;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_CREATE_NETWORK_CACHE)] =
@@ -674,6 +676,27 @@ int32_t NetsysNativeServiceStub::CmdSetResolverConfig(MessageParcel &data, Messa
     int32_t result = SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
     reply.WriteInt32(result);
     NETNATIVE_LOG_D("SetResolverConfig has received result %{public}d", result);
+
+    return ERR_NONE;
+}
+
+int32_t NetsysNativeServiceStub::CmdSetPrivateDnsConfig(MessageParcel &data, MessageParcel &reply)
+{
+    NETNATIVE_LOGI("SetPrivateDnsConfig ENTER");
+    int32_t mode = 0;
+    if (!data.ReadInt32(mode)) {
+        NETNATIVE_LOGI("SetPrivateDnsConfig ENTER 1");
+        return ERR_FLATTEN_OBJECT;
+    }
+    std::string hostName;
+    if (!data.ReadString(hostName)) {
+        NETNATIVE_LOGI("SetPrivateDnsConfig ENTER 2");
+        return ERR_FLATTEN_OBJECT;
+    }
+
+    int32_t result = SetPrivateDnsConfig(mode, hostName);
+    reply.WriteInt32(result);
+    NETNATIVE_LOGI("SetPrivateDnsConfig has received result %{public}d", result);
 
     return ERR_NONE;
 }

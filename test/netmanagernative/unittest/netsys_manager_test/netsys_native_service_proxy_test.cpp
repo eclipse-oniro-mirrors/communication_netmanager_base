@@ -1502,5 +1502,60 @@ HWTEST_F(NetsysNativeServiceProxyTest, TproxySocketCloseAll001, TestSize.Level1)
     EXPECT_EQ(remote->calls, 1u);
     EXPECT_EQ(remote->closeAllPayloadBytes, 0u);
 }
+
+namespace {
+class PrivateDnsRemote : public IPCObjectStub {
+public:
+    PrivateDnsRemote() : IPCObjectStub(u"PrivateDnsRemote") {}
+    int OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply, MessageOption &option) override
+    {
+        ++calls;
+        EXPECT_EQ(code, static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_PRIVATE_DNS_CONFIG));
+        EXPECT_EQ(data.ReadInterfaceToken(), INetsysService::GetDescriptor());
+        EXPECT_TRUE(data.ReadInt32(mode));
+        EXPECT_TRUE(data.ReadString(hostName));
+        EXPECT_EQ(data.GetReadableBytes(), 0u);
+        reply.WriteInt32(result);
+        return ERR_NONE;
+    }
+
+    uint32_t calls = 0;
+    int32_t mode = -1;
+    std::string hostName;
+    int32_t result = NETMANAGER_SUCCESS;
+};
+
+class PrivateDnsSendFailRemote : public IPCObjectStub {
+public:
+    PrivateDnsSendFailRemote() : IPCObjectStub(u"PrivateDnsSendFailRemote") {}
+
+    int OnRemoteRequest(uint32_t, MessageParcel &, MessageParcel &, MessageOption &) override
+    {
+        return ERR_INVALID_DATA;
+    }
+};
+} // namespace
+
++HWTEST_F(NetsysNativeServiceProxyTest, SetPrivateDnsConfigRoundTrip, TestSize.Level1)
+{
+    sptr<PrivateDnsRemote> remote = new PrivateDnsRemote();
+    sptr<INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    EXPECT_EQ(proxy->SetPrivateDnsConfig(PRIVATE_DNS_MODE_STRICT, "dot.pub"), NETMANAGER_SUCCESS);
+    EXPECT_EQ(remote->calls, 1u);
+    EXPECT_EQ(remote->mode, PRIVATE_DNS_MODE_STRICT);
+    EXPECT_EQ(remote->hostName, "dot.pub");
+    remote->result = -ENOENT;
+    EXPECT_EQ(proxy->SetPrivateDnsConfig(PRIVATE_DNS_MODE_OFF, ""), -ENOENT);
+    EXPECT_EQ(remote->calls, 2u);
+}
+
+HWTEST_F(NetsysNativeServiceProxyTest, SetPrivateDnsConfigSendFailure, TestSize.Level1)
+{
+    sptr<PrivateDnsSendFailRemote> remote = new PrivateDnsSendFailRemote();
+    sptr<INetsysService> proxy = CreateLocalTestProxy(remote);
+    ASSERT_NE(proxy, nullptr);
+    EXPECT_EQ(proxy->SetPrivateDnsConfig(PRIVATE_DNS_MODE_OFF, ""), IPC_INVOKER_ERR);
+}
 } // namespace NetsysNative
 } // namespace OHOS

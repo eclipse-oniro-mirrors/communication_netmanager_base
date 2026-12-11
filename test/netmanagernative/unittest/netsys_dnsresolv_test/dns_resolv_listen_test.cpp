@@ -414,4 +414,235 @@ HWTEST_F(DnsResolvListenTest, ProcJudgeIpv4Command_EnableIpv4, TestSize.Level0)
     dnsResolvListenInternal.ProcJudgeIpv4Command(clientSockFd, netId, uid);
     EXPECT_EQ(enable, 0);
 }
+
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+/**
+ * @tc.name  : DnsPrivateDnsListenTest
+ * @tc.number: DnsResolvListenTest_PrivateDns_000
+ * @tc.desc  : Fixture that owns a socketpair and the per-net caches needed to drive
+ *             ProcGetConfigCommand/ProcGetConfigCommandExt and read back the ResolvConfig reply.
+ */
+class DnsPrivateDnsListenTest : public testing::Test {
+public:
+    void SetUp() override
+    {
+        auto &cache = DnsParamCache::GetInstance();
+        savedDefault = cache.GetDefaultNetwork();
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets), 0);
+        ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    }
+
+    void TearDown() override
+    {
+        auto &cache = DnsParamCache::GetInstance();
+        (void)cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+        (void)cache.DelUidRange(vpnNetId, {{vpnUid, vpnUid, 1, vpnNetId}});
+        (void)cache.DestroyNetworkCache(vpnNetId, true);
+        (void)cache.DestroyNetworkCache(physicalNetId);
+        cache.SetDefaultNetwork(savedDefault);
+        for (int fd : sockets) {
+            if (fd >= 0) {
+                close(fd);
+            }
+        }
+    }
+
+    static constexpr uint16_t physicalNetId = 60200;
+    static constexpr uint16_t vpnNetId = 60201;
+    static constexpr uint32_t vpnUid = 1500;
+    int32_t savedDefault = 0;
+    int sockets[2] = {-1, -1};
+};
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldReturnLoopbackWhenStrictPrivateDns
+ * @tc.number: DnsResolvListenTest_PrivateDns_001
+ * @tc.desc  : In STRICT mode the resolver reply is overridden to the loopback proxy, regardless of
+ *             the real nameserver configured for the network.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldReturnLoopbackWhenStrictPrivateDns, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], physicalNetId, 1000);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldKeepVpnServersWhenVpnUid
+ * @tc.number: DnsResolvListenTest_PrivateDns_002
+ * @tc.desc  : The per-uid VPN DNS config takes precedence over private DNS on the default network,
+ *             so a VPN uid must receive the real VPN nameserver instead of loopback.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldKeepVpnServersWhenVpnUid, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.CreateCacheForNet(vpnNetId, true), 0);
+    ASSERT_EQ(cache.SetResolverConfig(vpnNetId, 1000, 3, {"10.0.0.1"}, {}), 0);
+    ASSERT_EQ(cache.AddUidRange(vpnNetId, {{vpnUid, vpnUid, 1, vpnNetId}}), 0);
+    cache.SetDefaultNetwork(physicalNetId);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], 0, vpnUid);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), "10.0.0.1");
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandExtShouldSkipPublicDnsWhenPrivateDns
+ * @tc.number: DnsResolvListenTest_PrivateDns_003
+ * @tc.desc  : The Ext path also applies the private DNS loopback override and must not append the
+ *             public DNS backup after the single loopback entry.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandExtShouldSkipPublicDnsWhenPrivateDns, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommandExt(sockets[0], physicalNetId, 1000);
+    ResolvConfigExt config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+    EXPECT_TRUE(std::string(config.nameservers[1]).empty());
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldKeepRealServersWhenPrivateDnsOff
+ * @tc.number: DnsResolvListenTest_PrivateDns_004
+ * @tc.desc  : With private DNS OFF the reply keeps the real network nameserver and does not apply
+ *             the loopback override.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldKeepRealServersWhenPrivateDnsOff, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], physicalNetId, 1000);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), "8.8.8.8");
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldApplyPrivateDnsForExplicitNetWhenVpnOpen
+ * @tc.number: DnsResolvListenTest_PrivateDns_005
+ * @tc.desc  : The VPN-first precedence only applies to netId 0. An explicit non-zero netId bypasses
+ *             it even for a VPN uid, so private DNS still overrides to loopback.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldApplyPrivateDnsForExplicitNetWhenVpnOpen,
+    TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.CreateCacheForNet(vpnNetId, true), 0);
+    ASSERT_EQ(cache.SetResolverConfig(vpnNetId, 1000, 3, {"10.0.0.1"}, {}), 0);
+    ASSERT_EQ(cache.AddUidRange(vpnNetId, {{vpnUid, vpnUid, 1, vpnNetId}}), 0);
+    cache.SetDefaultNetwork(physicalNetId);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], physicalNetId, vpnUid);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldApplyPrivateDnsWhenUidOutsideVpn
+ * @tc.number: DnsResolvListenTest_PrivateDns_006
+ * @tc.desc  : With VPN open but the uid outside every VPN range, private DNS still overrides the
+ *             default-network config to loopback.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldApplyPrivateDnsWhenUidOutsideVpn, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.CreateCacheForNet(vpnNetId, true), 0);
+    ASSERT_EQ(cache.SetResolverConfig(vpnNetId, 1000, 3, {"10.0.0.1"}, {}), 0);
+    ASSERT_EQ(cache.AddUidRange(vpnNetId, {{vpnUid, vpnUid, 1, vpnNetId}}), 0);
+    cache.SetDefaultNetwork(physicalNetId);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    constexpr uint32_t outsideUid = 1000;
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], 0, outsideUid);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandExtShouldKeepRealServersWhenPrivateDnsOff
+ * @tc.number: DnsResolvListenTest_PrivateDns_007
+ * @tc.desc  : The Ext path also keeps the real nameserver when private DNS is OFF.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandExtShouldKeepRealServersWhenPrivateDnsOff, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    DnsResolvListenInternal::ProcGetConfigCommandExt(sockets[0], physicalNetId, 1000);
+    ResolvConfigExt config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(std::string(config.nameservers[0]), "8.8.8.8");
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldOverrideResolverErrorWhenStrictPrivateDns
+ * @tc.number: DnsResolvListenTest_PrivateDns_008
+ * @tc.desc  : In STRICT mode the loopback override also clears a resolver lookup error: an
+ *             unconfigured netId yields a loopback reply with error 0 instead of the negative
+ *             status.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldOverrideResolverErrorWhenStrictPrivateDns,
+    TestSize.Level1)
+{
+    // Branch: GetResolvConfigForClient returns <0 for an unconfigured netId, then
+    // ApplyPrivateDnsOverride forces status=0 and servers=loopback so the error path is bypassed.
+    auto &cache = DnsParamCache::GetInstance();
+    constexpr uint16_t unconfiguredNetId = 60410;
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], unconfiguredNetId, 1000);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(config.error, 0);
+    EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandExtShouldOverrideResolverErrorWhenStrictPrivateDns
+ * @tc.number: DnsResolvListenTest_PrivateDns_009
+ * @tc.desc  : The Ext path applies the same error-clearing loopback override for an unconfigured
+ *             netId in STRICT mode.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandExtShouldOverrideResolverErrorWhenStrictPrivateDns,
+    TestSize.Level1)
+{
+    // Branch: Ext path, GetResolvConfigForClient <0 overridden to status=0 + loopback.
+    auto &cache = DnsParamCache::GetInstance();
+    constexpr uint16_t unconfiguredNetId = 60411;
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommandExt(sockets[0], unconfiguredNetId, 1000);
+    ResolvConfigExt config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(config.error, 0);
+    EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+#endif
 }  // namespace OHOS::nmd

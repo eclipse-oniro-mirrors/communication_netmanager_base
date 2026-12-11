@@ -92,6 +92,7 @@ public:
     virtual int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                                       const std::vector<std::string> &servers,
                                       const std::vector<std::string> &domains) = 0;
+    virtual int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) = 0;
     virtual int32_t GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                       std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                       uint8_t &retryCount) = 0;

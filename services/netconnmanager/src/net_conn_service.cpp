@@ -51,6 +51,7 @@
 #include "net_datashare_utils.h"
 #include "net_http_proxy_tracker.h"
 #include "net_http_client.h"
+#include "net_private_dns_tracker.h"
 #include "net_manager_center.h"
 #include "net_manager_constants.h"
 #include "net_mgr_log_wrapper.h"
@@ -89,6 +90,11 @@ constexpr const char *CFG_NETWORK_PRE_AIRPLANE_MODE_WAIT_TIMES = "persist.networ
 constexpr const char *NO_DELAY_TIME_CONFIG = "100";
 constexpr const char *SETTINGS_DATASHARE_URI =
         "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true";
+constexpr int64_t PRIVATE_DNS_APPLY_DELAY_MS = 200;
+constexpr const char *PRIVATE_DNS_MODE_SETTINGS_URI =
+        "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true&key=private_dns_mode";
+constexpr const char *PRIVATE_DNS_SPECIFIER_SETTINGS_URI =
+        "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true&key=private_dns_specifier";
 constexpr const char *SETTINGS_DATA_EXT_URI = "datashare:///com.ohos.settingsdata.DataAbility";
 constexpr uint32_t INPUT_VALUE_LENGTH = 10;
 constexpr uint32_t MAX_DELAY_TIME = 200;
@@ -199,6 +205,7 @@ NetConnService::~NetConnService()
     }
     RemoveALLClientDeathRecipient();
     UnregisterNetDataShareObserver();
+    UnregisterPrivateDnsDataShareObserver();
 }
 
 void NetConnService::OnStart()
@@ -3346,6 +3353,48 @@ int32_t NetConnService::SetAppNet(int32_t netId)
     return NETMANAGER_SUCCESS;
 }
 
+void NetConnService::LoadPrivateDnsConfig()
+{
+    static constexpr int32_t PRIVATE_DNS_LOAD_MAX_RETRY = 3;
+    static constexpr int64_t PRIVATE_DNS_LOAD_RETRY_DELAY_MS = 2000;
+    auto scheduleRetry = [this]() {
+        int32_t current = privateDnsLoadRetryCount_.load();
+        if ((current >= PRIVATE_DNS_LOAD_MAX_RETRY) || (netConnEventHandler_ == nullptr)) {
+            return;
+        }
+        privateDnsLoadRetryCount_.store(current + 1);
+        std::weak_ptr<NetConnService> wp = shared_from_this();
+        netConnEventHandler_->PostAsyncTask([wp]() {
+            if (auto sharedSelf = wp.lock()) {
+                sharedSelf->LoadPrivateDnsConfig();
+            }
+        }, PRIVATE_DNS_LOAD_RETRY_DELAY_MS * (current + 1));
+    };
+    if (!CheckIfSettingsDataReady()) {
+        NETMGR_LOG_E("LoadPrivateDnsConfig data share is not ready.");
+        scheduleRetry();
+        return;
+    }
+    NetPrivateDnsTracker privateDnsTracker;
+    int32_t mode = PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    auto ret = NetsysController::GetInstance().SetPrivateDnsConfig(mode, hostName);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_E("LoadPrivateDnsConfig restore failed, ret=%{public}d", ret);
+        scheduleRetry();
+        return;
+    }
+    privateDnsLoadRetryCount_.store(0);
+    {
+        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        lastPrivateDnsMode_ = mode;
+        lastPrivateDnsHostName_ = hostName;
+        privateDnsApplied_ = true;
+    }
+    NETMGR_LOG_I("LoadPrivateDnsConfig restore success, mode=%{public}d", mode);
+}
+
 int32_t NetConnService::RegisterNetInterfaceCallback(const sptr<INetInterfaceStateCallback> &callback)
 {
     if (callback == nullptr) {
@@ -3834,6 +3883,8 @@ void NetConnService::OnAddSystemAbility(int32_t systemAbilityId, const std::stri
         SubscribeCommonEvent();
     } else if (systemAbilityId == DISTRIBUTED_KV_DATA_SERVICE_ABILITY_ID) {
         CheckProxyStatus();
+        privateDnsLoadRetryCount_.store(0);
+        LoadPrivateDnsConfig();
     }
 }
 
@@ -3872,9 +3923,15 @@ void NetConnService::RegisterNetDataShareObserver()
     }
     NETMGR_LOG_I("start registered");
     auto helper = std::make_unique<NetDataShareHelperUtilsIface>();
-    onChange_ = std::bind(&NetConnService::HandleDataShareMessage, shared_from_this());
+    std::weak_ptr<NetConnService> weakSelf = shared_from_this();
+    onChange_ = [weakSelf]() {
+        if (auto sharedSelf = weakSelf.lock()) {
+            sharedSelf->HandleDataShareMessage();
+        }
+    };
     if (helper->RegisterSettingsObserver(SETTINGS_DATASHARE_URI_HTTP, onChange_) != NETSYS_SUCCESS) {
         NETMGR_LOG_E("RegisterNetDataShareObserver failed");
+        onChange_ = nullptr;
         return;
     }
     NETMGR_LOG_I("RegisterNetDataShareObserver success");
@@ -3893,7 +3950,96 @@ void NetConnService::UnregisterNetDataShareObserver()
         NETMGR_LOG_E("unRegisterNetDataShareObserver failed");
         return;
     }
+    onChange_ = nullptr;
     isObserverRegistered_ = false;
+}
+
+void NetConnService::RegisterPrivateDnsDataShareObserver()
+{
+    std::lock_guard<std::mutex> lock(privateDnsDataShareMutex_);
+    if (isPrivateDnsObserverRegistered_) {
+        NETMGR_LOG_E("PrivateDnsDataShareObserver already registered, skip");
+        return;
+    }
+    auto helper = std::make_unique<NetDataShareHelperUtilsIface>();
+    std::weak_ptr<NetConnService> weakSelf = shared_from_this();
+    privateDnsOnChange_ = [weakSelf]() {
+        if (auto sharedSelf = weakSelf.lock()) {
+            sharedSelf->HandlePrivateDnsDataShareMessage();
+        }
+    };
+    if (helper->RegisterSettingsObserver(PRIVATE_DNS_MODE_SETTINGS_URI, privateDnsOnChange_) != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_E("RegisterPrivateDnsDataShareObserver mode failed");
+        privateDnsOnChange_ = nullptr;
+        return;
+    }
+    if (helper->RegisterSettingsObserver(PRIVATE_DNS_SPECIFIER_SETTINGS_URI, privateDnsOnChange_) !=
+        NETMANAGER_SUCCESS) {
+        NETMGR_LOG_E("RegisterPrivateDnsDataShareObserver specifier failed, rollback mode");
+        (void)helper->UnRegisterSettingsObserver(PRIVATE_DNS_MODE_SETTINGS_URI, privateDnsOnChange_);
+        privateDnsOnChange_ = nullptr;
+        return;
+    }
+    NETMGR_LOG_I("RegisterPrivateDnsDataShareObserver success");
+    isPrivateDnsObserverRegistered_ = true;
+}
+
+void NetConnService::UnregisterPrivateDnsDataShareObserver()
+{
+    std::lock_guard<std::mutex> lock(privateDnsDataShareMutex_);
+    if (!isPrivateDnsObserverRegistered_) {
+        return;
+    }
+    auto helper = std::make_unique<NetDataShareHelperUtilsIface>();
+    (void)helper->UnRegisterSettingsObserver(PRIVATE_DNS_MODE_SETTINGS_URI, privateDnsOnChange_);
+    (void)helper->UnRegisterSettingsObserver(PRIVATE_DNS_SPECIFIER_SETTINGS_URI, privateDnsOnChange_);
+    privateDnsOnChange_ = nullptr;
+    isPrivateDnsObserverRegistered_ = false;
+}
+
+void NetConnService::HandlePrivateDnsDataShareMessage()
+{
+    if (netConnEventHandler_ == nullptr) {
+        return;
+    }
+    std::weak_ptr<NetConnService> wp = shared_from_this();
+    // Delay a little so that a mode/specifier update pair can settle before applying.
+    netConnEventHandler_->PostAsyncTask([wp]() {
+        auto sharedSelf = wp.lock();
+        if (sharedSelf != nullptr) {
+            sharedSelf->ApplyPrivateDnsSettings();
+        }
+    }, PRIVATE_DNS_APPLY_DELAY_MS);
+}
+
+void NetConnService::ApplyPrivateDnsSettings()
+{
+    if (!CheckIfSettingsDataReady()) {
+        NETMGR_LOG_E("ApplyPrivateDnsSettings data share is not ready.");
+        return;
+    }
+    NetPrivateDnsTracker privateDnsTracker;
+    int32_t mode = PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    {
+        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        if (privateDnsApplied_ && (mode == lastPrivateDnsMode_) && (hostName == lastPrivateDnsHostName_)) {
+            return;
+        }
+    }
+    auto ret = NetsysController::GetInstance().SetPrivateDnsConfig(mode, hostName);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_E("ApplyPrivateDnsSettings failed, ret=%{public}d", ret);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        lastPrivateDnsMode_ = mode;
+        lastPrivateDnsHostName_ = hostName;
+        privateDnsApplied_ = true;
+    }
+    NETMGR_LOG_I("ApplyPrivateDnsSettings success, mode=%{public}d", mode);
 }
  
 void NetConnService::HandleDataShareMessage()
@@ -4025,6 +4171,8 @@ void NetConnService::OnReceiveEvent(const EventFwk::CommonEventData &data)
         UpdateGlobalHttpProxy(httpProxy);
         HandleDataShareMessage();
         RegisterNetDataShareObserver();
+        RegisterPrivateDnsDataShareObserver();
+        HandlePrivateDnsDataShareMessage();
 #ifdef NETMANAGER_ENABLE_PAC_PROXY
         pacController_.Refresh();
 #endif
@@ -4172,6 +4320,8 @@ void NetConnService::OnNetSysRestart()
         netConnEventHandler_->PostSyncTask([this]() {
             NETMGR_LOG_I("OnNetSysRestart");
             this->RecoverNetSys();
+            this->privateDnsLoadRetryCount_.store(0);
+            this->LoadPrivateDnsConfig();
         });
     }
 }

@@ -29,6 +29,7 @@
 #include "bpf_path.h"
 #include "dns_config_client.h"
 #include "dns_param_cache.h"
+#include "net_manager_constants.h"
 #include "netnative_log_wrapper.h"
 
 namespace OHOS {
@@ -2215,5 +2216,203 @@ HWTEST_F(DNSParamCacheTest, SyncDnsResultToBpfMapTest002, TestSize.Level1)
     UnlinkTestBpfMap(mapFd, mapPath);
 }
 
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigTest001, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, ""), 0);
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    EXPECT_EQ(cache.GetPrivateDnsConfig(mode, hostName), 0);
+    EXPECT_EQ(mode, NetManagerStandard::PRIVATE_DNS_MODE_AUTO);
+    EXPECT_TRUE(hostName.empty());
+    (void)cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
+
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigTest002, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    const std::string dotHost = "dot.example.com";
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, dotHost), 0);
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    EXPECT_EQ(cache.GetPrivateDnsConfig(mode, hostName), 0);
+    EXPECT_EQ(mode, NetManagerStandard::PRIVATE_DNS_MODE_STRICT);
+    EXPECT_EQ(hostName, dotHost);
+    EXPECT_NE(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, ""), 0);
+    EXPECT_NE(cache.SetPrivateDnsConfig(0, ""), 0);
+    EXPECT_NE(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT + 1, ""), 0);
+    (void)cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigSameValueIsIdempotent
+ * @tc.number: DNSParamCacheTest_PrivateDns_001
+ * @tc.desc  : Re-applying the same mode and host is a no-op that still reports success and keeps
+ *             the stored config unchanged.
+ */
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigSameValueIsIdempotent, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    EXPECT_EQ(cache.GetPrivateDnsConfig(mode, hostName), 0);
+    EXPECT_EQ(mode, NetManagerStandard::PRIVATE_DNS_MODE_STRICT);
+    EXPECT_EQ(hostName, "dot.pub");
+    (void)cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigChangeShouldClearResolverCache
+ * @tc.number: DNSParamCacheTest_PrivateDns_002
+ * @tc.desc  : Switching the private DNS config must invalidate the per-network DNS cache. The
+ *             clearing is observed through the public GetDnsCache result, not a private container.
+ */
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigChangeShouldClearResolverCache, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    constexpr uint16_t netId = 60152;
+    constexpr uint32_t uid = 1000;
+    const std::string hostName = "www.cache.example.com";
+    // Start from OFF so the following STRICT switch is a real change that must clear the cache.
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    ASSERT_EQ(cache.CreateCacheForNet(netId), 0);
+    AddrInfo addrInfo = {};
+    addrInfo.aiFamily = AF_INET;
+    addrInfo.aiAddr.sin.sin_family = AF_INET;
+    ASSERT_EQ(inet_pton(AF_INET, "10.10.10.10", &addrInfo.aiAddr.sin.sin_addr), 1);
+    cache.SetDnsCache(netId, uid, hostName, addrInfo);
+    ASSERT_EQ(cache.GetDnsCache(netId, uid, hostName).size(), 1u);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    EXPECT_TRUE(cache.GetDnsCache(netId, uid, hostName).empty());
+    (void)cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    cache.DestroyNetworkCache(netId);
+}
+
+HWTEST_F(DNSParamCacheTest, IsVpnUidTest, TestSize.Level1)
+{
+    // Use a local instance so the vpn uid ranges do not leak into the process-wide singleton.
+    DnsParamCache cache;
+    constexpr uint16_t vpnNetId = 60150;
+    constexpr uint32_t insideUid = 1500;
+    constexpr uint32_t outsideUid = 2500;
+
+    // No vpn net registered yet: every uid is outside the vpn.
+    EXPECT_FALSE(cache.IsVpnUid(insideUid));
+
+    ASSERT_EQ(cache.CreateCacheForNet(vpnNetId, true), 0);
+    ASSERT_EQ(cache.AddUidRange(vpnNetId, {{1000, 2000, 1, vpnNetId}}), 0);
+    EXPECT_TRUE(cache.IsVpnUid(insideUid));
+    EXPECT_TRUE(cache.IsVpnUid(1000));   // inclusive lower bound
+    EXPECT_TRUE(cache.IsVpnUid(2000));   // inclusive upper bound
+    EXPECT_FALSE(cache.IsVpnUid(outsideUid));
+    EXPECT_FALSE(cache.IsVpnUid(999));
+
+    // Removing the range clears the vpn state again.
+    ASSERT_EQ(cache.DelUidRange(vpnNetId, {{1000, 2000, 1, vpnNetId}}), 0);
+    EXPECT_FALSE(cache.IsVpnUid(insideUid));
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigRejectsInvalidHostName
+ * @tc.number: DNSParamCacheTest_PrivateDns_003
+ * @tc.desc  : A non-empty host name that is not a valid DNS name must be rejected before any state
+ *             is stored.
+ */
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigRejectsInvalidHostName, TestSize.Level1)
+{
+    DnsParamCache cache;
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, "bad host"), -EINVAL);
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, "dot/pub"), -EINVAL);
+    EXPECT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, ""), 0);
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigOffClearsStoredHostName
+ * @tc.number: DNSParamCacheTest_PrivateDns_004
+ * @tc.desc  : Switching to OFF stores an empty host name and reports it back through
+ *             GetPrivateDnsConfig.
+ */
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigOffClearsStoredHostName, TestSize.Level1)
+{
+    DnsParamCache cache;
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_STRICT;
+    std::string hostName = "dirty";
+    ASSERT_EQ(cache.GetPrivateDnsConfig(mode, hostName), 0);
+    EXPECT_EQ(mode, NetManagerStandard::PRIVATE_DNS_MODE_OFF);
+    EXPECT_TRUE(hostName.empty());
+}
+
+/**
+ * @tc.name  : CreateVpnCacheClearsExistingResolverCache
+ * @tc.number: DNSParamCacheTest_PrivateDns_005
+ * @tc.desc  : Creating a VPN network cache must flush the resolver cache of every existing network so
+ *             stale non-VPN answers cannot be reused under the VPN.
+ */
+HWTEST_F(DNSParamCacheTest, CreateVpnCacheClearsExistingResolverCache, TestSize.Level1)
+{
+    DnsParamCache cache;
+    constexpr uint16_t physicalNetId = 60320;
+    constexpr uint16_t vpnNetId = 60321;
+    constexpr uint32_t uid = 1000;
+    const std::string hostName = "www.vpn.example.com";
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    AddrInfo addrInfo = {};
+    addrInfo.aiFamily = AF_INET;
+    addrInfo.aiAddr.sin.sin_family = AF_INET;
+    ASSERT_EQ(inet_pton(AF_INET, "10.20.30.40", &addrInfo.aiAddr.sin.sin_addr), 1);
+    cache.SetDnsCache(physicalNetId, uid, hostName, addrInfo);
+    ASSERT_EQ(cache.GetDnsCache(physicalNetId, uid, hostName).size(), 1u);
+    ASSERT_EQ(cache.CreateCacheForNet(vpnNetId, true), 0);
+    EXPECT_TRUE(cache.GetDnsCache(physicalNetId, uid, hostName).empty());
+}
+
+/**
+ * @tc.name  : DestroyVpnCacheClearsRemainingResolverCache
+ * @tc.number: DNSParamCacheTest_PrivateDns_006
+ * @tc.desc  : Destroying a VPN network cache must flush the resolver cache of the remaining networks.
+ */
+HWTEST_F(DNSParamCacheTest, DestroyVpnCacheClearsRemainingResolverCache, TestSize.Level1)
+{
+    DnsParamCache cache;
+    constexpr uint16_t physicalNetId = 60322;
+    constexpr uint16_t vpnNetId = 60323;
+    constexpr uint32_t uid = 1000;
+    const std::string hostName = "www.vpndestroy.example.com";
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.CreateCacheForNet(vpnNetId, true), 0);
+    AddrInfo addrInfo = {};
+    addrInfo.aiFamily = AF_INET;
+    addrInfo.aiAddr.sin.sin_family = AF_INET;
+    ASSERT_EQ(inet_pton(AF_INET, "10.20.30.41", &addrInfo.aiAddr.sin.sin_addr), 1);
+    cache.SetDnsCache(physicalNetId, uid, hostName, addrInfo);
+    ASSERT_EQ(cache.GetDnsCache(physicalNetId, uid, hostName).size(), 1u);
+    ASSERT_EQ(cache.DestroyNetworkCache(vpnNetId, true), 0);
+    EXPECT_TRUE(cache.GetDnsCache(physicalNetId, uid, hostName).empty());
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigOffAcceptsValidHostName
+ * @tc.number: DNSParamCacheTest_PrivateDns_007
+ * @tc.desc  : OFF mode does not force an empty host name: a valid non-empty host is accepted and
+ *             reported back verbatim, exercising the host-name validation pass in OFF mode.
+ */
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigOffAcceptsValidHostName, TestSize.Level1)
+{
+    // Branch: mode==OFF skips the strict-empty check, then a valid non-empty host passes the
+    // IsValidPrivateDnsHostName check and is stored.
+    DnsParamCache cache;
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "dot.pub"), 0);
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_STRICT;
+    std::string hostName;
+    ASSERT_EQ(cache.GetPrivateDnsConfig(mode, hostName), 0);
+    EXPECT_EQ(mode, NetManagerStandard::PRIVATE_DNS_MODE_OFF);
+    EXPECT_EQ(hostName, "dot.pub");
+}
 } // namespace NetsysNative
 } // namespace OHOS

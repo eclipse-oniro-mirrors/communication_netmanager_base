@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 
+#include <algorithm>
+#include <cerrno>
 #include <netinet/ip.h>
 #include <netinet/udp.h>
 #include <thread>
@@ -27,6 +29,10 @@
 #include "netsys_udp_transfer.h"
 #include "singleton.h"
 #include "ffrt.h"
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+#include "net_manager_constants.h"
+#include "private_dns_resolver.h"
+#endif
 
 #include "dns_proxy_listen.h"
 
@@ -205,6 +211,18 @@ void DnsProxyListen::SendRequest2Server(int32_t socketFd)
         NETNATIVE_LOGE("no idx found");
         return;
     }
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    int32_t privateDnsMode = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string privateDnsHostName;
+    (void)DnsParamCache::GetInstance().GetPrivateDnsConfig(privateDnsMode, privateDnsHostName);
+    // Private DNS only applies to the local device. Queries from network share clients must keep
+    // using plain UDP forwarding.
+    if (privateDnsMode != NetManagerStandard::PRIVATE_DNS_MODE_OFF &&
+        IsLoopbackClient(iter->second.GetClientSock())) {
+        SendRequest2PrivateDnsServer(iter);
+        return;
+    }
+#endif
     auto serverIdx = iter->second.GetIdx();
     std::vector<std::string> servers;
     int32_t upstreamFamily = iter->second.GetFamily();
@@ -213,7 +231,9 @@ void DnsProxyListen::SendRequest2Server(int32_t socketFd)
         return;
     }
     iter->second.IncreaseIdx();
-    epoll_ctl(epollFd_, EPOLL_CTL_DEL, socketFd, nullptr);
+    if ((epoll_ctl(epollFd_, EPOLL_CTL_DEL, socketFd, nullptr) < 0) && (errno != ENOENT)) {
+        NETNATIVE_LOGE("epoll del sock %{public}d failed, errno: %{public}d", socketFd, errno);
+    }
     socklen_t addrLen = 0;
     AlignedSockAddr &addrParse = iter->second.GetAddr();
     AlignedSockAddr &clientSock = iter->second.GetClientSock();
@@ -237,6 +257,53 @@ void DnsProxyListen::SendRequest2Server(int32_t socketFd)
     }
     // LCOV_EXCL_STOP
 }
+
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+void DnsProxyListen::SendRequest2PrivateDnsServer(std::map<int32_t, DnsProxyRequestSocket>::iterator iter)
+{
+    int32_t socketFd = iter->first;
+    RecvBuff &recvBuff = iter->second.GetRecvBuff();
+    AlignedSockAddr clientSock = iter->second.GetClientSock();
+    int32_t proxySockFd = (clientSock.sa.sa_family == AF_INET) ? proxySockFd_ : proxySockFd6_;
+    if (recvBuff.questionLen <= 0) {
+        NETNATIVE_LOGE("private dns invalid questionLen %{public}d", recvBuff.questionLen);
+        serverIdxOfSocket.erase(iter);
+        return;
+    }
+    size_t queryLen = static_cast<size_t>(std::min<int32_t>(recvBuff.questionLen,
+                                                            static_cast<int32_t>(MAX_REQUESTDATA_LEN)));
+    std::vector<uint8_t> query(reinterpret_cast<uint8_t *>(recvBuff.questionsBuff),
+                               reinterpret_cast<uint8_t *>(recvBuff.questionsBuff) + queryLen);
+    if ((epoll_ctl(epollFd_, EPOLL_CTL_DEL, socketFd, nullptr) < 0) && (errno != ENOENT)) {
+        NETNATIVE_LOGE("epoll del sock %{public}d failed, errno: %{public}d", socketFd, errno);
+    }
+    serverIdxOfSocket.erase(iter);
+    // Local private DNS must use the device default network, not the network share upstream netId.
+    uint16_t localNetId = static_cast<uint16_t>(DnsParamCache::GetInstance().GetDefaultNetwork());
+    // Keep our own descriptor for the response: StopListen may close the listen socket while the
+    // async task is still running, and a duplicated fd cannot be reused by another socket.
+    int32_t sendFd = dup(proxySockFd);
+    if (sendFd < 0) {
+        NETNATIVE_LOGE("dup private dns proxy fd failed, errno: %{public}d", errno);
+        return;
+    }
+    ffrt::submit([sendFd, clientSock, query, localNetId]() mutable {
+        std::vector<uint8_t> response;
+        int32_t ret = PrivateDnsResolver::GetInstance().Resolve(query.data(), query.size(), response,
+                                                               localNetId);
+        if ((ret != 0) || response.empty() ||
+            !CheckDnsResponse(reinterpret_cast<char *>(response.data()), response.size())) {
+            NETNATIVE_LOGE("private dns resolve failed, ret:%{public}d", ret);
+            response = PrivateDnsResolver::MakeServFailResponse(query.data(), query.size());
+        }
+        if (!response.empty()) {
+            DnsSendRecvParseData(sendFd, reinterpret_cast<char *>(response.data()),
+                                 static_cast<int32_t>(response.size()), clientSock);
+        }
+        close(sendFd);
+    }, {}, {}, ffrt::task_attr().name("PrivateDnsQuery"));
+}
+#endif
 
 // LCOV_EXCL_START
 void DnsProxyListen::SendDnsBack2Client(int32_t socketFd)
@@ -280,12 +347,28 @@ void DnsProxyListen::DnsSendRecvParseData(int32_t clientSocket, char *requesData
     }
 }
 
-void DnsProxyListen::StartListen()
+void DnsProxyListen::StartListen(std::function<void(bool)> listenResult)
 {
+    {
+        std::lock_guard<std::mutex> lock(listenExitMutex_);
+        listenThreadRunning_ = true;
+    }
+    auto markStopped = [this]() {
+        {
+            std::lock_guard<std::mutex> lock(listenExitMutex_);
+            listenThreadRunning_ = false;
+        }
+        listenExitCv_.notify_all();
+    };
     NETNATIVE_LOGI("StartListen proxySockFd_ : %{public}d, proxySockFd6_ : %{public}d", proxySockFd_, proxySockFd6_);
     epoll_event proxyEvent;
     epoll_event proxy6Event;
-    if (!InitForListening(proxyEvent, proxy6Event)) {
+    bool initResult = InitForListening(proxyEvent, proxy6Event);
+    if (listenResult) {
+        listenResult(initResult);
+    }
+    if (!initResult) {
+        markStopped();
         return;
     }
     epoll_event eventsReceived[EPOLL_TASK_NUMBER];
@@ -320,6 +403,7 @@ void DnsProxyListen::StartListen()
         CollectSocks();
     }
     clearResource();
+    markStopped();
     NETNATIVE_LOGI("DnsProxyListen stop");
 }
 // LCOV_EXCL_STOP
@@ -393,7 +477,7 @@ void DnsProxyListen::InitListenForIpv4()
     // LCOV_EXCL_STOP
     sockaddr_in proxyAddr{};
     proxyAddr.sin_family = AF_INET;
-    proxyAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+    proxyAddr.sin_addr.s_addr = htonl(bindLoopbackOnly_.load() ? INADDR_LOOPBACK : INADDR_ANY);
     proxyAddr.sin_port = htons(DNS_PROXY_PORT);
     if (bind(proxySockFd_, (sockaddr *)&proxyAddr, sizeof(proxyAddr)) == -1) {
         NETNATIVE_LOGE("bind errno %{public}d: %{public}s", errno, strerror(errno));
@@ -415,7 +499,7 @@ void DnsProxyListen::InitListenForIpv6()
     }
     sockaddr_in6 proxyAddr6{};
     proxyAddr6.sin6_family = AF_INET6;
-    proxyAddr6.sin6_addr = in6addr_any;
+    proxyAddr6.sin6_addr = bindLoopbackOnly_.load() ? in6addr_loopback : in6addr_any;
     proxyAddr6.sin6_port = htons(DNS_PROXY_PORT);
     int on = 1;
     // LCOV_EXCL_START
@@ -574,6 +658,17 @@ bool DnsProxyListen::CheckDnsResponse(char *recBuff, size_t recLen)
     }
 }
 
+bool DnsProxyListen::IsLoopbackClient(const AlignedSockAddr &clientSock)
+{
+    if (clientSock.sa.sa_family == AF_INET) {
+        return clientSock.sin.sin_addr.s_addr == EPOLL_LOOP_ADDR;
+    }
+    if (clientSock.sa.sa_family == AF_INET6) {
+        return IN6_IS_ADDR_LOOPBACK(&clientSock.sin6.sin6_addr);
+    }
+    return false;
+}
+
 void DnsProxyListen::OnListen()
 {
     DnsProxyListen::proxyListenSwitch_ = true;
@@ -604,9 +699,29 @@ void DnsProxyListen::SetParseNetId(uint16_t netId)
     NETNATIVE_LOGI("SetParseNetId");
 }
 
+void DnsProxyListen::SetBindLoopbackOnly(bool loopbackOnly)
+{
+    bindLoopbackOnly_.store(loopbackOnly);
+}
+
+bool DnsProxyListen::IsBindLoopbackOnly() const
+{
+    return bindLoopbackOnly_.load();
+}
+
 bool DnsProxyListen::IsListening() const
 {
     return DnsProxyListen::proxyListenSwitch_.load();
+}
+
+bool DnsProxyListen::WaitListenStopped(int32_t timeoutMs)
+{
+    if (timeoutMs < 0) {
+        timeoutMs = 0;
+    }
+    std::unique_lock<std::mutex> lock(listenExitMutex_);
+    return listenExitCv_.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                                  [this]() { return !listenThreadRunning_.load(); });
 }
 
 void DnsProxyListen::clearResource()

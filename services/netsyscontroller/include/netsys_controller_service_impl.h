@@ -289,6 +289,15 @@ public:
                               const std::vector<std::string> &domains) override;
 
     /**
+     * Set private DNS config
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return Return the return value of the netsys interface call
+     */
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) override;
+
+    /**
      * Get dns server param info
      *
      * @param netId

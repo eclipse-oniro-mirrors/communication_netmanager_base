@@ -13,12 +13,19 @@
  * limitations under the License.
  */
 #include "dns_param_cache.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <set>
+
+#include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
 #include "netnative_log_wrapper.h"
 #include "parameters.h"
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+#include "private_dns_resolver.h"
+#endif
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "bpf_netfirewall.h"
@@ -212,6 +219,52 @@ std::vector<std::string> DnsParamCache::RemoveDuplicateNameservers(const std::ve
         }
     }
     return res;
+}
+
+int32_t DnsParamCache::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETNATIVE_LOG_D("DnsParamCache::SetPrivateDnsConfig, mode:%{public}d", mode);
+    if (mode < NetManagerStandard::PRIVATE_DNS_MODE_OFF || mode > NetManagerStandard::PRIVATE_DNS_MODE_STRICT) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid mode:%{public}d", mode);
+        return -EINVAL;
+    }
+    if (mode == NetManagerStandard::PRIVATE_DNS_MODE_STRICT && hostName.empty()) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig hostName is empty in strict mode");
+        return -EINVAL;
+    }
+    if (!hostName.empty() && !NetManagerStandard::IsValidPrivateDnsHostName(hostName)) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid hostName");
+        return -EINVAL;
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(privateDnsMutex_);
+        if (privateDnsMode_ == mode && privateDnsServerName_ == hostName) {
+            return 0;
+        }
+        privateDnsMode_ = mode;
+        privateDnsServerName_ = hostName;
+    }
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    // The server or mode changed, so cached TLS connections must not be reused.
+    PrivateDnsResolver::ClearConnectionCache();
+#endif
+
+    std::lock_guard<ffrt::mutex> guard(cacheMutex_);
+    for (auto &it : serverConfigMap_) {
+        it.second.GetCache().Clear();
+        it.second.ClearNodataCache();
+        it.second.ClearIpv6UidBlackList();
+    }
+    return 0;
+}
+
+int32_t DnsParamCache::GetPrivateDnsConfig(int32_t &mode, std::string &hostName) const
+{
+    std::lock_guard<std::mutex> guard(privateDnsMutex_);
+    mode = privateDnsMode_;
+    hostName = privateDnsServerName_;
+    return 0;
 }
 
 int32_t DnsParamCache::CreateCacheForNet(uint16_t netId, bool isVpnNet)
@@ -755,6 +808,20 @@ bool DnsParamCache::IsVpnOpen()
 {
     std::lock_guard<ffrt::mutex> guard(uidRangeMutex_);
     return vpnUidRanges_.size();
+}
+
+bool DnsParamCache::IsVpnUid(uint32_t uid)
+{
+    std::lock_guard<ffrt::mutex> guard(uidRangeMutex_);
+    if (vpnNetId_.empty()) {
+        return false;
+    }
+    for (const auto &mem : vpnUidRanges_) {
+        if (static_cast<int64_t>(uid) >= mem.begin_ && static_cast<int64_t>(uid) <= mem.end_) {
+            return true;
+        }
+    }
+    return false;
 }
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE

@@ -121,6 +121,9 @@ ohos_unittest("netsys_native_manager_test") {
     "NETMGRNATIVE_LOG_TAG = \"NetsysNativeService\"",
     "LOG_DOMAIN = 0xD0015B0",
     "SHARING_MANAGER_DEPS",
+    # Keep the test translation unit in sync with netsys_native_manager_static, which
+    # always compiles dns_proxy_listen.cpp with private DNS support enabled.
+    "FEATURE_PRIVATE_DNS_ENABLE",
   ]
 
   if (netmanager_base_enable_feature_sysvpn) {

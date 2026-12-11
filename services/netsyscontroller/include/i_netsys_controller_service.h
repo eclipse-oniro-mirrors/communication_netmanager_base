@@ -345,6 +345,15 @@ public:
                                       const std::vector<std::string> &domains) = 0;
 
     /**
+     * Set private DNS config
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return Return the return value of the netsys interface call
+     */
+    virtual int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) = 0;
+
+    /**
      * Get dns server param info
      *
      * @param netId Net Id

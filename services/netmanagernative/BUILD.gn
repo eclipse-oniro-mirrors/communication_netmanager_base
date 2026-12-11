@@ -53,6 +53,10 @@ config("netsys_native_manager_config") {
     defines += [ "ENABLE_PUBLIC_DNS_SERVER" ]
   }
 
+  # Keep the define consistent with the openssl deps below: private DNS is enabled
+  # for this target regardless of the product default.
+  defines += [ "FEATURE_PRIVATE_DNS_ENABLE" ]
+
   if (netmanager_base_enable_feature_sysvpn) {
     defines += [ "SUPPORT_SYSVPN" ]
   }
@@ -90,6 +94,7 @@ netsys_native_manager_sources = [
   "src/netsys/dnsresolv/dns_resolv_config.cpp",
   "src/netsys/dnsresolv/dns_resolv_listen.cpp",
   "src/netsys/dnsresolv/net_dns_result_callback_proxy.cpp",
+  "src/netsys/dnsresolv/private_dns_resolver.cpp",
   "src/netsys/fwmark_network.cpp",
   "src/netsys/iptables_wrapper.cpp",
   "src/netsys/local_network.cpp",
@@ -193,6 +198,8 @@ ohos_shared_library("netsys_native_manager") {
     "init:libbegetutil",
     "ipc:ipc_core",
     "iptables:iptables",
+    "openssl:libcrypto_shared",
+    "openssl:libssl_shared",
     "safwk:system_ability_fwk",
     "samgr:samgr_proxy",
   ]
@@ -297,6 +304,8 @@ ohos_static_library("netsys_native_manager_static") {
   external_deps += [
     "ffrt:libffrt",
     "hilog:libhilog",
+    "openssl:libcrypto_shared",
+    "openssl:libssl_shared",
   ]
 
   if (defined(global_parts_info) &&

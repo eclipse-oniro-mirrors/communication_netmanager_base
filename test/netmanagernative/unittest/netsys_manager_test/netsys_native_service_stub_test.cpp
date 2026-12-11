@@ -1590,7 +1590,7 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdCreateVnic001, TestSize.Level1)
     EXPECT_TRUE(data.WriteString(tunAddr));
     EXPECT_TRUE(data.WriteInt32(prefix));
     EXPECT_TRUE(data.WriteInt32(uids.size()));
- 
+
     for (const auto &uid: uids) {
         EXPECT_TRUE(data.WriteInt32(uid));
     }
@@ -1785,7 +1785,7 @@ HWTEST_F(NetsysNativeServiceStubTest, SetInternetAccessByIpForWifiShare001, Test
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetInternetAccessByIpForWifiShare(data, reply);
     EXPECT_EQ(ret, ERR_NONE);
-    
+
     MessageParcel errData;
     ret = notifyStub_->CmdSetInternetAccessByIpForWifiShare(errData, reply);
     EXPECT_EQ(ret, 3);
@@ -1864,25 +1864,25 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList001, TestSize.Level1
 {
     uint32_t uid = 20000138;
     std::vector<int32_t> netIds = {1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     for (const int32_t& iter : netIds) {
         if (!data.WriteInt32(iter)) {
             return;
         }
     }
- 
+
     if (!data.WriteInt32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_NONE);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList002, TestSize.Level1)
 {
     MessageParcel data;
@@ -1890,37 +1890,37 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList002, TestSize.Level1
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList003, TestSize.Level1)
 {
     std::vector<int32_t> netIds = {1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList004, TestSize.Level1)
 {
     uint32_t uid = 20000138;
     std::vector<int32_t> netIds = {0, 1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     for (const int32_t& iter : netIds) {
         if (!data.WriteInt32(iter)) {
             return;
         }
     }
- 
+
     if (!data.WriteInt32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
@@ -2050,6 +2050,22 @@ public:
     int32_t lastMark = -1;
     int32_t result = NetManagerStandard::NETMANAGER_SUCCESS;
 };
+
+class PrivateDnsRecordingStub : public TestNetsysNativeServiceStub {
+public:
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) override
+    {
+        ++calls;
+        lastMode = mode;
+        lastName = hostName;
+        return result;
+    }
+
+    uint32_t calls = 0;
+    int32_t lastMode = -1;
+    std::string lastName;
+    int32_t result = NetManagerStandard::NETMANAGER_SUCCESS;
+};
 } // namespace
 
 class NetsysWaterMarkStubTest : public testing::Test {
@@ -2076,6 +2092,16 @@ HWTEST_F(NetsysWaterMarkStubTest, CmdReadMarkFailed, TestSize.Level1)
     EXPECT_EQ(reply.GetDataSize(), 0u);
 }
 
+HWTEST_F(NetsysNativeServiceStubTest, CmdSetPrivateDnsConfigTruncatedMode001, TestSize.Level1)
+{
+    PrivateDnsRecordingStub stub;
+    MessageParcel data;
+    MessageParcel reply;
+    EXPECT_EQ(stub.CmdSetPrivateDnsConfig(data, reply), ERR_FLATTEN_OBJECT);
+    EXPECT_EQ(stub.calls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
 HWTEST_F(NetsysWaterMarkStubTest, CmdNetSysInternalPermissionDenied, TestSize.Level1)
 {
     // The handler re-checks the netsys internal permission, so a caller that passed the uid gate
@@ -2085,6 +2111,17 @@ HWTEST_F(NetsysWaterMarkStubTest, CmdNetSysInternalPermissionDenied, TestSize.Le
     MessageParcel reply;
     ASSERT_TRUE(data.WriteInt32(3));
     EXPECT_EQ(stub.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.calls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdSetPrivateDnsConfigTruncatedHost001, TestSize.Level1)
+{
+    PrivateDnsRecordingStub stub;
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(NetManagerStandard::PRIVATE_DNS_MODE_STRICT));
+    EXPECT_EQ(stub.CmdSetPrivateDnsConfig(data, reply), ERR_FLATTEN_OBJECT);
     EXPECT_EQ(stub.calls, 0u);
     EXPECT_EQ(reply.GetDataSize(), 0u);
 }
@@ -2155,6 +2192,22 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetNetworkWaterMarkDispatchTest001, Tes
     int32_t result = -1;
     ASSERT_TRUE(reply.ReadInt32(result));
     EXPECT_EQ(result, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdSetPrivateDnsConfigSuccess001, TestSize.Level1)
+{
+    PrivateDnsRecordingStub stub;
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(NetManagerStandard::PRIVATE_DNS_MODE_STRICT));
+    ASSERT_TRUE(data.WriteString("dot.pub"));
+    EXPECT_EQ(stub.CmdSetPrivateDnsConfig(data, reply), ERR_NONE);
+    int32_t result = -1;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(stub.calls, 1u);
+    EXPECT_EQ(stub.lastMode, NetManagerStandard::PRIVATE_DNS_MODE_STRICT);
+    EXPECT_EQ(stub.lastName, "dot.pub");
 }
 } // namespace NetsysNative
 } // namespace OHOS

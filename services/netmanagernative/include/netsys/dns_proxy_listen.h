@@ -16,6 +16,9 @@
 #ifndef INCLUDE_DNS_PROXY_LISTEN_H
 #define INCLUDE_DNS_PROXY_LISTEN_H
 
+#include <atomic>
+#include <condition_variable>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <netinet/in.h>
@@ -46,8 +49,23 @@ public:
     /**
      * Dns proxy listen obj
      *
+     * @param listenResult callback invoked with the listen initialization result
      */
-    void StartListen();
+    void StartListen(std::function<void(bool)> listenResult = nullptr);
+
+    /**
+     * Set whether the DNS proxy only binds to loopback.
+     *
+     * @param loopbackOnly true to bind 127.0.0.1/::1, false to bind all interfaces
+     */
+    void SetBindLoopbackOnly(bool loopbackOnly);
+
+    /**
+     * Check whether the DNS proxy only binds to loopback.
+     *
+     * @return true if only loopback is bound
+     */
+    bool IsBindLoopbackOnly() const;
 
     /**
      * Set the Parse Net Id objectse
@@ -62,6 +80,14 @@ public:
      * @return true if listening, false otherwise
      */
     bool IsListening() const;
+
+    /**
+     * Wait until the listen thread exits after OffListen.
+     *
+     * @param timeoutMs max wait time in milliseconds
+     * @return true if the listen thread has stopped, false on timeout
+     */
+    bool WaitListenStopped(int32_t timeoutMs);
 
     using DnsSocketHolderBase = std::map<int32_t, DnsProxyRequestSocket>;
 
@@ -90,6 +116,7 @@ private:
                                      AlignedSockAddr &proxyAddr);
     static bool CheckDnsResponse(char *recBuff, size_t recLen);
     static bool CheckDnsQuestion(char *recBuff, size_t recLen);
+    static bool IsLoopbackClient(const AlignedSockAddr &clientSock);
     void SendDnsBack2Client(int32_t socketFd);
     void clearResource();
     void SendRequest2Server(int32_t socketFd);
@@ -99,6 +126,9 @@ private:
     static void KeepServersOfFamily(std::vector<std::string> &servers, int32_t family);
     static int32_t GetUpstreamFamily(const std::vector<std::string> &servers, int32_t clientFamily);
     static bool MakeAddrInfo(const std::string &server, AlignedSockAddr &addrParse);
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    void SendRequest2PrivateDnsServer(std::map<int32_t, DnsProxyRequestSocket>::iterator iter);
+#endif
     int32_t proxySockFd_;
     int32_t proxySockFd6_;
     int32_t epollFd_ = -1;
@@ -106,6 +136,10 @@ private:
     static uint16_t netId_;
     static std::atomic_bool proxyListenSwitch_;
     static std::mutex listenerMutex_;
+    std::atomic_bool listenThreadRunning_{false};
+    std::mutex listenExitMutex_;
+    std::condition_variable listenExitCv_;
+    std::atomic_bool bindLoopbackOnly_{false};
     DnsSocketHolder serverIdxOfSocket;
     std::chrono::system_clock::time_point collectTime;
     void EpollTimeout();

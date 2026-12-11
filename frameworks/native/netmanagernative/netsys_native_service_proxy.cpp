@@ -122,6 +122,28 @@ int32_t NetsysNativeServiceProxy::SetResolverConfig(uint16_t netId, uint16_t bas
     return reply.ReadInt32();
 }
 
+int32_t NetsysNativeServiceProxy::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETNATIVE_LOGI("NetsysNativeServiceProxy Begin to SetPrivateDnsConfig mode: %{public}d", mode);
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (!data.WriteInt32(mode) || !data.WriteString(hostName)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+
+    MessageParcel reply;
+    MessageOption option;
+    int ret = SendRequest(static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_PRIVATE_DNS_CONFIG),
+        data, reply, option);
+    if (ret != ERR_NONE) {
+        NETNATIVE_LOGE("SendRequest failed, ret code: [%{public}d]", ret);
+        return IPC_INVOKER_ERR;
+    }
+    return reply.ReadInt32();
+}
+
 int32_t NetsysNativeServiceProxy::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                                     std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                                     uint8_t &retryCount)

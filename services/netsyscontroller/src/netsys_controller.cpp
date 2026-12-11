@@ -501,6 +501,18 @@ int32_t NetsysController::SetResolverConfig(uint16_t netId, uint16_t baseTimeout
     return netsysService_->SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
 }
 
+int32_t NetsysController::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETMGR_LOG_I("NetsysController Set private dns config: mode[%{public}d]", mode);
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->SetPrivateDnsConfig(mode, hostName);
+}
+
 int32_t NetsysController::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                             std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                             uint8_t &retryCount)

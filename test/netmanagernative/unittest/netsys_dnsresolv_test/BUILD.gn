@@ -31,6 +31,7 @@ ohos_unittest("netsys_dnsresolv_test") {
     "dns_quality_event_handler_test.cpp",
     "dns_resolv_listen_test.cpp",
     "net_dns_result_callback_proxy_test.cpp",
+    "private_dns_resolver_test.cpp",
   ]
 
   include_dirs = [
@@ -81,7 +82,14 @@ ohos_unittest("netsys_dnsresolv_test") {
     "LOG_DOMAIN = 0xD0015B0",
   ]
 
-  external_deps += [ "hilog:libhilog" ]
+  # Match the production target, which force-enables private DNS.
+  defines += [ "FEATURE_PRIVATE_DNS_ENABLE" ]
+
+  external_deps += [
+    "hilog:libhilog",
+    "openssl:libcrypto_shared",
+    "openssl:libssl_shared",
+  ]
 
   part_name = "netmanager_base"
   subsystem_name = "communication"

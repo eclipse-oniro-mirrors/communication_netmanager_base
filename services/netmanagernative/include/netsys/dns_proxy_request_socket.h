@@ -28,7 +28,8 @@
 #include <sys/socket.h>
 
 namespace OHOS::nmd {
-static constexpr uint32_t MAX_REQUESTDATA_LEN = 512;
+// EDNS0 allows UDP payloads larger than 512 bytes; keep enough room for DNSSEC/EDNS0 queries.
+static constexpr uint32_t MAX_REQUESTDATA_LEN = 4096;
 static constexpr int32_t EPOLL_TIMEOUT = 3000;
 
 struct RecvBuff {

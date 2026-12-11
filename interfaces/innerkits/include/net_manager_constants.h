@@ -16,8 +16,11 @@
 #ifndef NETMANAGER_CONSTANTS_H
 #define NETMANAGER_CONSTANTS_H
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <stdint.h>
+#include <string>
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -33,6 +36,52 @@ constexpr int32_t DEFAULT_GATEWAY_MASK_MAX_LENGTH = 24;
 constexpr int32_t NETWORK_WATER_MARK_MIN = 0;
 constexpr int32_t NETWORK_WATER_MARK_MAX = 7;
 constexpr int32_t NETWORK_WATER_MARK_DISABLED = 8;
+
+enum {
+    PRIVATE_DNS_MODE_OFF = 1,
+    PRIVATE_DNS_MODE_AUTO = 2,
+    PRIVATE_DNS_MODE_STRICT = 3,
+};
+
+inline bool IsValidHostNameChar(char c)
+{
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ':';
+}
+
+inline size_t FindHostNameLabelEnd(const std::string &hostName, size_t start)
+{
+    size_t end = hostName.find('.', start);
+    return (end == std::string::npos) ? hostName.size() : end;
+}
+
+inline bool IsValidHostNameLabel(const std::string &label)
+{
+    if (label.empty() || label.size() > 63) {
+        return false;
+    }
+    return std::all_of(label.begin(), label.end(), IsValidHostNameChar);
+}
+
+inline bool IsValidHostNameBody(const std::string &hostName)
+{
+    size_t start = 0;
+    while (start <= hostName.size()) {
+        size_t end = FindHostNameLabelEnd(hostName, start);
+        if (!IsValidHostNameLabel(hostName.substr(start, end - start))) {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
+inline bool IsValidPrivateDnsHostName(const std::string &hostName)
+{
+    if (hostName.empty() || hostName.size() > 253) {
+        return false;
+    }
+    return IsValidHostNameBody(hostName);
+}
 
 enum {
     NETMANAGER_COMMON = 0x00,
