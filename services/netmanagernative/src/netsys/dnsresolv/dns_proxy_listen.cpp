@@ -290,7 +290,7 @@ void DnsProxyListen::SendRequest2PrivateDnsServer(std::map<int32_t, DnsProxyRequ
     ffrt::submit([sendFd, clientSock, query, localNetId]() mutable {
         std::vector<uint8_t> response;
         int32_t ret = PrivateDnsResolver::GetInstance().Resolve(query.data(), query.size(), response,
-                                                               localNetId);
+                                                                localNetId);
         if ((ret != 0) || response.empty() ||
             !CheckDnsResponse(reinterpret_cast<char *>(response.data()), response.size())) {
             NETNATIVE_LOGE("private dns resolve failed, ret:%{public}d", ret);

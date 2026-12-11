@@ -208,23 +208,24 @@ static void ReplaceDnsServer(ResolvConfig &sendData, const std::vector<std::stri
 }
 
 struct ResolvConfigQuery {
-     std::vector<std::string> servers;
-     std::vector<std::string> domains;
-     uint16_t baseTimeoutMsec = DEFAULT_TIMEOUT;
-     uint8_t retryCount = DEFAULT_RETRY;
+    std::vector<std::string> servers;
+    std::vector<std::string> domains;
+    uint16_t baseTimeoutMsec = DEFAULT_TIMEOUT;
+    uint8_t retryCount = DEFAULT_RETRY;
 };
 
 static int32_t GetResolvConfigForClient(uint16_t netId, uint32_t uid, ResolvConfigQuery &query)
 {
-     /* Both branches key the RULE_DNS substitution on this request's uid —
-      * no cross-request state. netId == 0 keeps the historical VPN-first
-      * shape; an explicit netId resolves that network's base chain. */
-     if (netId == 0) {
+    /* Both branches key the RULE_DNS substitution on this request's uid —
+     * no cross-request state. netId == 0 keeps the historical VPN-first
+     * shape; an explicit netId resolves that network's base chain.
+     */
+    if (netId == 0) {
         return DnsParamCache::GetInstance().GetResolverConfig(netId, uid, query.servers, query.domains,
                                                               query.baseTimeoutMsec, query.retryCount);
-     }
-    return  DnsParamCache::GetInstance().GetResolverConfigForApp(netId, uid, query.servers, query.domains,
-                                                                 query.baseTimeoutMsec, query.retryCount);
+    }
+    return DnsParamCache::GetInstance().GetResolverConfigForApp(netId, uid, query.servers, query.domains,
+                                                                query.baseTimeoutMsec, query.retryCount);
 }
 
 static void ApplyPrivateDnsOverride(uint16_t netId, uint32_t uid, std::vector<std::string> &servers,

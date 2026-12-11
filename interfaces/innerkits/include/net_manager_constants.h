@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <stdint.h>
 #include <string>
@@ -43,6 +44,9 @@ enum {
     PRIVATE_DNS_MODE_STRICT = 3,
 };
 
+constexpr size_t PRIVATE_DNS_MAX_HOST_NAME_LEN = 253;
+constexpr size_t PRIVATE_DNS_MAX_HOST_NAME_LABEL_LEN = 63;
+
 inline bool IsValidHostNameChar(char c)
 {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ':';
@@ -56,7 +60,7 @@ inline size_t FindHostNameLabelEnd(const std::string &hostName, size_t start)
 
 inline bool IsValidHostNameLabel(const std::string &label)
 {
-    if (label.empty() || label.size() > 63) {
+    if (label.empty() || label.size() > PRIVATE_DNS_MAX_HOST_NAME_LABEL_LEN) {
         return false;
     }
     return std::all_of(label.begin(), label.end(), IsValidHostNameChar);
@@ -77,7 +81,7 @@ inline bool IsValidHostNameBody(const std::string &hostName)
 
 inline bool IsValidPrivateDnsHostName(const std::string &hostName)
 {
-    if (hostName.empty() || hostName.size() > 253) {
+    if (hostName.empty() || hostName.size() > PRIVATE_DNS_MAX_HOST_NAME_LEN) {
         return false;
     }
     return IsValidHostNameBody(hostName);

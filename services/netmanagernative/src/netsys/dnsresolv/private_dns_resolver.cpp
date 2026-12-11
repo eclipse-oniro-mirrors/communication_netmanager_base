@@ -75,6 +75,53 @@ constexpr size_t DNS_MAX_PARALLEL_TLS_ATTEMPT = 4;
 constexpr int64_t DNS_BOOTSTRAP_MIN_TTL_MS = 60 * 1000;
 constexpr int64_t DNS_BOOTSTRAP_MAX_TTL_MS = 60 * 60 * 1000;
 constexpr size_t DNS_BOOTSTRAP_CACHE_MAX = 8;
+constexpr uint8_t DNS_BYTE_ZERO = 0x00;
+constexpr uint8_t DNS_BYTE_ONE = 0x01;
+constexpr uint8_t DNS_BYTE_MASK = 0xFF;
+constexpr uint8_t DNS_FLAG_RD = 0x01;
+constexpr uint8_t DNS_FLAG_TC = 0x02;
+constexpr uint8_t DNS_OPCODE_MASK = 0x78;
+constexpr uint8_t DNS_RCODE_MASK = 0x0F;
+constexpr uint8_t DNS_FLAG_BYTE0_MASK = 0xF0;
+constexpr uint8_t DNS_NAME_COMPRESSION_MASK = 0xC0;
+constexpr size_t DNS_NAME_COMPRESSION_LEN = 2;
+constexpr size_t DNS_QUESTION_TAIL_LEN = 4;
+constexpr size_t DNS_RR_HEADER_LEN = 10;
+constexpr size_t DNS_QUERY_RESERVE_EXTRA = 18;
+constexpr uint16_t DNS_A_RDLEN = 4;
+constexpr uint16_t DNS_AAAA_RDLEN = 16;
+constexpr int32_t DNS_MS_PER_SECOND = 1000;
+constexpr int32_t DNS_SSL_RETRY_POLL_MS = 50;
+constexpr size_t DNS_OFFSET_ID = 0;
+constexpr size_t DNS_OFFSET_FLAGS = 2;
+constexpr size_t DNS_OFFSET_RCODE = 3;
+constexpr size_t DNS_OFFSET_QDCOUNT = 4;
+constexpr size_t DNS_OFFSET_ANCOUNT = 6;
+constexpr int32_t DNS_BYTE_BITS = 8;
+constexpr size_t DNS_UINT16_LEN = 2;
+constexpr size_t DNS_UINT32_LEN = 4;
+constexpr size_t DNS_RR_TYPE_OFFSET = 0;
+constexpr size_t DNS_RR_CLASS_OFFSET = DNS_RR_TYPE_OFFSET + DNS_UINT16_LEN;
+constexpr size_t DNS_RR_TTL_OFFSET = DNS_RR_CLASS_OFFSET + DNS_UINT16_LEN;
+constexpr size_t DNS_RR_RDLEN_OFFSET = DNS_RR_TTL_OFFSET + DNS_UINT32_LEN;
+
+uint16_t ReadUint16(const uint8_t *data, size_t offset)
+{
+    uint16_t value = 0;
+    for (size_t i = 0; i < DNS_UINT16_LEN; i++) {
+        value = static_cast<uint16_t>((value << DNS_BYTE_BITS) | data[offset + i]);
+    }
+    return value;
+}
+
+uint32_t ReadUint32(const uint8_t *data, size_t offset)
+{
+    uint32_t value = 0;
+    for (size_t i = 0; i < DNS_UINT32_LEN; i++) {
+        value = (value << DNS_BYTE_BITS) | data[offset + i];
+    }
+    return value;
+}
 
 std::mutex g_dotNegativeCacheMutex;
 std::unordered_map<std::string, std::chrono::steady_clock::time_point> g_dotNegativeCache;
@@ -189,8 +236,8 @@ int32_t SetSocketTimeout(int32_t fd, int32_t timeoutMs)
         (void)fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
     }
     struct timeval tv = {};
-    tv.tv_sec = timeoutMs / 1000;
-    tv.tv_usec = (timeoutMs % 1000) * 1000;
+    tv.tv_sec = timeoutMs / DNS_MS_PER_SECOND;
+    tv.tv_usec = (timeoutMs % DNS_MS_PER_SECOND) * DNS_MS_PER_SECOND;
     // LCOV_EXCL_START
     // setsockopt failure requires a kernel-level socket fault that unit tests cannot inject.
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
@@ -346,7 +393,7 @@ void WaitForSslRetry(SSL *ssl, int32_t sslError)
     struct pollfd pfd = {};
     pfd.fd = sslFd;
     pfd.events = (sslError == SSL_ERROR_WANT_WRITE) ? POLLOUT : POLLIN;
-    (void)poll(&pfd, 1, 50);
+    (void)poll(&pfd, 1, DNS_SSL_RETRY_POLL_MS);
 }
 
 bool SslWriteAll(SSL *ssl, const uint8_t *data, size_t len)
@@ -409,14 +456,15 @@ bool EncodeDnsName(const std::string &hostName, std::vector<uint8_t> &out)
             end = hostName.size();
         }
         size_t labelLen = end - start;
-        if ((labelLen == 0) || (labelLen > 63)) {
+        if ((labelLen == 0) ||
+            (labelLen > NetManagerStandard::PRIVATE_DNS_MAX_HOST_NAME_LABEL_LEN)) {
             return false;
         }
         out.push_back(static_cast<uint8_t>(labelLen));
         out.insert(out.end(), hostName.begin() + start, hostName.begin() + end);
         start = end + 1;
     }
-    out.push_back(0);
+    out.push_back(DNS_BYTE_ZERO);
     return true;
 }
 
@@ -424,27 +472,27 @@ std::vector<uint8_t> BuildQuery(const std::string &hostName, uint16_t qType)
 {
     static std::atomic<uint16_t> queryId(0);
     std::vector<uint8_t> query;
-    query.reserve(hostName.size() + 18);
+    query.reserve(hostName.size() + DNS_QUERY_RESERVE_EXTRA);
     uint16_t id = ++queryId;
-    query.push_back(static_cast<uint8_t>(id >> 8));
-    query.push_back(static_cast<uint8_t>(id & 0xFF));
-    query.push_back(0x01);
-    query.push_back(0x00);
-    query.push_back(0x00);
-    query.push_back(0x01);
-    query.push_back(0x00);
-    query.push_back(0x00);
-    query.push_back(0x00);
-    query.push_back(0x00);
-    query.push_back(0x00);
-    query.push_back(0x00);
+    query.push_back(static_cast<uint8_t>(id >> DNS_BYTE_BITS));
+    query.push_back(static_cast<uint8_t>(id & DNS_BYTE_MASK));
+    query.push_back(DNS_FLAG_RD);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ONE);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ZERO);
+    query.push_back(DNS_BYTE_ZERO);
     if (!EncodeDnsName(hostName, query)) {
         return {};
     }
-    query.push_back(static_cast<uint8_t>(qType >> 8));
-    query.push_back(static_cast<uint8_t>(qType & 0xFF));
-    query.push_back(static_cast<uint8_t>(DNS_CLASS_IN >> 8));
-    query.push_back(static_cast<uint8_t>(DNS_CLASS_IN & 0xFF));
+    query.push_back(static_cast<uint8_t>(qType >> DNS_BYTE_BITS));
+    query.push_back(static_cast<uint8_t>(qType & DNS_BYTE_MASK));
+    query.push_back(static_cast<uint8_t>(DNS_CLASS_IN >> DNS_BYTE_BITS));
+    query.push_back(static_cast<uint8_t>(DNS_CLASS_IN & DNS_BYTE_MASK));
     return query;
 }
 
@@ -456,14 +504,14 @@ bool SkipDnsName(const std::vector<uint8_t> &response, size_t &offset)
             offset++;
             return true;
         }
-        if ((labelLen & 0xC0) == 0xC0) {
+        if ((labelLen & DNS_NAME_COMPRESSION_MASK) == DNS_NAME_COMPRESSION_MASK) {
             if (offset + 1 >= response.size()) {
                 return false;
             }
-            offset += 2;
+            offset += DNS_NAME_COMPRESSION_LEN;
             return true;
         }
-        if ((labelLen & 0xC0) != 0) {
+        if ((labelLen & DNS_NAME_COMPRESSION_MASK) != 0) {
             return false;
         }
         offset += static_cast<size_t>(labelLen) + 1;
@@ -476,13 +524,13 @@ bool GetQuestionEnd(const std::vector<uint8_t> &packet, size_t &end)
     if (packet.size() < DNS_HEADER_LEN) {
         return false;
     }
-    uint16_t qdCount = static_cast<uint16_t>((packet[4] << 8) | packet[5]);
+    uint16_t qdCount = ReadUint16(packet.data(), DNS_OFFSET_QDCOUNT);
     size_t offset = DNS_HEADER_LEN;
     for (uint16_t i = 0; i < qdCount; i++) {
-        if (!SkipDnsName(packet, offset) || (offset + 4 > packet.size())) {
+        if (!SkipDnsName(packet, offset) || (offset + DNS_QUESTION_TAIL_LEN > packet.size())) {
             return false;
         }
-        offset += 4;
+        offset += DNS_QUESTION_TAIL_LEN;
     }
     end = offset;
     return true;
@@ -493,13 +541,14 @@ bool ValidateDnsResponse(const uint8_t *query, size_t queryLen, const std::vecto
     if ((query == nullptr) || (queryLen < DNS_HEADER_LEN) || (response.size() < DNS_HEADER_LEN)) {
         return false;
     }
-    if ((query[0] != response[0]) || (query[1] != response[1])) {
+    if ((query[DNS_OFFSET_ID] != response[DNS_OFFSET_ID]) ||
+        (query[DNS_OFFSET_ID + 1] != response[DNS_OFFSET_ID + 1])) {
         return false;
     }
-    if ((response[2] & DNS_FLAG_QR) == 0) {
+    if ((response[DNS_OFFSET_FLAGS] & DNS_FLAG_QR) == 0) {
         return false;
     }
-    if ((query[2] & 0x78) != (response[2] & 0x78)) {
+    if ((query[DNS_OFFSET_FLAGS] & DNS_OPCODE_MASK) != (response[DNS_OFFSET_FLAGS] & DNS_OPCODE_MASK)) {
         return false;
     }
     std::vector<uint8_t> queryVec(query, query + queryLen);
@@ -735,17 +784,18 @@ int32_t ExchangeOverTls(SSL *ssl, const uint8_t *query, size_t queryLen, std::ve
     if ((timeoutMs <= 0) || (SetSocketTimeout(SSL_get_fd(ssl), std::min(timeoutMs, DNS_IO_TIMEOUT_MS)) != 0)) {
         return -1;
     }
-    uint8_t header[2] = {static_cast<uint8_t>(queryLen >> 8), static_cast<uint8_t>(queryLen & 0xFF)};
+    uint8_t header[DNS_UINT16_LEN] = {static_cast<uint8_t>(queryLen >> DNS_BYTE_BITS),
+        static_cast<uint8_t>(queryLen & DNS_BYTE_MASK)};
     if (!SslWriteAll(ssl, header, sizeof(header)) || !SslWriteAll(ssl, query, queryLen)) {
         NETNATIVE_LOGE("write tls query failed");
         return -1;
     }
-    uint8_t respHeader[2] = {0};
+    uint8_t respHeader[DNS_UINT16_LEN] = {0};
     if (!SslReadAll(ssl, respHeader, sizeof(respHeader))) {
         NETNATIVE_LOGE("read tls response header failed");
         return -1;
     }
-    size_t respLen = (static_cast<size_t>(respHeader[0]) << 8) | static_cast<size_t>(respHeader[1]);
+    size_t respLen = (static_cast<size_t>(respHeader[0]) << DNS_BYTE_BITS) | static_cast<size_t>(respHeader[1]);
     if ((respLen < DNS_HEADER_LEN) || (respLen > DNS_MAX_RESPONSE_LEN)) {
         return -1;
     }
@@ -771,11 +821,11 @@ bool ParseAddressRecord(uint16_t type, uint16_t cls, uint16_t rdLen, const uint8
         return false;
     }
     char buf[INET6_ADDRSTRLEN] = {0};
-    if ((type == DNS_TYPE_A) && (rdLen == 4)) {
+    if ((type == DNS_TYPE_A) && (rdLen == DNS_A_RDLEN)) {
         if (inet_ntop(AF_INET, rdata, buf, sizeof(buf)) == nullptr) {
             return false;
         }
-    } else if ((type == DNS_TYPE_AAAA) && (rdLen == 16)) {
+    } else if ((type == DNS_TYPE_AAAA) && (rdLen == DNS_AAAA_RDLEN)) {
         if (inet_ntop(AF_INET6, rdata, buf, sizeof(buf)) == nullptr) {
             return false;
         }
@@ -792,43 +842,40 @@ void ParseAddresses(const std::vector<uint8_t> &response, std::vector<std::strin
     if (response.size() < DNS_HEADER_LEN) {
         return;
     }
-    if ((response[2] & DNS_FLAG_QR) == 0) {
+    if ((response[DNS_OFFSET_FLAGS] & DNS_FLAG_QR) == 0) {
         return;
     }
-    if ((response[3] & 0x0F) != 0) {
+    if ((response[DNS_OFFSET_RCODE] & DNS_RCODE_MASK) != 0) {
         return;
     }
-    // TC is bit 1 of the flags high byte (response[2]); a truncated answer may advertise more
-    // records than it carries, so do not cache a partial address list.
-    if ((response[2] & 0x02) != 0) {
+    // TC is bit 1 of the flags high byte; a truncated answer may advertise more records than it
+    // carries, so do not cache a partial address list.
+    if ((response[DNS_OFFSET_FLAGS] & DNS_FLAG_TC) != 0) {
         return;
     }
-    uint16_t qdCount = static_cast<uint16_t>((response[4] << 8) | response[5]);
-    uint16_t anCount = static_cast<uint16_t>((response[6] << 8) | response[7]);
+    uint16_t qdCount = ReadUint16(response.data(), DNS_OFFSET_QDCOUNT);
+    uint16_t anCount = ReadUint16(response.data(), DNS_OFFSET_ANCOUNT);
     size_t offset = DNS_HEADER_LEN;
     for (uint16_t i = 0; i < qdCount; i++) {
-        if (!SkipDnsName(response, offset) || (offset + 4 > response.size())) {
+        if (!SkipDnsName(response, offset) || (offset + DNS_QUESTION_TAIL_LEN > response.size())) {
             return;
         }
-        offset += 4;
+        offset += DNS_QUESTION_TAIL_LEN;
     }
     for (uint16_t i = 0; i < anCount; i++) {
-        if (!SkipDnsName(response, offset) || (offset + 10 > response.size())) {
+        if (!SkipDnsName(response, offset) || (offset + DNS_RR_HEADER_LEN > response.size())) {
             return;
         }
-        uint16_t type = static_cast<uint16_t>((response[offset] << 8) | response[offset + 1]);
-        uint16_t cls = static_cast<uint16_t>((response[offset + 2] << 8) | response[offset + 3]);
-        uint32_t ttl = (static_cast<uint32_t>(response[offset + 4]) << 24) |
-                       (static_cast<uint32_t>(response[offset + 5]) << 16) |
-                       (static_cast<uint32_t>(response[offset + 6]) << 8) |
-                       static_cast<uint32_t>(response[offset + 7]);
-        uint16_t rdLen = static_cast<uint16_t>((response[offset + 8] << 8) | response[offset + 9]);
-        offset += 10;
+        uint16_t type = ReadUint16(response.data(), offset + DNS_RR_TYPE_OFFSET);
+        uint16_t cls = ReadUint16(response.data(), offset + DNS_RR_CLASS_OFFSET);
+        uint32_t ttl = ReadUint32(response.data(), offset + DNS_RR_TTL_OFFSET);
+        uint16_t rdLen = ReadUint16(response.data(), offset + DNS_RR_RDLEN_OFFSET);
+        offset += DNS_RR_HEADER_LEN;
         if (offset + rdLen > response.size()) {
             return;
         }
         if (ParseAddressRecord(type, cls, rdLen, response.data() + offset, addresses) && (minTtlMs != nullptr)) {
-            int64_t ttlMs = static_cast<int64_t>(ttl) * 1000;
+            int64_t ttlMs = static_cast<int64_t>(ttl) * DNS_MS_PER_SECOND;
             if (*minTtlMs < 0 || ttlMs < *minTtlMs) {
                 *minTtlMs = ttlMs;
             }
@@ -851,14 +898,12 @@ std::vector<uint8_t> BuildServFailResponse(const uint8_t *query, size_t queryLen
         return {};
     }
     response.resize(questionEnd);
-    response[2] = static_cast<uint8_t>(response[2] | DNS_FLAG_QR);
-    response[3] = static_cast<uint8_t>((response[3] & 0xF0) | DNS_RCODE_SERVFAIL);
-    response[6] = 0;
-    response[7] = 0;
-    response[8] = 0;
-    response[9] = 0;
-    response[10] = 0;
-    response[11] = 0;
+    response[DNS_OFFSET_FLAGS] = static_cast<uint8_t>(response[DNS_OFFSET_FLAGS] | DNS_FLAG_QR);
+    response[DNS_OFFSET_RCODE] =
+        static_cast<uint8_t>((response[DNS_OFFSET_RCODE] & DNS_FLAG_BYTE0_MASK) | DNS_RCODE_SERVFAIL);
+    for (size_t i = DNS_OFFSET_ANCOUNT; i < DNS_HEADER_LEN; i++) {
+        response[i] = 0;
+    }
     return response;
 }
 } // namespace
