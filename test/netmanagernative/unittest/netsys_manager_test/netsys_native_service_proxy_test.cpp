@@ -1536,7 +1536,7 @@ public:
 };
 } // namespace
 
-+HWTEST_F(NetsysNativeServiceProxyTest, SetPrivateDnsConfigRoundTrip, TestSize.Level1)
+HWTEST_F(NetsysNativeServiceProxyTest, SetPrivateDnsConfigRoundTrip, TestSize.Level1)
 {
     sptr<PrivateDnsRemote> remote = new PrivateDnsRemote();
     sptr<INetsysService> proxy = CreateLocalTestProxy(remote);
