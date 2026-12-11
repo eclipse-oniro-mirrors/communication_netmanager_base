@@ -1279,14 +1279,10 @@ HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    NetBearType netBearType = BEARER_CELLULAR;
-    std::set<NetCap> netCaps{NET_CAPABILITY_INTERNET};
-    std::string ident = "ident";
+    EXPECT_CALL(*mockNetConnService, UpdateNetSupplierInfo(_, _)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 0;
-    auto &client = NetConnClient::GetInstance();
-    client.RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
-
     sptr<NetSupplierInfo> netSupplierInfo = new NetSupplierInfo;
     netSupplierInfo->isAvailable_ = true;
     netSupplierInfo->isRoaming_ = true;
