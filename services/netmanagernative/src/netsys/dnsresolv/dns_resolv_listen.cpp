@@ -318,7 +318,7 @@ void DnsResolvListenInternal::ProcGetConfigCommandExt(int clientSockFd, uint16_t
         // the last one is for baidu DNS Server
 #ifdef ENABLE_PUBLIC_DNS_SERVER
         if (!privateDnsEnabled) {
-            AddPublicDnsServers(sendData, i);
+            AddPublicDnsServersExt(sendData, i);
         }
 #endif
     }
