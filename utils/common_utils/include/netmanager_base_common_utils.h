@@ -107,7 +107,8 @@ bool StrToBool(const std::string &value, bool defaultErr = false);
 int64_t StrToLong(const std::string &value, int64_t defaultErr = -1);
 uint64_t StrToUint64(const std::string &value, uint64_t defaultErr = 0);
 bool CheckIfaceName(const std::string &name);
-/* 派生执行命令：返回 NETMANAGER_ERROR 表示执行失败，含子进程非 0 退出（旧契约）。
+/* 派生执行命令：仅 pipe/fork/waitpid/读取输出等执行机制失败时返回 NETMANAGER_ERROR；
+ * 子进程非 0 退出只记日志、视为成功（历史契约）。
  * 需要子进程退出码明细的调用方使用 ForkExecWithExitCode。 */
 int32_t ForkExec(const std::string &command, std::string *out = nullptr);
 /**
