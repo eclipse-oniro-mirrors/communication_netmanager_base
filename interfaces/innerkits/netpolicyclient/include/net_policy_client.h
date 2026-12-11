@@ -21,12 +21,34 @@
 #include "singleton.h"
 
 #include "i_net_policy_service.h"
+#include "iremote_stub.h"
 #include "net_access_policy.h"
 #include "net_policy_constants.h"
 #include "net_quota_policy.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
+class IAppPolicyToken : public IRemoteBroker {
+public:
+    DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.NetManagerStandard.IAppPolicyToken");
+};
+
+class AppPolicyToken : public IRemoteStub<IAppPolicyToken> {
+public:
+    AppPolicyToken() = default;
+    ~AppPolicyToken() override = default;
+
+    int32_t OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply,
+                            MessageOption &option) override
+    {
+        (void)code;
+        (void)data;
+        (void)reply;
+        (void)option;
+        return NETMANAGER_ERR_OPERATION_FAILED;
+    }
+};
+
 class NetPolicyClient : public std::enable_shared_from_this<NetPolicyClient> {
 public:
     NetPolicyClient();
@@ -339,6 +361,25 @@ public:
      * @systemapi Hide this for inner system use.
      */
     int32_t GetSelfNetworkAccessPolicy(NetAccessPolicy& policy);
+
+    /**
+     * Set the network access policy by the calling application itself.
+     * The policy takes effect overlaid with the user-set policy, is kept in
+     * memory only, and becomes invalid after the calling application's process exits.
+     *
+     * @param policy The network access policy set by the calling application, {@link NetAccessPolicy}.
+     * @return Returns 0 success. Otherwise fail, {@link NetPolicyResultCode}.
+     */
+    int32_t SetAppNetAccessPolicy(const NetAccessPolicy& policy);
+
+    /**
+     * Query the currently effective network access policy (user policy AND app self-set policy)
+     * of the calling application.
+     *
+     * @param policy The effective network access policy of application, {@link NetAccessPolicy}.
+     * @return Returns 0 success. Otherwise fail, {@link NetPolicyResultCode}.
+     */
+    int32_t GetAppNetAccessPolicy(NetAccessPolicy& policy);
 
     int32_t NotifyNetAccessPolicyDiag(uint32_t uid);
 

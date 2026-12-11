@@ -715,6 +715,10 @@ int32_t NetPolicyService::SetNetworkAccessPolicy(uint32_t uid, NetworkAccessPoli
     NetAccessPolicyRDB netAccessPolicy;
     netAccessPolicy.InsertData(data);
 
+    if (HasAppPolicy(uid)) {
+        // the application has a self-set policy in memory, merge it with the new user policy and enforce
+        return SerializeEnforcePolicy(uid);
+    }
     return netPolicyRule_->SetNetworkAccessPolicy(uid, policy, !reconfirmFlag);
 }
 
@@ -807,6 +811,174 @@ int32_t NetPolicyService::GetSelfNetworkAccessPolicy(NetAccessPolicy &policy)
         callingUid, policy.allowWiFi, policy.allowCellular);
     // LCOV_EXCL_STOP
     return result;
+}
+
+int32_t NetPolicyService::SetAppNetAccessPolicy(NetAccessPolicy policy, const sptr<IRemoteObject> &token)
+{
+    uint32_t callingUid = static_cast<uint32_t>(IPCSkeleton::GetCallingUid());
+    int32_t callingPid = IPCSkeleton::GetCallingPid();
+    if (token == nullptr) {
+        NETMGR_LOG_E("SetAppNetAccessPolicy token is nullptr");
+        return NETMANAGER_ERR_LOCAL_PTR_NULL;
+    }
+    NETMGR_LOG_I("SetAppNetAccessPolicy uid:%{public}d, allowWifi:%{public}d, allowCellular:%{public}d",
+                 callingUid, policy.allowWiFi, policy.allowCellular);
+    {
+        std::lock_guard<std::mutex> lock(appPolicyMutex_);
+        if (appDeathRecipient_ == nullptr) {
+            appDeathRecipient_ = sptr<AppPolicyDeathRecipient>::MakeSptr(shared_from_this());
+            if (appDeathRecipient_ == nullptr) {
+                NETMGR_LOG_E("SetAppNetAccessPolicy make death recipient failed");
+                return NETMANAGER_ERR_LOCAL_PTR_NULL;
+            }
+        }
+        auto &entry = appPolicyMap_[callingUid];
+        entry.policy = policy;
+        auto it = entry.tokens.find(callingPid);
+        if (it != entry.tokens.end() && it->second != nullptr && it->second != token) {
+            it->second->RemoveDeathRecipient(appDeathRecipient_);
+        }
+        entry.tokens[callingPid] = token;
+        if (token->AddDeathRecipient(appDeathRecipient_)) {
+            NETMGR_LOG_I("SetAppNetAccessPolicy add death recipient success, pid:%{public}d", callingPid);
+        } else {
+            NETMGR_LOG_E("SetAppNetAccessPolicy add death recipient failed, pid:%{public}d", callingPid);
+        }
+    }
+    int32_t result = SerializeEnforcePolicy(callingUid);
+    if (result != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_E("SetAppNetAccessPolicy SerializeEnforcePolicy failed, ret:%{public}d, uid:%{public}d",
+                     result, callingUid);
+        return result;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetPolicyService::GetAppNetAccessPolicy(NetAccessPolicy &policy)
+{
+    uint32_t callingUid = static_cast<uint32_t>(IPCSkeleton::GetCallingUid());
+    bool userWifiAllow = true;
+    bool userCellularAllow = true;
+    bool appWifiAllow = true;
+    bool appCellularAllow = true;
+    {
+        std::lock_guard<std::mutex> lock(appPolicyMutex_);
+        auto it = appPolicyMap_.find(callingUid);
+        if (it != appPolicyMap_.end()) {
+            appWifiAllow = it->second.policy.allowWiFi;
+            appCellularAllow = it->second.policy.allowCellular;
+        }
+    }
+    NetAccessPolicyData policyData;
+    NetAccessPolicyRDB netAccessPolicyRdb;
+    if (netAccessPolicyRdb.QueryByUid(callingUid, policyData) == NETMANAGER_SUCCESS) {
+        userWifiAllow = policyData.wifiPolicy;
+        userCellularAllow = policyData.cellularPolicy;
+    }
+    policy.allowWiFi = userWifiAllow && appWifiAllow;
+    policy.allowCellular = userCellularAllow && appCellularAllow;
+    NETMGR_LOG_I("GetAppNetAccessPolicy uid:%{public}d, wifi:%{public}d, cellular:%{public}d",
+                 callingUid, policy.allowWiFi, policy.allowCellular);
+    return NETMANAGER_SUCCESS;
+}
+
+void NetPolicyService::OnAppTokenDied(const wptr<IRemoteObject> &remote)
+{
+    sptr<IRemoteObject> diedObject = remote.promote();
+    if (diedObject == nullptr) {
+        NETMGR_LOG_E("OnAppTokenDied promote died object failed");
+        return;
+    }
+    uint32_t uid = 0;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(appPolicyMutex_);
+        for (auto uidIt = appPolicyMap_.begin(); uidIt != appPolicyMap_.end(); ++uidIt) {
+            auto &tokens = uidIt->second.tokens;
+            for (auto pidIt = tokens.begin(); pidIt != tokens.end(); ++pidIt) {
+                if (pidIt->second != nullptr && pidIt->second.GetRefPtr() == diedObject.GetRefPtr()) {
+                    tokens.erase(pidIt);
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                uid = uidIt->first;
+                if (tokens.empty()) {
+                    appPolicyMap_.erase(uidIt);
+                    NETMGR_LOG_I("OnAppTokenDied all processes exited, remove app policy, uid:%{public}d", uid);
+                }
+                break;
+            }
+        }
+    }
+    if (found) {
+        int32_t result = SerializeEnforcePolicy(uid);
+        if (result != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("OnAppTokenDied SerializeEnforcePolicy failed, ret:%{public}d, uid:%{public}d", result, uid);
+        }
+    }
+}
+
+int32_t NetPolicyService::SerializeEnforcePolicy(uint32_t uid)
+{
+    int32_t ret = NETMANAGER_SUCCESS;
+#ifndef UNITTEST_FORBID_FFRT
+    auto handle = enforceQueue_.submit_h([this, &ret, uid]() { ret = MergeAndEnforce(uid); });
+    enforceQueue_.wait(handle);
+#else
+    // ffrt is disabled in UT builds: tests are single-threaded, a direct call is already serialized.
+    ret = MergeAndEnforce(uid);
+#endif
+    return ret;
+}
+
+int32_t NetPolicyService::MergeAndEnforce(uint32_t uid)
+{
+    if (netPolicyRule_ == nullptr) {
+        NETMGR_LOG_E("MergeAndEnforce netPolicyRule_ is nullptr");
+        return NETMANAGER_ERR_LOCAL_PTR_NULL;
+    }
+    bool appWifiAllow = true;
+    bool appCellularAllow = true;
+    bool hasAppPolicy = false;
+    {
+        std::lock_guard<std::mutex> lock(appPolicyMutex_);
+        auto it = appPolicyMap_.find(uid);
+        if (it != appPolicyMap_.end()) {
+            hasAppPolicy = true;
+            appWifiAllow = it->second.policy.allowWiFi;
+            appCellularAllow = it->second.policy.allowCellular;
+        }
+    }
+    bool userWifiAllow = true;
+    bool userCellularAllow = true;
+    bool hasUserRecord = false;
+    bool configFlag = false;
+    NetAccessPolicyData policyData;
+    NetAccessPolicyRDB netAccessPolicyRdb;
+    if (netAccessPolicyRdb.QueryByUid(uid, policyData) == NETMANAGER_SUCCESS) {
+        hasUserRecord = true;
+        userWifiAllow = policyData.wifiPolicy;
+        userCellularAllow = policyData.cellularPolicy;
+        configFlag = policyData.setFromConfigFlag;
+    }
+    if (!hasUserRecord && !hasAppPolicy) {
+        NETMGR_LOG_I("MergeAndEnforce no policy record, delete netsys entry, uid:%{public}d", uid);
+        return netPolicyRule_->DeleteNetworkAccessPolicy(uid);
+    }
+    NetworkAccessPolicy effective;
+    effective.wifiAllow = userWifiAllow && appWifiAllow;
+    effective.cellularAllow = userCellularAllow && appCellularAllow;
+    NETMGR_LOG_I("MergeAndEnforce uid:%{public}d, wifi:%{public}d, cellular:%{public}d", uid,
+                 effective.wifiAllow, effective.cellularAllow);
+    return netPolicyRule_->SetNetworkAccessPolicy(uid, effective, configFlag);
+}
+
+bool NetPolicyService::HasAppPolicy(uint32_t uid)
+{
+    std::lock_guard<std::mutex> lock(appPolicyMutex_);
+    return appPolicyMap_.find(uid) != appPolicyMap_.end();
 }
 
 int32_t NetPolicyService::DeleteNetworkAccessPolicy(uint32_t uid)

@@ -87,6 +87,8 @@ private:
     int32_t OnAddNetworkAccessPolicy(MessageParcel &data, MessageParcel &reply);
     int32_t OnRemoveNetworkAccessPolicy(MessageParcel &data, MessageParcel &reply);
     int32_t OnGetSelfNetworkAccessPolicy(MessageParcel &data, MessageParcel &reply);
+    int32_t OnSetAppNetAccessPolicy(MessageParcel &data, MessageParcel &reply);
+    int32_t OnGetAppNetAccessPolicy(MessageParcel &data, MessageParcel &reply);
 
 private:
     void HandleStoreNetworkPolicy(uint32_t uid, NetworkAccessPolicy &policy,
@@ -99,6 +101,11 @@ private:
     ffrt::mutex setNetworkPolicyMutex_;
     bool isPostDelaySetNetworkPolicy_ = false;
     std::map<uint32_t, std::map<uint32_t, uint32_t>> appNetworkPolicyMap_;
+    // Handle of the delayed HandleReportNetworkPolicy task. The task captures
+    // `this`, so the stub destructor must cancel/wait it before the members
+    // are destroyed; otherwise it reads freed memory once the owning service
+    // instance is released (ASan heap-use-after-free at fuzz-process exit).
+    ffrt::task_handle reportTaskHandle_;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

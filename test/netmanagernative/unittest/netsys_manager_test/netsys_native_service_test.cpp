@@ -14,8 +14,13 @@
  */
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
 #include <string>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -31,11 +36,13 @@
 
 #include "common_notify_callback_test.h"
 #include "common_test_env_check.h"
+#include "common_mock_netmanager_permission.h"
 #include "bpf_path.h"
 #include "dns_config_client.h"
 #include "dns_param_cache.h"
 #include "net_stats_constants.h"
 #include "netsys_native_service.h"
+#include "tproxy_socket_manager.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "netfirewall_parcel.h"
 #endif
@@ -89,6 +96,92 @@ int32_t WrapClearRouteInfo(uint16_t type, uint32_t table)
 int32_t WrapSendNetlinkMsg(nlmsghdr *message, uint32_t table, bool needAck)
 {
     return g_isolateDnsFamilyNetwork ? 0 : RealSendNetlinkMsg(message, table, needAck);
+}
+
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+namespace {
+enum WatermarkSetMarkMode {
+    WATERMARK_SET_MARK_REAL = 0,
+    WATERMARK_SET_MARK_FAIL,
+    WATERMARK_SET_MARK_OK,
+};
+int g_watermarkSetMarkMode = WATERMARK_SET_MARK_REAL;
+// WatermarkManager::Init() is injected the same way: the real call opens the pinned bpf objects and
+// attaches the program to every interface of the device, so no unit test may reach it.
+enum WatermarkInitMode {
+    WATERMARK_INIT_REAL = 0,
+    WATERMARK_INIT_OK,
+    WATERMARK_INIT_FAIL,
+};
+int g_watermarkInitMode = WATERMARK_INIT_REAL;
+// number of WatermarkManager::Init() calls, lets a case assert that the service skipped it
+int32_t g_watermarkInitCalls = 0;
+} // namespace
+
+// Lets the tests drive WatermarkManager::SetMark() without a real bpf map: the service is linked
+// into this binary, so wrapping its watermark call only affects this test process.
+extern "C" int32_t RealWatermarkSetMark(OHOS::NetManagerStandard::WatermarkManager *manager, int32_t mark) __asm__(
+    "__real__ZN4OHOS18NetManagerStandard16WatermarkManager7SetMarkEi");
+extern "C" int32_t WrapWatermarkSetMark(OHOS::NetManagerStandard::WatermarkManager *manager, int32_t mark) __asm__(
+    "__wrap__ZN4OHOS18NetManagerStandard16WatermarkManager7SetMarkEi");
+
+// Same idea for Init(): the real one opens the pinned bpf objects and attaches the program to every
+// interface of the device, which a unit test must never do.
+extern "C" int32_t RealWatermarkInit(OHOS::NetManagerStandard::WatermarkManager *manager) __asm__(
+    "__real__ZN4OHOS18NetManagerStandard16WatermarkManager4InitEv");
+extern "C" int32_t WrapWatermarkInit(OHOS::NetManagerStandard::WatermarkManager *manager) __asm__(
+    "__wrap__ZN4OHOS18NetManagerStandard16WatermarkManager4InitEv");
+
+int32_t WrapWatermarkInit(OHOS::NetManagerStandard::WatermarkManager *manager)
+{
+    ++g_watermarkInitCalls;
+    if (g_watermarkInitMode == WATERMARK_INIT_FAIL) {
+        return -1;
+    }
+    if (g_watermarkInitMode == WATERMARK_INIT_OK) {
+        return 0;
+    }
+    return RealWatermarkInit(manager);
+}
+
+// The call counter is reset per case so "the service skipped the watermark" can be asserted.
+void ResetWatermarkInitCalls()
+{
+    g_watermarkInitCalls = 0;
+}
+
+int32_t GetWatermarkInitCalls()
+{
+    return g_watermarkInitCalls;
+}
+
+int32_t WrapWatermarkSetMark(OHOS::NetManagerStandard::WatermarkManager *manager, int32_t mark)
+{
+    if (g_watermarkSetMarkMode == WATERMARK_SET_MARK_FAIL) {
+        return -1;
+    }
+    if (g_watermarkSetMarkMode == WATERMARK_SET_MARK_OK) {
+        return 0;
+    }
+    return RealWatermarkSetMark(manager, mark);
+}
+#endif // FEATURE_NETWORK_WATERMARK_ENABLE
+
+namespace {
+bool g_failElfLoad = false;
+} // namespace
+
+// ElfLoader calls setrlimit() first while loading /system/etc/bpf/netsys.o; failing it lets the
+// tests exercise the LoadElf() failure branch of NetsysNativeService::Init().
+extern "C" int32_t RealSetRlimit(int resource, const void *rlim) __asm__("__real_setrlimit");
+extern "C" int32_t WrapSetRlimit(int resource, const void *rlim) __asm__("__wrap_setrlimit");
+
+int32_t WrapSetRlimit(int resource, const void *rlim)
+{
+    if (g_failElfLoad) {
+        return -1;
+    }
+    return RealSetRlimit(resource, rlim);
 }
 
 class NetsysDnsFamilyServiceTest : public testing::Test {
@@ -1536,6 +1629,354 @@ HWTEST_F(NetsysNativeServiceTest, RenewDhcpClientTest003, TestSize.Level1)
     std::string iface = "test0";
     int32_t ret = instance_->RenewDhcpClient(iface, false);
     EXPECT_EQ(ret, ERR_NONE);
+}
+
+HWTEST_F(NetsysNativeServiceTest, SetNetworkWaterMarkInvalidTest001, TestSize.Level1)
+{
+    EXPECT_EQ(instance_->SetNetworkWaterMark(-1), NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(-100), NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(NETWORK_WATER_MARK_DISABLED + 1),
+              NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(100), NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+}
+
+namespace {
+// The watermark is a product feature: when it is compiled out the service reports the request as
+// unsupported, so the expectations follow the compiled state instead of the feature assumption.
+constexpr int32_t WATERMARK_APPLY_RESULT =
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    NetManagerStandard::NETMANAGER_SUCCESS;
+#else
+    NetManagerStandard::NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+#endif
+constexpr int32_t WATERMARK_NOT_READY_RESULT =
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    NetManagerStandard::NETMANAGER_ERR_INTERNAL;
+#else
+    NetManagerStandard::NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+#endif
+
+void SetWatermarkReadyState(bool ready)
+{
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    auto &watermark = NetManagerStandard::WatermarkManager::GetInstance();
+    watermark.ready_ = ready;
+    watermark.mapFd_ = ready ? 0 : -1;
+#else
+    (void)ready;
+#endif
+}
+} // namespace
+
+HWTEST_F(NetsysNativeServiceTest, SetNetworkWaterMarkNotReadyTest001, TestSize.Level1)
+{
+    // The bpf map is never opened in UT, so WatermarkManager::SetMark returns -1 for valid marks.
+    SetWatermarkReadyState(false);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(0), WATERMARK_NOT_READY_RESULT);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), WATERMARK_NOT_READY_RESULT);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(8), WATERMARK_NOT_READY_RESULT);
+}
+
+HWTEST_F(NetsysNativeServiceTest, InitElfLoadFailureTest001, TestSize.Level1)
+{
+    // LoadElf() failing must skip the watermark init instead of aborting the service init.
+    NetsysNativeService service;
+    g_failElfLoad = true;
+    EXPECT_TRUE(service.Init());
+    g_failElfLoad = false;
+}
+
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+HWTEST_F(NetsysNativeServiceTest, InitWatermarkFailureTest001, TestSize.Level1)
+{
+    // A failing watermark init only logs: the rest of netsysnative (DNS, routes, firewall) must still
+    // come up, otherwise a board without usable bpf pins would lose every network service.
+    // The watermark Init is injected through the link wrapper, so the branch is taken deterministically
+    // and the test process never opens the real bpf pins or attaches a program to the device links.
+    NetsysNativeService service;
+    g_watermarkInitMode = WATERMARK_INIT_FAIL;
+    EXPECT_TRUE(service.Init());
+    g_watermarkInitMode = WATERMARK_INIT_REAL;
+    // a failed init must not publish a ready manager, so a later SetNetworkWaterMark cannot write
+    // into a map this process never opened
+    EXPECT_FALSE(NetManagerStandard::WatermarkManager::GetInstance().ready_);
+    service.OnStop();
+}
+
+HWTEST_F(NetsysNativeServiceTest, InitWatermarkSkipTest001, TestSize.Level1)
+{
+    // InitWatermark(false): a board whose bpf object could not be loaded has no map and no program to
+    // initialize, so the manager must not be touched at all.
+    NetsysNativeService service;
+    SetWatermarkReadyState(false);
+    ResetWatermarkInitCalls();
+    service.InitWatermark(false);
+    EXPECT_EQ(GetWatermarkInitCalls(), 0);
+    EXPECT_FALSE(NetManagerStandard::WatermarkManager::GetInstance().ready_);
+}
+
+HWTEST_F(NetsysNativeServiceTest, InitWatermarkAppliedTest001, TestSize.Level1)
+{
+    // InitWatermark(true) with a successful manager init: called exactly once, no error path.
+    NetsysNativeService service;
+    g_watermarkInitMode = WATERMARK_INIT_OK;
+    ResetWatermarkInitCalls();
+    service.InitWatermark(true);
+    EXPECT_EQ(GetWatermarkInitCalls(), 1);
+    g_watermarkInitMode = WATERMARK_INIT_REAL;
+}
+
+HWTEST_F(NetsysNativeServiceTest, InitWatermarkApplyFailureTest001, TestSize.Level1)
+{
+    // InitWatermark(true) with a failing manager init: only logged, the caller keeps going and the
+    // manager is left not ready.
+    NetsysNativeService service;
+    SetWatermarkReadyState(false);
+    g_watermarkInitMode = WATERMARK_INIT_FAIL;
+    ResetWatermarkInitCalls();
+    service.InitWatermark(true);
+    EXPECT_EQ(GetWatermarkInitCalls(), 1);
+    g_watermarkInitMode = WATERMARK_INIT_REAL;
+    EXPECT_FALSE(NetManagerStandard::WatermarkManager::GetInstance().ready_);
+}
+#endif // FEATURE_NETWORK_WATERMARK_ENABLE
+
+HWTEST_F(NetsysNativeServiceTest, CreateSubManagersTest001, TestSize.Level1)
+{
+    // The step extracted from Init() must publish every sub manager the rest of the service assumes;
+    // a null member here would surface much later as a crash in an unrelated command handler.
+    NetsysNativeService service;
+    ASSERT_TRUE(service.CreateSubManagers());
+    EXPECT_NE(service.netsysService_, nullptr);
+    EXPECT_NE(service.manager_, nullptr);
+    EXPECT_NE(service.bpfStats_, nullptr);
+    EXPECT_NE(service.dhcpController_, nullptr);
+    EXPECT_NE(service.fwmarkNetwork_, nullptr);
+    EXPECT_NE(service.sharingManager_, nullptr);
+    EXPECT_NE(service.iptablesWrapper_, nullptr);
+    EXPECT_NE(service.netDiagWrapper, nullptr);
+    EXPECT_NE(service.clatManager_, nullptr);
+}
+
+HWTEST_F(NetsysNativeServiceTest, SetNetworkWaterMarkSuccessTest001, TestSize.Level1)
+{
+    SetWatermarkReadyState(true);
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    g_watermarkSetMarkMode = WATERMARK_SET_MARK_OK;
+#endif
+    EXPECT_EQ(instance_->SetNetworkWaterMark(3), WATERMARK_APPLY_RESULT);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(0), WATERMARK_APPLY_RESULT);
+    EXPECT_EQ(instance_->SetNetworkWaterMark(8), WATERMARK_APPLY_RESULT);
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    g_watermarkSetMarkMode = WATERMARK_SET_MARK_REAL;
+#endif
+    SetWatermarkReadyState(false);
+}
+
+HWTEST_F(NetsysNativeServiceTest, OnStopStopsWatermarkTest001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    ASSERT_TRUE(service.Init());
+    service.OnStop();
+    EXPECT_EQ(service.state_, NetsysNativeService::ServiceRunningState::STATE_STOPPED);
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    EXPECT_FALSE(NetManagerStandard::WatermarkManager::GetInstance().ready_);
+#endif
+}
+
+namespace {
+class FailingReplyAllocator : public Allocator {
+public:
+    void *Alloc(size_t size) override
+    {
+        return nullptr;
+    }
+    void *Realloc(void *data, size_t size) override
+    {
+        return nullptr;
+    }
+    void Dealloc(void *data) override {}
+};
+} // namespace
+
+HWTEST_F(NetsysNativeServiceTest, CmdSetNetworkWaterMarkPermissionDeniedTest001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(false);
+    SetWatermarkReadyState(true);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(3));
+    EXPECT_EQ(service.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+    SetWatermarkReadyState(false);
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+}
+
+HWTEST_F(NetsysNativeServiceTest, CmdSetNetworkWaterMarkReadFailTest001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    MessageParcel data;
+    MessageParcel reply;
+    EXPECT_EQ(service.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+HWTEST_F(NetsysNativeServiceTest, CmdSetNetworkWaterMarkReplyFailTest001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    SetWatermarkReadyState(false);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(3));
+    ASSERT_TRUE(reply.SetAllocator(new FailingReplyAllocator()));
+    EXPECT_EQ(service.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_WRITE_REPLY_FAIL);
+}
+
+HWTEST_F(NetsysNativeServiceTest, CmdSetNetworkWaterMarkSuccessTest001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    SetWatermarkReadyState(true);
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    g_watermarkSetMarkMode = WATERMARK_SET_MARK_OK;
+#endif
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(3));
+    EXPECT_EQ(service.CmdSetNetworkWaterMark(data, reply), WATERMARK_APPLY_RESULT);
+    int32_t result = -1;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, WATERMARK_APPLY_RESULT);
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+    g_watermarkSetMarkMode = WATERMARK_SET_MARK_REAL;
+#endif
+    SetWatermarkReadyState(false);
+}
+
+HWTEST_F(NetsysNativeServiceTest, CmdSetNetworkWaterMarkServiceErrorTest001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    SetWatermarkReadyState(false);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(8));
+    EXPECT_EQ(service.CmdSetNetworkWaterMark(data, reply), WATERMARK_NOT_READY_RESULT);
+    int32_t result = 0;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, WATERMARK_NOT_READY_RESULT);
+}
+
+/**
+ * @tc.name: TproxySocketOpen001
+ * @tc.desc: Invalid family is rejected by the manager and surfaced unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(service.TproxySocketOpen(60123, AF_UNSPEC, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+}
+
+/**
+ * @tc.name: TproxySocketOpen002
+ * @tc.desc: Port 0 is rejected (port must be allocated by the ext allocator).
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen002, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_EQ(service.TproxySocketOpen(0, AF_INET, tproxyId, fd), NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER);
+    EXPECT_TRUE(tproxyId == -1 && fd == -1);
+}
+
+/**
+ * @tc.name: TproxySocketOpen003
+ * @tc.desc: Valid parameters reach the manager and a successful open returns id/fd.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen003, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = service.TproxySocketOpen(60124, AF_INET, tproxyId, fd);
+    if (ret == NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE) {
+        GTEST_SKIP() << "Tproxy not supported due to permission";
+    }
+    ASSERT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_GT(tproxyId, 0);
+    ASSERT_GE(fd, 0);
+    close(fd);
+    EXPECT_EQ(service.TproxySocketClose(tproxyId), NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.name: TproxySocketOpen004
+ * @tc.desc: A port already in use is reported as a bind failure without touching out params.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketOpen004, TestSize.Level1)
+{
+    int32_t holder = socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(holder, 0);
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = 0;
+    ASSERT_EQ(bind(holder, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)), 0);
+    socklen_t len = sizeof(addr);
+    ASSERT_EQ(getsockname(holder, reinterpret_cast<struct sockaddr *>(&addr), &len), 0);
+    uint16_t occupiedPort = ntohs(addr.sin_port);
+    ASSERT_GT(occupiedPort, 0);
+
+    NetsysNativeService service;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = service.TproxySocketOpen(occupiedPort, AF_INET, tproxyId, fd);
+    close(holder);
+    if (ret == NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE) {
+        GTEST_SKIP() << "Tproxy not supported due to permission";
+    }
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_TPROXY_PORT_BIND);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+}
+
+/**
+ * @tc.name: TproxySocketClose001
+ * @tc.desc: Closing an unknown id is idempotent and succeeds.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysNativeServiceTest, TproxySocketClose001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    EXPECT_EQ(service.TproxySocketClose(-1), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(service.TproxySocketClose(0), NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysNativeServiceTest, TproxySocketCloseAll001, TestSize.Level1)
+{
+    NetsysNativeService service;
+    int32_t fd = socket(AF_INET, SOCK_DGRAM, 0);
+    ASSERT_GE(fd, 0);
+    NetManagerStandard::TproxySocketInfo info;
+    NetManagerStandard::TproxySocketManager::GetInstance().RegisterSocketLocked(fd, 60125, AF_INET,
+        getuid(), info);
+
+    EXPECT_EQ(service.TproxySocketCloseAll(), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(service.TproxySocketCloseAll(), NetManagerStandard::NETMANAGER_SUCCESS);
 }
 } // namespace NetsysNative
 } // namespace OHOS

@@ -370,9 +370,18 @@ public:
         return 0;
     }
 
+    static inline int32_t mockForceSetInterfaceUpRet_ = NETMANAGER_SUCCESS;
+
+    int32_t ForceSetInterfaceUp(const std::string &iface) override
+    {
+        return mockForceSetInterfaceUpRet_;
+    }
+
+    static inline int32_t mockSetInterfaceDownRet_ = NETMANAGER_SUCCESS;
+
     int32_t SetInterfaceDown(const std::string &iface) override
     {
-        return 0;
+        return mockSetInterfaceDownRet_;
     }
 
     int32_t SetNetInterfaceIpAddress(const std::string &iface, const std::string &ipAddress) override
@@ -472,6 +481,11 @@ public:
     }
 
     int32_t IsDeadFlowResetTargetBundle(const std::string &bundleName, bool &flag) override
+    {
+        return 0;
+    }
+
+    int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList) override
     {
         return 0;
     }

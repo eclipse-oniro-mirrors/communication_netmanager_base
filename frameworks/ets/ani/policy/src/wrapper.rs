@@ -225,6 +225,25 @@ impl NetPolicyClient {
         }
         Ok(())
     }
+
+    pub fn set_app_net_access_policy(policy: bridge::NetAccessPolicy) -> Result<(), i32> {
+        let mut ret = 0;
+        ffi::SetAppNetAccessPolicy(policy.into(), &mut ret);
+        if ret != 0 {
+            return Err(ret);
+        }
+        Ok(())
+    }
+
+    pub fn get_app_net_access_policy() -> Result<bridge::NetAccessPolicy, i32> {
+        let mut ret = 0;
+        let policy = ffi::GetAppNetAccessPolicy(&mut ret);
+        if ret != 0 {
+            return Err(ret);
+        }
+        let result = policy.into();
+        Ok(result)
+    }
 }
 
 impl From<bridge::NetQuotaPolicy> for ffi::NetQuotaPolicyAni {
@@ -314,6 +333,15 @@ impl From<ffi::NetUidPolicyInfoAni> for bridge::NetUidPolicyInfo {
         bridge::NetUidPolicyInfo {
             uid: info.uid,
             policy: bridge::NetUidPolicy::from(info.policy),
+        }
+    }
+}
+
+impl From<bridge::NetAccessPolicy> for ffi::NetAccessPolicyAni {
+    fn from(policy: bridge::NetAccessPolicy) -> Self {
+        ffi::NetAccessPolicyAni {
+            allow_wi_fi: policy.allow_wi_fi,
+            allow_cellular: policy.allow_cellular,
         }
     }
 }
@@ -411,6 +439,8 @@ impl From<ffi::NetUidPolicyInfoAni> for bridge::NetUidPolicyInfo {
         fn UnregisterNetPolicyChangeCallback() -> i32;
         fn CheckPolicyPermission() -> i32;
 
+        fn SetAppNetAccessPolicy(policy: NetAccessPolicyAni, ret: &mut i32);
+        fn GetAppNetAccessPolicy(ret: &mut i32) -> NetAccessPolicyAni;
         fn GetErrorCodeAndMessage(error_code: &mut i32) -> String;
     }
 }

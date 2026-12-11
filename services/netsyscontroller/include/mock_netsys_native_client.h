@@ -24,6 +24,8 @@
 #include <netdb.h>
 #include <linux/if.h>
 
+#include "interface_type.h"
+#include "net_manager_constants.h"
 #include "netsys_controller_callback.h"
 #include "netsys_controller_define.h"
 #include "net_all_capabilities.h"
@@ -60,6 +62,7 @@ constexpr const char *MOCK_GETUIDONIFACETXBYTES_API = "GetUidOnIfaceTxBytes";
 constexpr const char *MOCK_GETIFACERXBYTES_API = "GetIfaceRxBytes";
 constexpr const char *MOCK_GETIFACETXBYTES_API = "GetIfaceTxBytes";
 constexpr const char *MOCK_INTERFACEGETLIST_API = "InterfaceGetList";
+constexpr const char *MOCK_GETINTERFACECONFIG_API = "GetInterfaceConfig";
 constexpr const char *MOCK_UIDGETLIST_API = "UidGetList";
 constexpr const char *MOCK_GETIFACERXPACKETS_API = "GetIfaceRxPackets";
 constexpr const char *MOCK_GETIFACETXPACKETS_API = "GetIfaceTxPackets";
@@ -344,6 +347,14 @@ public:
     std::vector<std::string> InterfaceGetList();
 
     /**
+     * @brief Obtains the interface configuration.
+     *
+     * @param cfg Network port info
+     * @return Return NETMANAGER_SUCCESS when the interface exists.
+     */
+    int32_t GetInterfaceConfig(OHOS::nmd::InterfaceConfigurationParcel &cfg);
+
+    /**
      * @brief Obtains the uid list.
      *
      * @return The list of uid.
@@ -501,8 +512,11 @@ private:
     int32_t AddRoute(const std::string &ip, const std::string &mask, const std::string &gateWay,
         const std::string &devName);
 
-private:
+    // Test injection hooks. For unit test use only, not for production call paths.
     std::unordered_set<std::string> mockApi_;
+    int32_t mockSetInterfaceUpRet_ = NETMANAGER_SUCCESS;
+    int32_t mockSetInterfaceDownRet_ = NETMANAGER_SUCCESS;
+    int32_t mockGetInterfaceConfigRet_ = NETMANAGER_SUCCESS;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

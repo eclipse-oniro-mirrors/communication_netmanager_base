@@ -181,6 +181,8 @@ public:
     virtual int32_t SetDpaCellularSharingTraffic(NetworkDpaTrafficReport &traffic) = 0;
     virtual int32_t GetTotalStats(uint64_t &stats, uint32_t type) = 0;
     virtual int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid) = 0;
+    virtual int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                          uint32_t uid) = 0;
     virtual int32_t GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName) = 0;
     virtual int32_t GetAllStatsInfo(std::vector<OHOS::NetManagerStandard::NetStatsInfo> &stats) = 0;
     virtual int32_t DeleteStatsInfo(uint32_t uid) = 0;
@@ -264,10 +266,15 @@ public:
     virtual int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo,
                                        int32_t &ownerUid) = 0;
     virtual int32_t GetSystemNetPortStates(NetManagerStandard::NetPortStatesInfo &netPortStatesInfo) = 0;
+    virtual int32_t SetNetworkWaterMark(int32_t mark) = 0;
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.NetsysNative.INetsysService")
     virtual int32_t NetworkAddRoutes(int32_t netId, const std::vector<nmd::NetworkRouteInfo> &infos) = 0;
     virtual int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) = 0;
     virtual int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) = 0;
+    virtual int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                     int32_t &fd) = 0;
+    virtual int32_t TproxySocketClose(int32_t tproxyId) = 0;
+    virtual int32_t TproxySocketCloseAll() = 0;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     virtual sptr<NfqCtx> NfqOpen() = 0;
     virtual int32_t NfqClose(sptr<NfqCtx> &ctx) = 0;
@@ -282,7 +289,7 @@ public:
     virtual int32_t NfqQueueSetFlag(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &q,
         uint32_t mask, uint32_t flag) = 0;
     virtual int32_t NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &qh,
-        uint32_t packetId, int32_t verdict, uint32_t mark) = 0;
+        uint32_t packetId, uint32_t verdict, uint32_t mark) = 0;
 #endif
 };
 } // namespace NetsysNative

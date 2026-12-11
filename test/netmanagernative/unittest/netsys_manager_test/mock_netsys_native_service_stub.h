@@ -399,6 +399,11 @@ public:
         return 0;
     }
 
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type, uint32_t uid) override
+    {
+        return 0;
+    }
+
     int32_t GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName) override
     {
         return 0;
@@ -657,7 +662,7 @@ public:
     }
 
     int32_t NfqPktVerdictMark(sptr<NetManagerStandard::NfqCtx> &ctx,
-        const sptr<NetManagerStandard::NfqQueue> &qh, uint32_t packetId, int32_t verdict,
+        const sptr<NetManagerStandard::NfqQueue> &qh, uint32_t packetId, uint32_t verdict,
         uint32_t mark) override
     {
         (void)ctx;
@@ -821,6 +826,31 @@ public:
     }
 
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override
+    {
+        return 0;
+    }
+
+    int32_t SetNetworkWaterMark(int32_t mark) override
+    {
+        return 0;
+    }
+
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId, int32_t &fd) override
+    {
+        (void)port;
+        (void)family;
+        (void)tproxyId;
+        (void)fd;
+        return 0;
+    }
+
+    int32_t TproxySocketClose(int32_t tproxyId) override
+    {
+        (void)tproxyId;
+        return 0;
+    }
+
+    int32_t TproxySocketCloseAll() override
     {
         return 0;
     }

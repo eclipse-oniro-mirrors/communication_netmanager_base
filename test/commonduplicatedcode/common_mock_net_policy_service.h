@@ -57,6 +57,9 @@ public:
     MOCK_METHOD(int32_t, GetNetworkAccessPolicy, (AccessPolicyParameter parameter, AccessPolicySave &policy),
                 (override));
     MOCK_METHOD(int32_t, GetSelfNetworkAccessPolicy, (NetAccessPolicy & policy), (override));
+    MOCK_METHOD(int32_t, SetAppNetAccessPolicy, (NetAccessPolicy policy, const sptr<IRemoteObject> &token),
+                (override));
+    MOCK_METHOD(int32_t, GetAppNetAccessPolicy, (NetAccessPolicy & policy), (override));
     MOCK_METHOD(int32_t, NotifyNetAccessPolicyDiag, (uint32_t uid), (override));
     MOCK_METHOD(int32_t, SetNicTrafficAllowed, (const std::vector<std::string> &ifaceNames, bool status), (override));
     MOCK_METHOD(int32_t, SetInternetAccessByIpForWifiShare,

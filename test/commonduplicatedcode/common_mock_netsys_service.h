@@ -123,6 +123,8 @@ public:
     MOCK_METHOD(int32_t, SetDpaCellularSharingTraffic, (nmd::NetworkDpaTrafficReport &traffic), (override));
     MOCK_METHOD(int32_t, GetTotalStats, (uint64_t &stats, uint32_t type), (override));
     MOCK_METHOD(int32_t, GetUidStats, (uint64_t &stats, uint32_t type, uint32_t uid), (override));
+    MOCK_METHOD(int32_t, GetUidStatsByBearType,
+        ((std::unordered_map<uint32_t, uint64_t> &stats), uint32_t type, uint32_t uid), (override));
     MOCK_METHOD(int32_t, GetIfaceStats, (uint64_t &stats, uint32_t type, const std::string &interfaceName), (override));
     MOCK_METHOD(int32_t, GetAllStatsInfo, (std::vector<OHOS::NetManagerStandard::NetStatsInfo> &stats), (override));
     MOCK_METHOD(int32_t, DeleteStatsInfo, (uint32_t uid), (override));
@@ -190,7 +192,7 @@ public:
          uint32_t mask, uint32_t flag), (override));
     MOCK_METHOD(int32_t, NfqPktVerdictMark,
         (sptr<NetManagerStandard::NfqCtx> &ctx, const sptr<NetManagerStandard::NfqQueue> &qh,
-         uint32_t packetId, int32_t verdict, uint32_t mark), (override));
+         uint32_t packetId, uint32_t verdict, uint32_t mark), (override));
 #endif
 #ifdef FEATURE_WEARABLE_DISTRIBUTED_NET_ENABLE
     MOCK_METHOD(int32_t, EnableWearableDistributedNetForward,
@@ -241,6 +243,12 @@ public:
         const std::string &ip, uint32_t mask));
     MOCK_METHOD(int32_t, GetConnectOwnerUid, (const NetConnInfo &netConnInfo, int32_t &ownerUid));
     MOCK_METHOD(int32_t, GetSystemNetPortStates, (NetPortStatesInfo &netPortStatesInfo));
+    MOCK_METHOD(int32_t, SetNetworkWaterMark, (int32_t mark), (override));
+    MOCK_METHOD(int32_t, TproxySocketOpen,
+        (uint16_t port, uint8_t family, int32_t &tproxyId, int32_t &fd),
+        (override));
+    MOCK_METHOD(int32_t, TproxySocketClose, (int32_t tproxyId), (override));
+    MOCK_METHOD(int32_t, TproxySocketCloseAll, (), (override));
 };
 } // NetsysNative
 } // OHOS

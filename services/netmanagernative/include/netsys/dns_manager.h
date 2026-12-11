@@ -123,10 +123,11 @@ public:
 
     /**
      * Hand the bpf control plane its two dns-layer providers —
-     * the base-chain server set (DnsParamCache::GetBaseDnsServers) and the
-     * system-identity pre-warm resolver. Call once AFTER this manager is
-     * shared_ptr-owned (NetManagerNative::Init): the resolver callback holds
-     * only a weak_ptr to this manager.
+     * the per-user authorization server set (DnsParamCache::
+     * GetAuthorizedDnsServers: base chain UNION the user's RULE_DNS
+     * servers) and the system-identity pre-warm resolver. Call once AFTER
+     * this manager is shared_ptr-owned (NetManagerNative::Init): the
+     * resolver callback holds only a weak_ptr to this manager.
      */
     void RegisterFirewallDnsProviders();
 

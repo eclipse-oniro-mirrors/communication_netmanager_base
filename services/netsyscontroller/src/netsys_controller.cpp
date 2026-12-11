@@ -313,6 +313,44 @@ int32_t NetsysController::SetInterfaceDown(const std::string &iface)
     return netsysService_->SetInterfaceDown(iface);
 }
 
+int32_t NetsysController::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->GetAllInterfaceStatus(statusList);
+}
+
+int32_t NetsysController::MarkAdminDown(const std::string &iface)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->MarkAdminDown(iface);
+}
+
+int32_t NetsysController::ClearAdminDown(const std::string &iface)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->ClearAdminDown(iface);
+}
+
+bool NetsysController::IsAdminDown(const std::string &iface)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return false;
+    }
+    return netsysService_->IsAdminDown(iface);
+}
+
 int32_t NetsysController::SetInterfaceUp(const std::string &iface)
 {
     NETMGR_LOG_I("Set interface up: iface[%{public}s]", iface.c_str());
@@ -323,6 +361,16 @@ int32_t NetsysController::SetInterfaceUp(const std::string &iface)
     }
     // LCOV_EXCL_STOP
     return netsysService_->SetInterfaceUp(iface);
+}
+
+int32_t NetsysController::ForceSetUp(const std::string &iface)
+{
+    NETMGR_LOG_I("Force set interface up: iface[%{public}s]", iface.c_str());
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->ForceSetUp(iface);
 }
 
 void NetsysController::ClearInterfaceAddrs(const std::string &ifName)
@@ -1161,6 +1209,18 @@ int32_t NetsysController::GetUidStats(uint64_t &stats, uint32_t type, uint32_t u
     return netsysService_->GetUidStats(stats, static_cast<uint32_t>(type), uid);
 }
 
+int32_t NetsysController::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                                uint32_t uid)
+{
+    // LCOV_EXCL_START This will never happen.
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // LCOV_EXCL_STOP
+    return netsysService_->GetUidStatsByBearType(stats, static_cast<uint32_t>(type), uid);
+}
+
 int32_t NetsysController::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     // LCOV_EXCL_START This will never happen.
@@ -1943,6 +2003,16 @@ int32_t NetsysController::GetSystemNetPortStates(NetPortStatesInfo &netPortState
     // LCOV_EXCL_STOP
     return netsysService_->GetSystemNetPortStates(netPortStatesInfo);
 }
+
+int32_t NetsysController::SetNetworkWaterMark(int32_t mark)
+{
+    NETMGR_LOG_D("SetNetworkWaterMark mark=%{public}d", mark);
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("netsysService_ is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysService_->SetNetworkWaterMark(mark);
+}
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 sptr<NetsysNative::NfqCtx> NetsysController::NfqOpen()
 {
@@ -2061,7 +2131,7 @@ int32_t NetsysController::NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> &ctx,
 }
 
 int32_t NetsysController::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx,
-    const sptr<NetsysNative::NfqQueue> &qh, uint32_t packetId, int32_t verdict, uint32_t mark)
+    const sptr<NetsysNative::NfqQueue> &qh, uint32_t packetId, uint32_t verdict, uint32_t mark)
 {
     if (qh == nullptr || ctx == nullptr) {
         NETMGR_LOG_E("NfqPktVerdictMark qh or ctx is nullptr");
@@ -2074,5 +2144,48 @@ int32_t NetsysController::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx,
     return netsysService_->NfqPktVerdictMark(ctx, qh, packetId, verdict, mark);
 }
 #endif
+
+int32_t NetsysController::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                           int32_t &fd)
+{
+    // netsysService_ 为空时直接返回，出参先置哨兵值，避免调用方拿到未初始化值。
+    tproxyId = -1;
+    fd = -1;
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketOpen netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    // 监听 socket 按族单建（family 由 ext 侧按首条 UDP 规则的 dstIp 声明，族非法由 base 拒绝）
+    NETMGR_LOG_I("TproxySocketOpen, port=%{public}u family=%{public}u", port, family);
+    return netsysService_->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysController::TproxySocketClose(int32_t tproxyId)
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketClose netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    NETMGR_LOG_I("TproxySocketClose, id=%{public}d", tproxyId);
+    return netsysService_->TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysController::TproxySocketCloseAll()
+{
+    if (netsysService_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketCloseAll netsysService is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    NETMGR_LOG_I("TproxySocketCloseAll");
+    return netsysService_->TproxySocketCloseAll();
+}
+
+uint64_t NetsysController::GetTproxyBackendGeneration() const
+{
+    if (netsysService_ == nullptr) {
+        return 0;
+    }
+    return netsysService_->GetTproxyBackendGeneration();
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

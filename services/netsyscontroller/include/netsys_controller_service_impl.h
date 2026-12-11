@@ -16,6 +16,11 @@
 #ifndef NETSYS_CONTROLLER_SERVICE_IMPL_H
 #define NETSYS_CONTROLLER_SERVICE_IMPL_H
 
+#include <mutex>
+#include <set>
+#include <string>
+
+#include "ffrt.h"
 #include "i_netsys_controller_service.h"
 #include "mock_netsys_native_client.h"
 #include "netsys_native_client.h"
@@ -150,6 +155,43 @@ public:
      * @return Return the result of this action
      */
     int32_t SetInterfaceUp(const std::string &iface) override;
+
+    /**
+     * Query the admin state and link state of all interfaces
+     */
+    int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList) override;
+
+    /**
+     * Mark the given interface as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t MarkAdminDown(const std::string &iface) override;
+
+    /**
+     * Clear the administrative down flag of the given interface
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ClearAdminDown(const std::string &iface) override;
+
+    /**
+     * Check whether the given interface is marked as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return true if administratively down, false otherwise
+     */
+    bool IsAdminDown(const std::string &iface) override;
+
+    /**
+     * Turn on the device bypassing the admin-down guard; EDM recovery use only.
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ForceSetUp(const std::string &iface) override;
 
     /**
      * Clear the network interface ip address
@@ -716,6 +758,17 @@ public:
     int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid) override;
 
     /**
+     * Get uid traffic by bearer type
+     *
+     * @param stats stats indexed by bearer type
+     * @param type type
+     * @param uid uid
+     * @return returns the traffic of the uid indexed by bearer type
+     */
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                  uint32_t uid) override;
+
+    /**
      * Get Iface traffic
      *
      * @param stats stats
@@ -859,6 +912,7 @@ public:
                                int32_t &ownerUid) override;
 
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo) override;
+    int32_t SetNetworkWaterMark(int32_t mark) override;
     /**
      * Register Dns Result Callback Listener.
      *
@@ -1072,15 +1126,23 @@ public:
     int32_t NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &q,
         uint32_t mask, uint32_t flag) override;
     int32_t NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &qh,
-        uint32_t packetId, int32_t verdict, uint32_t mark) override;
+        uint32_t packetId, uint32_t verdict, uint32_t mark) override;
 #endif
     int32_t SetInternetAccessByIpForWifiShare(
         const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName) override;
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd) override;
+    int32_t TproxySocketClose(int32_t tproxyId) override;
+    int32_t TproxySocketCloseAll() override;
+    uint64_t GetTproxyBackendGeneration() const override;
 private:
+    int32_t DoSetInterfaceUp(const std::string &iface, bool skipGuard);
     MockNetsysNativeClient mockNetsysClient_;
     std::shared_ptr<NetsysNativeClient> netsysClient_;
+    ffrt::mutex adminMutex_;
+    std::set<std::string> adminDownMap_;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

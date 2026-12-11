@@ -29,7 +29,6 @@
 #include "dns_resolv_listen.h"
 
 namespace OHOS::nmd {
-const std::string PUBLIC_DNS_SERVER = "persist.sys.netsysnative_dns_servers_backup";
 using namespace NetManagerStandard;
 using namespace testing::ext;
 

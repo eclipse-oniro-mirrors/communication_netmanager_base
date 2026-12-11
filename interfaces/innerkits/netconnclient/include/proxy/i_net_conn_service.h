@@ -31,6 +31,7 @@
 
 #include "net_conn_constants.h"
 #include "net_conn_info.h"
+#include "net_interface_admin_status.h"
 #include "net_interface_config.h"
 #include "net_link_info.h"
 #include "net_specifier.h"
@@ -93,6 +94,10 @@ public:
     virtual int32_t SetNetInterfaceIpAddress(const std::string &iface, const std::string &ipAddress) = 0;
     virtual int32_t SetInterfaceUp(const std::string &iface) = 0;
     virtual int32_t SetInterfaceDown(const std::string &iface) = 0;
+    virtual int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
     virtual int32_t AddNetworkRoute(int32_t netId, const std::string &ifName,
                                     const std::string &destination, const std::string &nextHop) = 0;
     virtual int32_t RemoveNetworkRoute(int32_t netId, const std::string &ifName,

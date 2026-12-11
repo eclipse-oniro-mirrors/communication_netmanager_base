@@ -167,13 +167,13 @@ int32_t MockNetsysNativeClient::NetworkRemoveRoute(int32_t netId, const std::str
 int32_t MockNetsysNativeClient::SetInterfaceDown(const std::string &iface)
 {
     NETMGR_LOG_I("Set interface down: iface[%{public}s]", iface.c_str());
-    return 0;
+    return mockSetInterfaceDownRet_;
 }
 
 int32_t MockNetsysNativeClient::SetInterfaceUp(const std::string &iface)
 {
     NETMGR_LOG_I("Set interface up: iface[%{public}s]", iface.c_str());
-    return 0;
+    return mockSetInterfaceUpRet_;
 }
 
 void MockNetsysNativeClient::ClearInterfaceAddrs(const std::string &ifName)
@@ -460,6 +460,15 @@ std::vector<std::string> MockNetsysNativeClient::InterfaceGetList()
         ifList.push_back(ptr->d_name);
     }
     return ifList;
+}
+
+int32_t MockNetsysNativeClient::GetInterfaceConfig(OHOS::nmd::InterfaceConfigurationParcel &cfg)
+{
+    NETMGR_LOG_D("Get interface config: iface[%{public}s]", cfg.ifName.c_str());
+    if (mockGetInterfaceConfigRet_ == NETMANAGER_SUCCESS && cfg.flags.empty()) {
+        cfg.flags = {"up", "broadcast", "multicast"};
+    }
+    return mockGetInterfaceConfigRet_;
 }
 
 std::vector<std::string> MockNetsysNativeClient::UidGetList()

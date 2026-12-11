@@ -117,6 +117,8 @@ public:
     int32_t SetDpaCellularSharingTraffic(NetworkDpaTrafficReport &traffic) override;
     int32_t GetTotalStats(uint64_t &stats, uint32_t type) override;
     int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid) override;
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                  uint32_t uid) override;
     int32_t GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName) override;
     int32_t GetAllStatsInfo(std::vector<OHOS::NetManagerStandard::NetStatsInfo> &stats) override;
     int32_t DeleteStatsInfo(uint32_t uid) override;
@@ -201,8 +203,13 @@ public:
     int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo,
                                int32_t &ownerUid) override;
     int32_t GetSystemNetPortStates(NetManagerStandard::NetPortStatesInfo &netPortStatesInfo) override;
+    int32_t SetNetworkWaterMark(int32_t mark) override;
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd) override;
+    int32_t TproxySocketClose(int32_t tproxyId) override;
+    int32_t TproxySocketCloseAll() override;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NfqCtx> NfqOpen() override;
     int32_t NfqClose(sptr<NfqCtx> &ctx) override;
@@ -214,7 +221,7 @@ public:
     int32_t NfqQueueSetMaxLen(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &q, uint32_t maxLen) override;
     int32_t NfqQueueSetFlag(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &q, uint32_t mask, uint32_t flag) override;
     int32_t NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &qh, uint32_t packetId,
-        int32_t verdict, uint32_t mark) override;
+        uint32_t verdict, uint32_t mark) override;
 #endif
 private:
     int32_t DealBandwidth(uint32_t uid, uint32_t code);

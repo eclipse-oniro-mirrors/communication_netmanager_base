@@ -24,6 +24,7 @@
 #include "securec.h"
 #include "netnative_log_wrapper.h"
 #include "net_stats_constants.h"
+#include "net_all_capabilities.h"
 
 namespace OHOS::NetManagerStandard {
 namespace {
@@ -40,6 +41,8 @@ constexpr const char *WIFI_IFACE = "wlan0";
 constexpr const char *WIFI_IFACE_1 = "wlan1";
 constexpr const char *ETH_IFACE_0 = "eth0";
 constexpr const char *ETH_IFACE_1 = "eth1";
+constexpr uint32_t BEAR_TYPE_CELLULAR = NetBearType::BEARER_CELLULAR;
+constexpr uint32_t BEAR_TYPE_WIFI = NetBearType::BEARER_WIFI;
 std::set<std::string> IFACE_NAME_SET { CELLULAR_IFACE, CELLULAR_IFACE_1, CELLULAR_IFACE_2, CELLULAR_IFACE_3,
     VIRNIC_IFACE, WIFI_IFACE, WIFI_IFACE_1, ETH_IFACE_0, ETH_IFACE_1,
     VIRNIC_IFACE_4, VIRNIC_IFACE_5, VIRNIC_IFACE_6, VIRNIC_IFACE_7 };
@@ -123,6 +126,53 @@ int32_t NetsysBpfStats::GetUidStats(uint64_t &stats, StatsType statsType, uint32
         return STATS_ERR_READ_BPF_FAIL;
     }
     return GetNumberFromStatsValue(stats, statsType, uidStats);
+}
+
+int32_t NetsysBpfStats::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, StatsType statsType,
+                                              uint32_t uid)
+{
+    stats.clear();
+    stats[BEAR_TYPE_CELLULAR] = 0;
+    stats[BEAR_TYPE_WIFI] = 0;
+
+    BpfMapper<stats_key, stats_value> uidIfaceStatsMap(APP_UID_IF_STATS_MAP_PATH, BPF_F_RDONLY);
+    if (!uidIfaceStatsMap.IsValid()) {
+        return STATS_ERR_INVALID_GET_BPF_MAP;
+    }
+
+    char if_name[IFNAME_SIZE] = {0};
+    auto keys = uidIfaceStatsMap.GetAllKeys();
+    for (const auto &k : keys) {
+        if (k.uId != uid) {
+            continue;
+        }
+        stats_value v = {};
+        if (uidIfaceStatsMap.Read(k, v) < 0) {
+            NETNATIVE_LOGE("Read uidIfaceStatsMap err");
+            continue;
+        }
+        if (memset_s(if_name, sizeof(if_name), 0, sizeof(if_name)) != EOK) {
+            return STATS_ERR_READ_BPF_FAIL;
+        }
+
+        char *pName = if_indextoname(k.ifIndex, if_name);
+        if (pName == nullptr) {
+            continue;
+        }
+        uint64_t value = 0;
+        int32_t ret = GetNumberFromStatsValue(value, statsType, v);
+        if (ret != NETSYS_SUCCESS) {
+            return ret;
+        }
+        std::string ifaceName = pName;
+        if (ifaceName == CELLULAR_IFACE || ifaceName == CELLULAR_IFACE_1 || ifaceName == CELLULAR_IFACE_2 ||
+            ifaceName == CELLULAR_IFACE_3) {
+            stats[BEAR_TYPE_CELLULAR] += value;
+        } else if (ifaceName == WIFI_IFACE || ifaceName == WIFI_IFACE_1) {
+            stats[BEAR_TYPE_WIFI] += value;
+        }
+    }
+    return NETSYS_SUCCESS;
 }
 
 int32_t NetsysBpfStats::GetAllSimStatsInfo(std::vector<OHOS::NetManagerStandard::NetStatsInfo> &stats)

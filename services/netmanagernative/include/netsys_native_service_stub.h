@@ -50,6 +50,7 @@ private:
     std::map<uint32_t, ServiceInterface> opToInterfaceMap_;
     void InitNetInfoOpToInterfaceMap();
     void InitNetInfoOpToInterfaceMapPart2();
+    void InitStatsQueryOpToInterfaceMap();
     void InitBandwidthOpToInterfaceMap();
     void InitBandwidthOpToInterfaceMapExt();
     void InitFirewallOpToInterfaceMap();
@@ -67,6 +68,7 @@ private:
     void InitStaticArpToInterfaceMap();
     void InitStaticIpv6ToInterfaceMap();
     void InitNetStatsInterfaceMap();
+    void InitTproxyInterfaceMap();
 #ifdef FEATURE_ENTERPRISE_ROUTE_CUSTOM
     void InitEnterpriseMap();
 #endif
@@ -144,6 +146,7 @@ private:
     int32_t CmdGetNetworkSharingTraffic(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetTotalStats(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetUidStats(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdGetUidStatsByBearType(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetIfaceStats(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetAllSimStatsInfo(MessageParcel &data, MessageParcel &reply);
     int32_t CmdDeleteSimStatsInfo(MessageParcel &data, MessageParcel &reply);
@@ -220,8 +223,13 @@ private:
     int32_t CmdAddVlanIp(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetConnectOwnerUid(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetSystemNetPortStates(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply);
     int32_t CmdSetIpv6UidBlackList(MessageParcel &data, MessageParcel &reply);
     int32_t CmdSetPresetDomains(MessageParcel &data, MessageParcel &reply);
+
+    int32_t CmdTproxySocketOpen(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdTproxySocketClose(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdTproxySocketCloseAll(MessageParcel &data, MessageParcel &reply);
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     int32_t CmdNfqOpen(MessageParcel &data, MessageParcel &reply);

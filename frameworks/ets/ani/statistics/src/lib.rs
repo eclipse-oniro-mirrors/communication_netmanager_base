@@ -31,6 +31,8 @@ ani_constructor! {
         "getIfaceTxBytesSync" : statistics::get_iface_tx_bytes,
         "getUidRxBytesSync" : statistics::get_uid_rx_bytes,
         "getUidTxBytesSync" : statistics::get_uid_tx_bytes,
+        "getUidRxBytesByBearTypeSync": statistics::get_uid_rx_bytes_by_bear_type,
+        "getUidTxBytesByBearTypeSync": statistics::get_uid_tx_bytes_by_bear_type,
         "getSockfdRxBytesSync" : statistics::get_sockfd_rx_bytes,
         "getSockfdTxBytesSync" : statistics::get_sockfd_tx_bytes,
         "onNetStatsChangeSync": register::on_net_states_change,

@@ -39,6 +39,25 @@ ohos_unittest("net_conn_manager_test") {
     "network_test.cpp",
   ]
 
+  # Keep the existing test binary linked to the production NetsysController.
+  # The wrappers are enabled only by the VPN update fixture in network_test.cpp;
+  # all existing tests continue to call the real controller implementation.
+  netsys_controller_mangled = "_ZN4OHOS18NetManagerStandard16NetsysController"
+  libcxx_string_mangled =
+      "NSt3__h12basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE"
+  resolver_prefix = "RKNSt3__h6vectorINS2_12basic_stringIc"
+  resolver_suffix = "NS2_11char_traitsIcEENS2_9allocatorIcEEEENS7_IS9_EEEESD_"
+  wrap_netsys_controller = "-Wl,--wrap=${netsys_controller_mangled}"
+  ldflags = [
+    "${wrap_netsys_controller}15NetworkAddRouteEiRK${libcxx_string_mangled}SA_SA_b",
+    "${wrap_netsys_controller}18NetworkRemoveRouteEiRK${libcxx_string_mangled}SA_SA_b",
+    "${wrap_netsys_controller}19AddInterfaceAddressERK${libcxx_string_mangled}SA_i",
+    "${wrap_netsys_controller}19DelInterfaceAddressERK${libcxx_string_mangled}SA_i",
+    "${wrap_netsys_controller}15SetInterfaceMtuERK${libcxx_string_mangled}i",
+    "${wrap_netsys_controller}17SetResolverConfigEtth${resolver_prefix}${resolver_suffix}",
+    "${wrap_netsys_controller}24SetUserDefinedServerFlagEtb",
+  ]
+
   include_dirs = [
     "$INNERKITS_ROOT/include",
     "$INNERKITS_ROOT/netconnclient/include",
@@ -65,7 +84,7 @@ ohos_unittest("net_conn_manager_test") {
     "$NETCONNMANAGER_SOURCE_DIR:net_conn_manager_static",
     "$NETMANAGER_BASE_ROOT/interfaces/kits/c/netconnclient:net_connection",
     "$NETMANAGER_BASE_ROOT/utils:net_manager_common",
-    "$NETMANAGER_BASE_ROOT/utils/net_http_client:net_http_client",
+    "$NETMANAGER_BASE_ROOT/utils/net_http_client",
     "$NETSYSCONTROLLER_ROOT_DIR:netsys_controller",
   ]
 

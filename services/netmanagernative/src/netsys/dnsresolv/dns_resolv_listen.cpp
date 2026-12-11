@@ -32,7 +32,6 @@
 #include "dns_resolv_listen.h"
 #include "epoller.h"
 #include "fwmark_client.h"
-#include "parameters.h"
 
 namespace OHOS::nmd {
 static constexpr const uint32_t MAX_LISTEN_NUM = 1024;
@@ -41,7 +40,9 @@ static constexpr const uint32_t DNS_QUERY_ABNORMAL_SIZE =
 sizeof(int32_t) + sizeof(int32_t) + sizeof(DnsProcessInfoExt) + sizeof(int32_t) + sizeof(int8_t);
 static constexpr const uint32_t DNS_POST_QUERY_PARAM_SIZE =
     sizeof(uint32_t) + sizeof(int32_t) + sizeof(uint32_t) + sizeof(int32_t) + sizeof(QueryParam);
-const std::string PUBLIC_DNS_SERVER = "persist.sys.netsysnative_dns_servers_backup";
+ /* PUBLIC_DNS_SERVER moved to dns_param_cache.h: the firewall
+  * authorization face (GetAuthorizedDnsServers) reads the same parameter
+  * and the two must never drift apart. */
 using namespace NetManagerStandard;
 static constexpr int32_t DNS_REPLACE_NUM = 2;
 
@@ -127,7 +128,11 @@ private:
 void DnsResolvListenInternal::AddPublicDnsServers(ResolvConfig &sendData, size_t serverSize)
 {
     size_t limit = (serverSize > MAX_SERVER_NUM) ? MAX_SERVER_NUM : serverSize;
-    std::string publicDnsServer = OHOS::system::GetParameter(PUBLIC_DNS_SERVER, "");
+    /* Single read point: DnsParamCache::GetPublicDnsBackupServer — the
+     * firewall authorization face (GetAuthorizedDnsServers) reads the SAME
+     * parameter; a local GetParameter here is how the two faces drifted
+     * apart before. */
+    std::string publicDnsServer = DnsParamCache::GetInstance().GetPublicDnsBackupServer();
     size_t i = 0;
     for (; i < limit; i++) {
         if (strcmp(sendData.nameservers[i], publicDnsServer.c_str()) == 0) {
@@ -148,7 +153,8 @@ void DnsResolvListenInternal::AddPublicDnsServers(ResolvConfig &sendData, size_t
 
 void DnsResolvListenInternal::AddPublicDnsServersExt(ResolvConfigExt &sendData, size_t serverSize)
 {
-    std::string publicDnsServer = OHOS::system::GetParameter(PUBLIC_DNS_SERVER, "");
+    /* Single read point — see AddPublicDnsServers above. */
+    std::string publicDnsServer = DnsParamCache::GetInstance().GetPublicDnsBackupServer();
     size_t i = 0;
     for (; i < serverSize; i++) {
         if (strcmp(sendData.nameservers[i], publicDnsServer.c_str()) == 0) {
@@ -200,17 +206,16 @@ void DnsResolvListenInternal::ProcGetConfigCommand(int clientSockFd, uint16_t ne
     uint8_t retryCount = DEFAULT_RETRY;
     bool isUserDefinedDnsServer = false;
 
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-#endif
-
+    /* Both branches key the RULE_DNS substitution on this request's uid —
+     * no cross-request state. netId == 0 keeps the historical VPN-first
+     * shape; an explicit netId resolves that network's base chain. */
     int status;
-    if (DnsParamCache::GetInstance().IsVpnOpen() && netId == 0) {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), uid, servers, domains,
-                                                                baseTimeoutMsec, retryCount);
+    if (netId == 0) {
+        status = DnsParamCache::GetInstance().GetResolverConfig(netId, uid, servers, domains, baseTimeoutMsec,
+                                                                retryCount);
     } else {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), servers, domains,
-                                                                baseTimeoutMsec, retryCount);
+        status = DnsParamCache::GetInstance().GetResolverConfigForApp(netId, uid, servers, domains, baseTimeoutMsec,
+                                                                      retryCount);
     }
     DNS_CONFIG_PRINT("GetResolverConfig status: %{public}d", status);
     if (status < 0) {
@@ -250,17 +255,14 @@ void DnsResolvListenInternal::ProcGetConfigCommandExt(int clientSockFd, uint16_t
     uint8_t retryCount = DEFAULT_RETRY;
     bool isUserDefinedDnsServer = false;
 
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-#endif
-
+    /* Same explicit-uid contract as ProcGetConfigCommand above. */
     int status;
-    if (DnsParamCache::GetInstance().IsVpnOpen() && netId == 0) {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), uid, servers, domains,
-                                                                baseTimeoutMsec, retryCount);
+    if (netId == 0) {
+        status = DnsParamCache::GetInstance().GetResolverConfig(netId, uid, servers, domains, baseTimeoutMsec,
+                                                                retryCount);
     } else {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), servers, domains,
-                                                                baseTimeoutMsec, retryCount);
+        status = DnsParamCache::GetInstance().GetResolverConfigForApp(netId, uid, servers, domains, baseTimeoutMsec,
+                                                                      retryCount);
     }
     DNS_CONFIG_PRINT("GetResolverConfig status: %{public}d", status);
     if (status < 0) {
@@ -292,9 +294,6 @@ void DnsResolvListenInternal::ProcGetConfigCommandExt(int clientSockFd, uint16_t
 void DnsResolvListenInternal::ProcGetCacheCommand(const std::string &name, int clientSockFd, uint16_t netId,
                                                   uint32_t uid)
 {
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-#endif
     auto cacheRes = DnsParamCache::GetInstance().GetDnsCache(netId, uid, name);
 
     uint32_t resNum = std::min<uint32_t>(MAX_RESULTS, static_cast<uint32_t>(cacheRes.size()));
@@ -324,11 +323,6 @@ void DnsResolvListenInternal::ProcGetCacheCommand(const std::string &name, int c
 void DnsResolvListenInternal::ProcSetCacheCommand(const std::string &name, uint16_t netId, uint32_t uid,
                                                   AddrInfoWithTtl addrInfo[MAX_RESULTS], uint32_t resNum)
 {
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-
-#endif
-
     std::sort(addrInfo, addrInfo + resNum, [](const AddrInfoWithTtl &a, const AddrInfoWithTtl &b) {
         return a.ttl > b.ttl;
     });

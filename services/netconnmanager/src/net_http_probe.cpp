@@ -29,6 +29,7 @@
 #include "net_mgr_log_wrapper.h"
 #include "net_proxy_userinfo.h"
 #include "netmanager_base_common_utils.h"
+#include "portal_capability.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -122,13 +123,17 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
         return false;
     }
     NetHttp::HttpResponse response = NetHttp::NetHttpClient::GetInstance().Execute(request);
+    PortalCapability capability;
+    ParsePortalCapability(response.body, capability);
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
-    result = NetHttpProbeResult(checkedCode, redirectUrl);
+    result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     NETMGR_LOG_I("Recv net[%{public}d] probe response, code:[%{public}d], raw code:[%{public}d], cost:[%{public}lld]",
                  netId_, result.GetCode(),
                  response.IsTransportSuccess() ? response.responseCode : 0,
                  static_cast<long long>(response.totalCostMs));
+    NETMGR_LOG_D("Recv net[%{public}d] probe capability, support:[%{public}d], maxDevices:[%{public}d]",
+                 netId_, capability.multiDeviceNoAuth, capability.maxDevicesPerAccount);
     return true;
 }
 
@@ -242,6 +247,9 @@ bool NetHttpProbe::BuildHttpRequest(ProbeType type, const std::string &url, NetH
     request.headers["Connection"] = "close";
     request.headers["User-Agent"] = DEFAULT_USER_AGENT;
     request.headers["Accept-Encoding"] = "gzip";
+    /* 多设备无感认证能力协商：携带快连请求头声明能力协商，门户拦截页据此返回能力 JSON；
+     * 已认证网络门户不会按快连协议应答（协议约定），无常态误判 portal 风险 */
+    request.headers[PORTAL_FAST_AUTH_HEADER] = PORTAL_FAST_AUTH_VALUE;
     /* one-shot probe request, never reuse the connection */
     request.forbidReuse = true;
     /* connection timeout time */

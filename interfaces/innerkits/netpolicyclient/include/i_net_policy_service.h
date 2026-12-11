@@ -251,6 +251,26 @@ public:
      */
     virtual int32_t GetSelfNetworkAccessPolicy(NetAccessPolicy& policy) = 0;
 
+    /**
+     * Set the network access policy by the calling application itself.
+     * The policy takes effect overlaid with the user-set policy, is kept in
+     * memory only, and becomes invalid after the calling application's process exits.
+     *
+     * @param policy The network access policy set by the calling application, {@link NetAccessPolicy}.
+     * @param token A remote object used by the service to watch the caller's process death.
+     * @return Returns 0 success. Otherwise fail, {@link NetPolicyResultCode}.
+     */
+    virtual int32_t SetAppNetAccessPolicy(NetAccessPolicy policy, const sptr<IRemoteObject> &token) = 0;
+
+    /**
+     * Query the currently effective network access policy (user policy AND app self-set policy)
+     * of the calling application.
+     *
+     * @param policy The effective network access policy of application, {@link NetAccessPolicy}.
+     * @return Returns 0 success. Otherwise fail, {@link NetPolicyResultCode}.
+     */
+    virtual int32_t GetAppNetAccessPolicy(NetAccessPolicy& policy) = 0;
+
     virtual int32_t NotifyNetAccessPolicyDiag(uint32_t uid) = 0;
 
     /**

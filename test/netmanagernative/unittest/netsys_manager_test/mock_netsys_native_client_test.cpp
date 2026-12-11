@@ -108,7 +108,6 @@ HWTEST_F(MockNetsysNativeClientTest, MockNetsysNativeClientBranchTest002, TestSi
     nativeClient_.RegisterMockApi();
 
     int32_t netId = 0;
-    std::string iface = "";
     std::vector<std::string> testInput = {};
     int32_t ret = nativeClient_.SetResolverConfig(netId, 0, 0, testInput, testInput);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
@@ -124,20 +123,30 @@ HWTEST_F(MockNetsysNativeClientTest, MockNetsysNativeClientBranchTest002, TestSi
     ret = nativeClient_.DestroyNetworkCache(netId);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 
-    ret = nativeClient_.GetCellularRxBytes();
-    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    // Byte-counter APIs below return int64_t traffic counters, not error codes; negative means
+    // failure. Keep counters in int64_t: cumulative traffic on long-running devices exceeds 2^31
+    // and truncation into int32_t turns values negative (observed -343530255, real ≈ 8.25e9).
+    // Assertions only check "not failed" (>= 0); exact values depend on device traffic and test
+    // sentinel files, so no equality/nonzero checks that would break on other devices.
+    int64_t cellularRxBytes = nativeClient_.GetCellularRxBytes();
+    EXPECT_GE(cellularRxBytes, 0);
 
-    ret = nativeClient_.GetCellularTxBytes();
-    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    int64_t cellularTxBytes = nativeClient_.GetCellularTxBytes();
+    EXPECT_GE(cellularTxBytes, 0);
 
-    ret = nativeClient_.GetAllBytes(iface);
-    EXPECT_NE(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    // GetAllBytes with a valid statistics filename ("rx_bytes", same as the mock's internal
+    // NET_STATS_FILE_RX_BYTES) sums /sys/class/net/<iface>/statistics/rx_bytes over non-lo
+    // interfaces; the result is a non-negative counter (0 when only lo exists). The legacy
+    // empty-filename probe summed per-interface read errors (-1 per iface, e.g. -46 on a
+    // 46-interface device) and only passed on devices with at least one non-lo interface.
+    int64_t allBytes = nativeClient_.GetAllBytes("rx_bytes");
+    EXPECT_GE(allBytes, 0);
 
-    ret = nativeClient_.GetAllRxBytes();
-    EXPECT_GE(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    int64_t allRxBytes = nativeClient_.GetAllRxBytes();
+    EXPECT_GE(allRxBytes, 0);
 
-    ret = nativeClient_.GetAllTxBytes();
-    EXPECT_GE(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    int64_t allTxBytes = nativeClient_.GetAllTxBytes();
+    EXPECT_GE(allTxBytes, 0);
 }
 
 HWTEST_F(MockNetsysNativeClientTest, MockNetsysNativeClientBranchTest003, TestSize.Level1)

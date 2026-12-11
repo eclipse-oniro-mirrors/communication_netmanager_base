@@ -19,6 +19,7 @@
 #include <thread>
 
 #include <gtest/gtest.h>
+#include <gmock/gmock.h>
 
 #include "iservice_registry.h"
 
@@ -803,5 +804,87 @@ HWTEST_F(UtNetPolicyClient, GetSelfNetworkAccessPolicy002, TestSize.Level1)
               << " allowCellular:" << policy.allowCellular << std::endl;
     ASSERT_EQ(result, NETMANAGER_SUCCESS);
 }
+
+/**
+ * @tc.number: NetPolicyClient_SetAppNetAccessPolicy_Success
+ * @tc.name: SetAppNetAccessPolicy001
+ * @tc.desc: Test NetPolicyClient SetAppNetAccessPolicy returns the success code from the service.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtNetPolicyClient, NetPolicyClient_SetAppNetAccessPolicy_Success, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockService_, SetAppNetAccessPolicy(testing::_, testing::_))
+        .WillOnce(testing::Return(NETMANAGER_SUCCESS));
+
+    NetAccessPolicy policy;
+    policy.allowWiFi = false;
+    policy.allowCellular = false;
+    int32_t result = g_netPolicyClient->SetAppNetAccessPolicy(policy);
+    std::cout << "NetPolicyClient SetAppNetAccessPolicy ret:" << result << std::endl;
+    ASSERT_EQ(result, NETMANAGER_SUCCESS);
+}
+
+/**
+ * @tc.number: NetPolicyClient_SetAppNetAccessPolicy_Error
+ * @tc.name: SetAppNetAccessPolicy002
+ * @tc.desc: Test NetPolicyClient SetAppNetAccessPolicy passes through the service error code.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtNetPolicyClient, NetPolicyClient_SetAppNetAccessPolicy_Error, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockService_, SetAppNetAccessPolicy(testing::_, testing::_))
+        .WillOnce(testing::Return(NETMANAGER_ERR_INTERNAL));
+
+    NetAccessPolicy policy;
+    policy.allowWiFi = true;
+    policy.allowCellular = true;
+    int32_t result = g_netPolicyClient->SetAppNetAccessPolicy(policy);
+    std::cout << "NetPolicyClient SetAppNetAccessPolicy ret:" << result << std::endl;
+    ASSERT_EQ(result, NETMANAGER_ERR_INTERNAL);
+}
+
+/**
+ * @tc.number: NetPolicyClient_GetAppNetAccessPolicy_Success
+ * @tc.name: GetAppNetAccessPolicy001
+ * @tc.desc: Test NetPolicyClient GetAppNetAccessPolicy returns the policy filled by the service.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtNetPolicyClient, NetPolicyClient_GetAppNetAccessPolicy_Success, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    NetAccessPolicy expected;
+    expected.allowWiFi = true;
+    expected.allowCellular = false;
+    EXPECT_CALL(*mockService_, GetAppNetAccessPolicy(testing::_))
+        .WillOnce(testing::DoAll(testing::SetArgReferee<0>(expected), testing::Return(NETMANAGER_SUCCESS)));
+
+    NetAccessPolicy policy;
+    int32_t result = g_netPolicyClient->GetAppNetAccessPolicy(policy);
+    std::cout << "NetPolicyClient GetAppNetAccessPolicy ret:" << result << std::endl;
+    ASSERT_EQ(result, NETMANAGER_SUCCESS);
+    EXPECT_TRUE(policy.allowWiFi);
+    EXPECT_FALSE(policy.allowCellular);
+}
+
+/**
+ * @tc.number: NetPolicyClient_GetAppNetAccessPolicy_Error
+ * @tc.name: GetAppNetAccessPolicy002
+ * @tc.desc: Test NetPolicyClient GetAppNetAccessPolicy passes through the service error code.
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtNetPolicyClient, NetPolicyClient_GetAppNetAccessPolicy_Error, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockService_, GetAppNetAccessPolicy(testing::_))
+        .WillOnce(testing::Return(NETMANAGER_ERR_INTERNAL));
+
+    NetAccessPolicy policy;
+    int32_t result = g_netPolicyClient->GetAppNetAccessPolicy(policy);
+    std::cout << "NetPolicyClient GetAppNetAccessPolicy ret:" << result << std::endl;
+    ASSERT_EQ(result, NETMANAGER_ERR_INTERNAL);
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS

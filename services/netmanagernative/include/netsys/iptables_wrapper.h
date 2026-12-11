@@ -16,12 +16,15 @@
 #ifndef NETMANAGER_BASE_IPTABLES_WRAPPER_H
 #define NETMANAGER_BASE_IPTABLES_WRAPPER_H
 
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <vector>
 
 #include "singleton.h"
 #include "ffrt.h"
@@ -36,7 +39,7 @@ enum IpType {
 class IptablesWrapper : public std::enable_shared_from_this<IptablesWrapper> {
 public:
     IptablesWrapper();
-    ~IptablesWrapper();
+    virtual ~IptablesWrapper();
     static std::shared_ptr<IptablesWrapper> &GetInstance()
     {
         static std::shared_ptr<IptablesWrapper> instance = std::make_shared<IptablesWrapper>();
@@ -49,6 +52,26 @@ public:
      * @return NETMANAGER_SUCCESS suceess or NETMANAGER_ERROR failed
      */
     int32_t RunCommand(const IpType &ipType, const std::string &command);
+
+    /**
+     * @brief submit a task to the serial iptables queue, asynchronous, no wait
+     *
+     * @param task task to run on the iptables serial queue
+     * @return NETMANAGER_SUCCESS suceess or NETMANAGER_ERROR failed
+     */
+    virtual int32_t SubmitTask(const std::function<void()> &task);
+
+    /**
+     * @brief run iptables command synchronously on the calling thread
+     *
+     * Intended to be called inside a SubmitTask callback: RunCommand/RunCommandForRes submit to the
+     * same serial queue again, which can deadlock when called from inside a queued task.
+     *
+     * @param ipType ipv4 or ipv6
+     * @param command iptables command
+     * @return NETMANAGER_SUCCESS suceess or NETMANAGER_ERROR failed
+     */
+    virtual int32_t RunCommandSync(const IpType &ipType, const std::string &command);
 
     /**
      * @param ipType ipv4 or ipv6
@@ -67,6 +90,18 @@ public:
     std::string RunCommandForRes(const IpType &ipType, const std::string &command);
 
     /**
+     * @brief run iptables command for result synchronously on the calling thread
+     *
+     * Intended to be called inside a SubmitTask callback: RunCommandForRes waits on the same serial
+     * queue, which can deadlock when called from inside a queued task.
+     *
+     * @param ipType ipv4 or ipv6
+     * @param command iptables command
+     * @return command output
+     */
+    virtual std::string RunCommandForResSync(const IpType &ipType, const std::string &command);
+
+    /**
      * @brief run mutiple iptables commands.
      *
      * @param ipType ipv4 or ipv6.
@@ -77,9 +112,19 @@ public:
     
     int32_t RunRestoreCommands(const IpType &ipType, const std::string &command);
 
+    /**
+     * @brief 最近一次 RunCommandForRes 中 iptables 子进程的退出码。
+     *        0 表示命令执行成功；非 0 表示执行失败（此前该失败被吞掉）。
+     */
+    int32_t GetLastRunExitCode() const
+    {
+        return lastRunExitCode_.load();
+    }
+
 private:
-    void ExecuteCommand(const std::string &command);
+    int32_t ExecuteCommand(const std::string &command);
     void ExecuteCommandForRes(const std::string &command);
+    void ExecuteCommandForResWithOutput(const std::string &command, std::string &out);
     void ExecuteCommandForTraffic(const std::string &command);
     void ExecuteRestoreCommand(const std::string &restoreCmd, const std::string &command);
 private:
@@ -88,6 +133,7 @@ private:
     bool isRunningFlag_ = false;
     bool isIptablesSystemAccess_ = false;
     bool isIp6tablesSystemAccess_ = false;
+    std::atomic<int32_t> lastRunExitCode_ { 0 };
     std::string result_;
     std::string resultTraffic_;
     std::thread iptablesWrapperThread_;

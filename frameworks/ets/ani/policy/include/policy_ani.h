@@ -43,7 +43,8 @@ int32_t GetNetworkAccessPolicyByUid(int32_t uid, NetworkAccessPolicyAni &result)
 int32_t GetAllNetworkAccessPolicies(rust::Vec<UidNetworkPolicyAni> &result);
 int32_t GetSelfNetworkAccessPolicy(NetAccessPolicyAni &result);
 int32_t ShowAppNetPolicySettings(AniEnv **env, AniObject *context);
-
+void SetAppNetAccessPolicy(NetAccessPolicyAni policy, int32_t &ret);
+NetAccessPolicyAni GetAppNetAccessPolicy(int32_t &ret);
 rust::String GetErrorCodeAndMessage(int32_t &errorCode);
 
 int32_t RegisterNetPolicyChangeCallback();

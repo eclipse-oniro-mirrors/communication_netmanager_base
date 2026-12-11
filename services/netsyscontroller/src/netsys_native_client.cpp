@@ -1162,6 +1162,7 @@ void NetsysNativeClient::OnRemoteDied(const wptr<IRemoteObject> &remote)
         NETMGR_LOG_E("proxy and stub is not same remote object");
         return;
     }
+    backendGeneration_.fetch_add(1, std::memory_order_acq_rel);
     local->RemoveDeathRecipient(deathRecipient_);
 
     if (access(NETSYS_ROUTE_INIT_DIR_PATH, F_OK) == 0) {
@@ -1521,6 +1522,17 @@ int32_t NetsysNativeClient::GetUidStats(uint64_t &stats, uint32_t type, uint32_t
     return proxy->GetUidStats(stats, type, uid);
 }
 
+int32_t NetsysNativeClient::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                                  uint32_t uid)
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->GetUidStatsByBearType(stats, type, uid);
+}
+
 int32_t NetsysNativeClient::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     auto proxy = GetProxy();
@@ -1804,6 +1816,19 @@ int32_t NetsysNativeClient::GetSystemNetPortStates(NetPortStatesInfo &netPortSta
     }
     // LCOV_EXCL_STOP
     return proxy->GetSystemNetPortStates(netPortStatesInfo);
+}
+
+int32_t NetsysNativeClient::SetNetworkWaterMark(int32_t mark)
+{
+    NETMGR_LOG_D("set network water mark: %{public}d", mark);
+    auto proxy = GetProxy();
+    // LCOV_EXCL_START This will never happen.
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    // LCOV_EXCL_STOP
+    return proxy->SetNetworkWaterMark(mark);
 }
 
 int32_t NetsysNativeClient::RegisterDnsResultCallback(
@@ -2302,6 +2327,45 @@ int32_t NetsysNativeClient::SetInternetAccessByIpForWifiShare(
     return proxy->SetInternetAccessByIpForWifiShare(ipAddr, family, accessInternet, clientNetIfName);
 }
 
+int32_t NetsysNativeClient::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                             int32_t &fd)
+{
+    // GetProxy 失败等早退路径不经过 proxy，这里同样先给出安全出参。
+    tproxyId = -1;
+    fd = -1;
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysNativeClient::TproxySocketClose(int32_t tproxyId)
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysNativeClient::TproxySocketCloseAll()
+{
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->TproxySocketCloseAll();
+}
+
+uint64_t NetsysNativeClient::GetTproxyBackendGeneration() const
+{
+    return backendGeneration_.load(std::memory_order_acquire);
+}
+
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 sptr<NetsysNative::NfqCtx> NetsysNativeClient::NfqOpen()
 {
@@ -2398,7 +2462,7 @@ int32_t NetsysNativeClient::NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> &ctx,
 }
 
 int32_t NetsysNativeClient::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx,
-    const sptr<NetsysNative::NfqQueue> &qh, uint32_t packetId, int32_t verdict, uint32_t mark)
+    const sptr<NetsysNative::NfqQueue> &qh, uint32_t packetId, uint32_t verdict, uint32_t mark)
 {
     auto proxy = GetProxy();
     if (proxy == nullptr || ctx == nullptr || qh == nullptr) {

@@ -14,9 +14,11 @@
  */
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <sys/socket.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -38,6 +40,30 @@ namespace NetManagerStandard {
 namespace {
 using namespace testing;
 using namespace testing::ext;
+
+class MockApiScopeGuard {
+public:
+    MockApiScopeGuard(MockNetsysNativeClient &mockClient, const std::string &api)
+        : mockClient_(mockClient), api_(api), existed_(mockClient.mockApi_.count(api) > 0)
+    {
+        mockClient_.mockApi_.erase(api_);
+    }
+
+    ~MockApiScopeGuard()
+    {
+        if (existed_) {
+            mockClient_.mockApi_.insert(api_);
+        }
+    }
+
+    MockApiScopeGuard(const MockApiScopeGuard &) = delete;
+    MockApiScopeGuard &operator=(const MockApiScopeGuard &) = delete;
+
+private:
+    MockNetsysNativeClient &mockClient_;
+    std::string api_;
+    bool existed_;
+};
 } // namespace
 static constexpr uint32_t TEST_UID = 1;
 static constexpr uint64_t TEST_COOKIE = 1;
@@ -125,11 +151,23 @@ void NetsysControllerServiceImplTest::AddExtMockApi()
     }
 }
 
-void NetsysControllerServiceImplTest::TearDownTestCase() {}
+void NetsysControllerServiceImplTest::TearDownTestCase()
+{
+    if (instance_ != nullptr && instance_->netsysClient_ != nullptr) {
+        instance_->netsysClient_->netsysNativeService_ = nullptr;
+    }
+}
 
 void NetsysControllerServiceImplTest::SetUp() {}
 
-void NetsysControllerServiceImplTest::TearDown() {}
+void NetsysControllerServiceImplTest::TearDown()
+{
+    if (instance_ == nullptr) {
+        return;
+    }
+    instance_->adminDownMap_.clear();
+    instance_->netsysClient_->netsysNativeService_ = nullptr;
+}
 
 HWTEST_F(NetsysControllerServiceImplTest, NoRegisterMockApi, TestSize.Level1)
 {
@@ -1112,5 +1150,251 @@ HWTEST_F(NetsysControllerServiceImplTest, GetSystemNetPortStatesTest001, TestSiz
     int32_t ret = instance_->GetSystemNetPortStates(netPortStatesInfo);
     EXPECT_TRUE(ret == NetManagerStandard::NETMANAGER_SUCCESS || ret == 400);
 }
+
+HWTEST_F(NetsysControllerServiceImplTest, MarkAdminDownTest001, TestSize.Level1)
+{
+    EXPECT_TRUE(instance_->adminDownMap_.find("test_mark0") == instance_->adminDownMap_.end());
+    auto ret = instance_->MarkAdminDown("test_mark0");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_TRUE(instance_->adminDownMap_.find("test_mark0") != instance_->adminDownMap_.end());
+
+    ret = instance_->MarkAdminDown("test_mark0");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(instance_->adminDownMap_.count("test_mark0"), 1u);
+    instance_->adminDownMap_.erase("test_mark0");
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, ClearAdminDownTest001, TestSize.Level1)
+{
+    instance_->adminDownMap_.insert("test_clear0");
+    auto ret = instance_->ClearAdminDown("test_clear0");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_TRUE(instance_->adminDownMap_.find("test_clear0") == instance_->adminDownMap_.end());
+
+    ret = instance_->ClearAdminDown("never_existed");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, IsAdminDownTest001, TestSize.Level1)
+{
+    EXPECT_FALSE(instance_->IsAdminDown("test_is0"));
+    instance_->adminDownMap_.insert("test_is0");
+    EXPECT_TRUE(instance_->IsAdminDown("test_is0"));
+    instance_->adminDownMap_.erase("test_is0");
+    EXPECT_FALSE(instance_->IsAdminDown("test_is0"));
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, GetAllInterfaceStatusSuccessTest001, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+
+    std::vector<std::string> ifaceNames = {"eth0", "wlan0"};
+    instance_->adminDownMap_.insert("wlan0");
+
+    EXPECT_CALL(*mockNetsysService_, InterfaceGetList(_))
+        .WillRepeatedly(DoAll(SetArgReferee<0>(ifaceNames), Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetsysService_, GetInterfaceConfig(_))
+        .WillRepeatedly(DoAll(Invoke([](OHOS::nmd::InterfaceConfigurationParcel &cfg) {
+            cfg.flags = {"up", "broadcast", "multicast"};
+        }), Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+
+    std::vector<InterfaceAdminStatus> statusList;
+    auto ret = instance_->GetAllInterfaceStatus(statusList);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    ASSERT_EQ(statusList.size(), ifaceNames.size());
+    EXPECT_EQ(statusList[0].ifName, "eth0");
+    EXPECT_TRUE(statusList[0].linkUp);
+    EXPECT_FALSE(statusList[0].adminDown);
+    EXPECT_EQ(statusList[1].ifName, "wlan0");
+    EXPECT_TRUE(statusList[1].adminDown);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, GetAllInterfaceStatusSkipTest001, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+
+    std::vector<std::string> ifaceNames = {"ok_if0", "bad_if0"};
+    instance_->adminDownMap_.insert("ok_if0");
+
+    EXPECT_CALL(*mockNetsysService_, InterfaceGetList(_))
+        .WillRepeatedly(DoAll(SetArgReferee<0>(ifaceNames), Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetsysService_, GetInterfaceConfig(_))
+        .WillRepeatedly(DoAll(Invoke([](OHOS::nmd::InterfaceConfigurationParcel &cfg) -> int32_t {
+            if (cfg.ifName == "bad_if0") {
+                return NetManagerStandard::NETMANAGER_ERR_INVALID_INTERFACE;
+            }
+            cfg.flags = {"up", "broadcast"};
+            return NetManagerStandard::NETMANAGER_SUCCESS;
+        })));
+
+    std::vector<InterfaceAdminStatus> statusList;
+    auto ret = instance_->GetAllInterfaceStatus(statusList);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    ASSERT_EQ(statusList.size(), 1);
+    EXPECT_EQ(statusList[0].ifName, "ok_if0");
+    EXPECT_TRUE(statusList[0].adminDown);
+    instance_->adminDownMap_.clear();
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceUpRealPathTest001, TestSize.Level1)
+{
+    MockApiScopeGuard apiGuard(instance_->mockNetsysClient_, MOCK_SETINTERFACEUP_API);
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+
+    EXPECT_CALL(*mockNetsysService_, GetInterfaceConfig(_))
+        .WillRepeatedly(DoAll(Invoke([](OHOS::nmd::InterfaceConfigurationParcel &cfg) {
+            cfg.flags = {"broadcast", "multicast"};
+        }), Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetsysService_, SetInterfaceConfig(_))
+        .WillRepeatedly(Return(NetManagerStandard::NETMANAGER_SUCCESS));
+
+    auto ret = instance_->SetInterfaceUp("test_if");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceUpAdminDownMockTest001, TestSize.Level1)
+{
+    MockApiScopeGuard apiGuard(instance_->mockNetsysClient_, MOCK_GETINTERFACECONFIG_API);
+
+    std::string testIface = "testif_admin_down0";
+    instance_->adminDownMap_.insert(testIface);
+
+    auto ret = instance_->SetInterfaceUp(testIface);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    instance_->adminDownMap_.erase(testIface);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, ForceSetUpBypassAdminDownMockTest001, TestSize.Level1)
+{
+    MockApiScopeGuard apiGuard(instance_->mockNetsysClient_, MOCK_SETINTERFACEUP_API);
+    instance_->adminDownMap_.insert("test");
+    EXPECT_EQ(instance_->ForceSetUp("test"), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(instance_->adminDownMap_.count("test"));
+    instance_->adminDownMap_.erase("test");
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceConfigNoUpPathTest001, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+
+    OHOS::nmd::InterfaceConfigurationParcel cfg;
+    cfg.ifName = "testcfg0";
+    cfg.flags = {"broadcast"};
+
+    EXPECT_CALL(*mockNetsysService_, SetInterfaceConfig(_))
+        .WillRepeatedly(Return(NetManagerStandard::NETMANAGER_SUCCESS));
+
+    auto ret = instance_->SetInterfaceConfig(cfg);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceDownMockApiBranchTest001, TestSize.Level1)
+{
+    EXPECT_TRUE(instance_->adminDownMap_.find("eth0") == instance_->adminDownMap_.end());
+    auto ret = instance_->SetInterfaceDown("eth0");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_TRUE(instance_->adminDownMap_.find("eth0") == instance_->adminDownMap_.end());
+    auto ret2 = instance_->SetInterfaceDown("eth0");
+    EXPECT_EQ(ret2, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceDownRealPathTest001, TestSize.Level1)
+{
+    MockApiScopeGuard apiGuard(instance_->mockNetsysClient_, MOCK_SETINTERFACEDOWN_API);
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+
+    EXPECT_CALL(*mockNetsysService_, SetInterfaceConfig(_))
+        .WillRepeatedly(Return(NetManagerStandard::NETMANAGER_SUCCESS));
+
+    auto ret = instance_->SetInterfaceDown("eth0");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetInterfaceUpMockApiBranchTest001, TestSize.Level1)
+{
+    EXPECT_TRUE(instance_->adminDownMap_.find("eth0") == instance_->adminDownMap_.end());
+    auto ret = instance_->SetInterfaceUp("eth0");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_TRUE(instance_->adminDownMap_.find("eth0") == instance_->adminDownMap_.end());
+    auto ret2 = instance_->SetInterfaceUp("eth0");
+    EXPECT_EQ(ret2, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetNetworkWaterMarkTest001, TestSize.Level1)
+{
+    auto netsysControllerServiceImpl = std::make_shared<NetsysControllerServiceImpl>();
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    EXPECT_CALL(*mockNetsysService_, SetNetworkWaterMark(3))
+        .WillOnce(Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(netsysControllerServiceImpl->SetNetworkWaterMark(3), NetManagerStandard::NETMANAGER_SUCCESS);
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = nullptr;
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetNetworkWaterMarkFailedTest001, TestSize.Level1)
+{
+    auto netsysControllerServiceImpl = std::make_shared<NetsysControllerServiceImpl>();
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    EXPECT_CALL(*mockNetsysService_, SetNetworkWaterMark(8))
+        .WillOnce(Return(NetManagerStandard::NETMANAGER_ERR_INTERNAL));
+    EXPECT_EQ(netsysControllerServiceImpl->SetNetworkWaterMark(8), NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+    netsysControllerServiceImpl->netsysClient_->netsysNativeService_ = nullptr;
+}
+
+HWTEST_F(NetsysControllerServiceImplTest, SetNetworkWaterMarkNullClientTest001, TestSize.Level1)
+{
+    // A service instance that never got its native client must report netsysnative as unavailable
+    // instead of dereferencing the null client.
+    auto netsysControllerServiceImpl = std::make_shared<NetsysControllerServiceImpl>();
+    ASSERT_NE(netsysControllerServiceImpl, nullptr);
+    netsysControllerServiceImpl->netsysClient_.reset();
+    EXPECT_EQ(netsysControllerServiceImpl->SetNetworkWaterMark(3), NetManagerStandard::NETSYS_NETSYSSERVICE_NULL);
+}
+
+
+/**
+ * @tc.name: TproxySocketOpenClose001
+ * @tc.desc: Controller impl forwards tproxy open/close to the native client with out params.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysControllerServiceImplTest, TproxySocketOpenClose001, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_CALL(*mockNetsysService_, TproxySocketOpen(60123, AF_INET, testing::_, testing::_))
+        .WillOnce(testing::DoAll(testing::SetArgReferee<2>(3), testing::SetArgReferee<3>(4),
+                                 testing::Return(NetManagerStandard::NETMANAGER_SUCCESS)));
+    EXPECT_EQ(instance_->TproxySocketOpen(60123, AF_INET, tproxyId, fd), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(tproxyId, 3);
+    EXPECT_EQ(fd, 4);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketClose(3))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_SUCCESS));
+    EXPECT_EQ(instance_->TproxySocketClose(3), NetManagerStandard::NETMANAGER_SUCCESS);
+    instance_->netsysClient_->netsysNativeService_ = nullptr;
+}
+
+/**
+ * @tc.name: TproxySocketOpenClose002
+ * @tc.desc: Service-side failure codes are propagated unchanged.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetsysControllerServiceImplTest, TproxySocketOpenClose002, TestSize.Level1)
+{
+    instance_->netsysClient_->netsysNativeService_ = mockNetsysService_;
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    EXPECT_CALL(*mockNetsysService_, TproxySocketOpen(60123, AF_INET6, testing::_, testing::_))
+        .WillOnce(testing::Return(NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE));
+    EXPECT_EQ(instance_->TproxySocketOpen(60123, AF_INET6, tproxyId, fd),
+              NetManagerStandard::NETMANAGER_ERR_TPROXY_SOCKET_CREATE);
+    EXPECT_EQ(tproxyId, -1);
+    EXPECT_EQ(fd, -1);
+
+    EXPECT_CALL(*mockNetsysService_, TproxySocketClose(3)).WillOnce(testing::Return(-ENOENT));
+    EXPECT_EQ(instance_->TproxySocketClose(3), -ENOENT);
+    instance_->netsysClient_->netsysNativeService_ = nullptr;
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS

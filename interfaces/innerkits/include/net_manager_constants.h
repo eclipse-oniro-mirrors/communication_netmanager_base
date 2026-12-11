@@ -16,6 +16,7 @@
 #ifndef NETMANAGER_CONSTANTS_H
 #define NETMANAGER_CONSTANTS_H
 
+#include <cstdint>
 #include <stdint.h>
 
 namespace OHOS {
@@ -24,6 +25,14 @@ constexpr int NETMANAGER_ERROR = -1;
 constexpr int NETSYS_SUCCESS = 0;
 constexpr const char* CREATE_TABLE_IF_NOT_EXISTS = "CREATE TABLE IF NOT EXISTS ";
 constexpr int32_t DEFAULT_GATEWAY_MASK_MAX_LENGTH = 24;
+
+// Network watermark protocol values shared by the base bpf program, the netsysnative service, the
+// ext firewall service and the NAPI layer: NETWORK_WATER_MARK_MIN..NETWORK_WATER_MARK_MAX select the
+// tag carried in the TCP reserved bits, NETWORK_WATER_MARK_DISABLED turns the watermark off.
+// Never redefine these values locally, reference this header instead.
+constexpr int32_t NETWORK_WATER_MARK_MIN = 0;
+constexpr int32_t NETWORK_WATER_MARK_MAX = 7;
+constexpr int32_t NETWORK_WATER_MARK_DISABLED = 8;
 
 enum {
     NETMANAGER_COMMON = 0x00,
@@ -63,6 +72,12 @@ enum {
     NETMANAGER_ERR_INCORRECT_USAGE = 2100301,
     NETMANAGER_ERR_UNSUPPORTED_IFNAME = 2100400,
     NETMANAGER_ERR_ADDR_NOT_FOUND = 2100401,
+    NETMANAGER_ERR_INTERFACE_ADMIN_DOWN = 2100402,
+    NETMANAGER_ERR_INVALID_INTERFACE = 2100403,
+    NETMANAGER_ERR_TPROXY_SOCKET_CREATE = 2100500,
+    NETMANAGER_ERR_TPROXY_PORT_BIND = 2100501,
+    NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED = 2100502,
+    NETMANAGER_ERR_TPROXY_FD_TRANSFER = 2100503,
 };
 
 enum {

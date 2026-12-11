@@ -23,6 +23,22 @@ ohos_unittest("netsys_netfirewall_test") {
     "nfqueue_parcel_test.cpp",
   ]
 
+  # The watermark sources are only built when the product feature is enabled, the switch has to be
+  # visible in both the test sources and the locally compiled manager / bpf program.
+  if (netmanager_base_enable_feature_network_watermark) {
+    sources += [
+      "watermark_init_test.cpp",
+      "watermark_netsys_test.cpp",
+      # Includes netsys.c with the C frontend and exports watermark internals plus
+      # BPF helper setters, so watermark_netsys_test.cpp can drive real packet paths.
+      "watermark_netsys_test_wrapper.c",
+      "watermark_test.cpp",
+      # Compile locally so the link wrappers below only replace dependencies called by
+      # WatermarkManager in this test process, not calls made inside the shared library.
+      "$NETSYSNATIVE_SOURCE_DIR/bpf/src/watermark_manager.cpp",
+    ]
+  }
+
   include_dirs = [
     "$NETSYSNATIVE_SOURCE_DIR/bpf/include",
     "$NETMANAGER_BASE_ROOT/utils/common_utils/include",
@@ -30,6 +46,13 @@ ohos_unittest("netsys_netfirewall_test") {
     "$NETMANAGER_BASE_ROOT/interfaces/innerkits/include",
     "$NETMANAGER_BASE_ROOT/interfaces/innerkits/netmanagernative/include",
   ]
+
+  # watermark_netsys_test_wrapper.c pulls the BPF program in with #include "netsys.c"; a quoted
+  # include only searches the includer's own directory plus the -I list, so the bpf source directory
+  # is needed for that translation unit and for nothing else.
+  if (netmanager_base_enable_feature_network_watermark) {
+    include_dirs += [ "$NETSYSNATIVE_SOURCE_DIR/bpf/src" ]
+  }
 
   deps = [
     "$NETSYSNATIVE_SOURCE_DIR/bpf:netsys",
@@ -47,12 +70,44 @@ ohos_unittest("netsys_netfirewall_test") {
     "private = public",
   ]
 
+  ldflags = [
+    "-Wl,--wrap=bpf_obj_get",
+    "-Wl,--wrap=bpf_map_update_elem",
+    "-Wl,--wrap=bpf_tc_attach",
+    "-Wl,--wrap=bpf_tc_detach",
+    "-Wl,--wrap=bpf_tc_hook_create",
+    "-Wl,--wrap=bind",
+    "-Wl,--wrap=eventfd",
+    "-Wl,--wrap=if_nameindex",
+    "-Wl,--wrap=if_nametoindex",
+    "-Wl,--wrap=libbpf_num_possible_cpus",
+    "-Wl,--wrap=poll",
+    "-Wl,--wrap=recv",
+    "-Wl,--wrap=setsockopt",
+    "-Wl,--wrap=socket",
+  ]
+
+  # Both the compile switch and the wrappers belong to the watermark cases only, a product that
+  # compiles the feature out must not carry them.
+  if (netmanager_base_enable_feature_network_watermark) {
+    defines += [ "FEATURE_NETWORK_WATERMARK_ENABLE" ]
+  } else {
+    ldflags = []
+  }
+
   if (enable_netmgr_debug) {
     defines += [ "NETMGR_DEBUG" ]
   }
 
   if (netmanager_base_enable_feature_net_firewall) {
     defines += [ "FEATURE_NET_FIREWALL_ENABLE" ]
+  }
+
+  # Mirror the lib's public-DNS flag: GetAuthorizedDnsServers reads the
+  # PUBLIC_DNS_SERVER parameter only when the lib compiled the segment in,
+  # so the test assertions over that segment must appear/disappear with it.
+  if (netmanager_base_enable_public_dns_server) {
+    defines += [ "ENABLE_PUBLIC_DNS_SERVER" ]
   }
 
   # external_deps is deliberately smaller than netsys_native_manager_static's
@@ -63,7 +118,9 @@ ohos_unittest("netsys_netfirewall_test") {
     "c_utils:utils",
     "ffrt:libffrt",
     "hilog:libhilog",
+    "init:libbegetutil",
     "ipc:ipc_core",
+    "libbpf:libbpf",
     "safwk:system_ability_fwk",
   ]
 

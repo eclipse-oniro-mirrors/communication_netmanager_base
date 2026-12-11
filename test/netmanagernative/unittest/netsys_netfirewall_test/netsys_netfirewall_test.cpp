@@ -17,6 +17,7 @@
 #include "i_netfirewall_callback.h"
 #include "netfirewall_callback_stub.h"
 #include <arpa/inet.h>
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -30,6 +31,7 @@
 #include "bpf_netfirewall.h"
 #include "firewall_test_env.h"
 #include "netsys/dns_param_cache.h"
+#include "parameters.h"
 
 #define FILE_NAME (strrchr(__FILE__, '/') + 1)
 #define MANUAL_TEST 0
@@ -70,6 +72,22 @@ static sptr<NetFirewallIpRule> GeIpFirewallRule(NetFirewallRuleDirection dir, st
 
     return rule;
 }
+
+#ifdef FEATURE_NET_FIREWALL_ENABLE
+static sptr<NetFirewallDnsRule> GeDnsFirewallRule(int32_t userId, int32_t appUid, const std::string &primaryDns,
+                                                  const std::string &standbyDns = "")
+{
+    sptr<NetFirewallDnsRule> rule = (std::make_unique<NetFirewallDnsRule>()).release();
+    if (!rule) {
+        return rule;
+    }
+    rule->userId = userId;
+    rule->appUid = appUid;
+    rule->primaryDns = primaryDns;
+    rule->standbyDns = standbyDns;
+    return rule;
+}
+#endif
 
 class NetsysNetFirewallTest : public testing::Test {
 public:
@@ -1163,3 +1181,282 @@ HWTEST_F(NetsysNetFirewallTest, GetBaseDnsServersOrder001, TestSize.Level1)
     cache.DestroyNetworkCache(defNet);
     cache.DestroyNetworkCache(secNet);
 }
+
+/* Same TU rationale as GetBaseDnsServersOrder001: DnsParamCache pulls
+ * bpf_def.h, which collides with the BPF-parser stubs in
+ * bpf_netfirewall_test.cpp. userIds follow the 99xx isolation convention;
+ * appUid = userId * USER_ID_DIVIDOR + n (9901 -> 198020000x). */
+#ifdef FEATURE_NET_FIREWALL_ENABLE
+HWTEST_F(NetsysNetFirewallTest, GetAuthorizedDnsServersUnion001, TestSize.Level1)
+{
+    /* Authorization face = union of every app's resolver-facing set:
+     * base chain FIRST while reachable (default network's servers lead —
+     * the DNS_SERVER_MAX_PER_USER truncation must drop rule servers
+     * before system resolvers), then THIS user's RULE_DNS servers
+     * (per-app AND wildcard keys alike); a usable WILDCARD rule drops the
+     * base segment entirely (every app of that user is substituted);
+     * other users' rule servers never leak in; duplicates collapse;
+     * invalid userId rejected. Public backup param pinned empty for
+     * determinism (face-match coverage lives in
+     * GetAuthorizedDnsServersFaceMatch001). */
+    auto &cache = OHOS::nmd::DnsParamCache::GetInstance();
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    std::string oldPublicDns = OHOS::system::GetParameter(OHOS::nmd::PUBLIC_DNS_SERVER, "");
+    EXPECT_TRUE(OHOS::system::SetParameter(OHOS::nmd::PUBLIC_DNS_SERVER, ""));
+#endif
+    const uint16_t defNet = 903;
+    int32_t oldDefault = cache.GetDefaultNetwork();
+    EXPECT_EQ(cache.CreateCacheForNet(defNet), 0);
+    std::vector<std::string> defServers = {"198.51.100.1", "198.51.100.2"};
+    std::vector<std::string> noDomains;
+    EXPECT_EQ(cache.SetResolverConfig(defNet, 0, 0, defServers, noDomains), 0);
+    cache.SetDefaultNetwork(defNet);
+
+    const int32_t userA = 9901; /* appUid 1980200007 — per-app rules only */
+    const int32_t userB = 9902; /* usable wildcard (appUid=0) rule owner */
+    std::vector<sptr<NetFirewallBaseRule>> ruleList;
+    ruleList.push_back(GeDnsFirewallRule(userA, 1980200007, "203.0.113.7", "203.0.113.8"));
+    ruleList.push_back(GeDnsFirewallRule(userB, 0, "203.0.113.9"));
+    ruleList.push_back(GeDnsFirewallRule(userA, 1980200017, "198.51.100.1")); /* duplicate of a base server */
+    EXPECT_EQ(cache.SetFirewallRules(NetFirewallRuleType::RULE_DNS, ruleList, true), 0);
+
+    /* userA: per-app rules only — unmatched apps still resolve on the base
+     * chain, so the face keeps it: base pair + primary + standby; the
+     * duplicate-of-base rule server collapses. */
+    std::vector<std::string> serversA;
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(userA, serversA), 0);
+    ASSERT_GE(serversA.size(), 4U); /* index guard only */
+    EXPECT_EQ(serversA.size(), 4U);
+    EXPECT_EQ(serversA[0], "198.51.100.1"); /* base leads the face */
+    EXPECT_EQ(serversA[1], "198.51.100.2");
+    EXPECT_EQ(serversA[2], "203.0.113.7");
+    EXPECT_EQ(serversA[3], "203.0.113.8");
+
+    /* userB: its usable wildcard rule substitutes EVERY app of the user —
+     * nobody reaches the base chain anymore, so the face is the rule
+     * servers ONLY (base excluded); userA's servers stay out. */
+    std::vector<std::string> serversB;
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(userB, serversB), 0);
+    ASSERT_GE(serversB.size(), 1U);
+    EXPECT_EQ(serversB.size(), 1U);
+    EXPECT_EQ(serversB[0], "203.0.113.9");
+
+    /* user with no rule at all: base chain only */
+    std::vector<std::string> serversC;
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(9903, serversC), 0);
+    EXPECT_EQ(serversC.size(), 2U);
+
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(-1, serversC), -1);
+
+    /* cleanup */
+    cache.ClearFirewallRules(NetFirewallRuleType::RULE_DNS);
+    cache.SetDefaultNetwork(oldDefault);
+    cache.DestroyNetworkCache(defNet);
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    EXPECT_TRUE(OHOS::system::SetParameter(OHOS::nmd::PUBLIC_DNS_SERVER, oldPublicDns));
+#endif
+}
+
+HWTEST_F(NetsysNetFirewallTest, GetAuthorizedDnsServersFaceMatch001, TestSize.Level1)
+{
+    /* Face-match matrix, three axes:
+     *  (1) a wildcard rule whose server set is ALL empty falls through to
+     *      the base chain (GetDnsServersByAppUid returns false), so the
+     *      base segment STAYS in that user's face;
+     *  (2) the public backup server (PUBLIC_DNS_SERVER param — appended
+     *      to the resolver config by AddPublicDnsServers on BOTH the
+     *      base-chain and the RULE_DNS-substituted branch) is recognized
+     *      by the face and ordered LAST;
+     *  (3) invariant: every server the resolver can hand an app
+     *      (GetResolverConfigForApp — own-rule, wildcard-substituted and
+     *      rule-less apps alike) is inside that user's face, or the DNS
+     *      gate destroys the query under default-deny. */
+    auto &cache = OHOS::nmd::DnsParamCache::GetInstance();
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    std::string oldPublicDns = OHOS::system::GetParameter(OHOS::nmd::PUBLIC_DNS_SERVER, "");
+    EXPECT_TRUE(OHOS::system::SetParameter(OHOS::nmd::PUBLIC_DNS_SERVER, "203.0.113.99"));
+#endif
+    const uint16_t net = 905;
+    int32_t oldDefault = cache.GetDefaultNetwork();
+    EXPECT_EQ(cache.CreateCacheForNet(net), 0);
+    std::vector<std::string> baseServers = {"198.51.100.1", "198.51.100.2"};
+    std::vector<std::string> noDomains;
+    EXPECT_EQ(cache.SetResolverConfig(net, 0, 0, baseServers, noDomains), 0);
+    cache.SetDefaultNetwork(net);
+
+    const int32_t userW = 9905; /* wildcard owner, EMPTY server set */
+    const int32_t userP = 9906; /* per-app rule owner */
+    const int32_t userU = 9907; /* usable wildcard owner — every app substituted */
+    std::vector<sptr<NetFirewallBaseRule>> ruleList;
+    ruleList.push_back(GeDnsFirewallRule(userW, 0, "")); /* wildcard, all empty → fall-through */
+    ruleList.push_back(GeDnsFirewallRule(userP, 1981200012, "203.0.113.12", "203.0.113.13"));
+    ruleList.push_back(GeDnsFirewallRule(userU, 0, "203.0.113.20")); /* usable wildcard */
+    EXPECT_EQ(cache.SetFirewallRules(NetFirewallRuleType::RULE_DNS, ruleList, true), 0);
+
+    /* (1) empty wildcard falls through — the base segment STAYS */
+    std::vector<std::string> faceW;
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(userW, faceW), 0);
+    ASSERT_GE(faceW.size(), 2U);
+    EXPECT_EQ(faceW[0], "198.51.100.1");
+    EXPECT_EQ(faceW[1], "198.51.100.2");
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    ASSERT_EQ(faceW.size(), 3U);
+    EXPECT_EQ(faceW[2], "203.0.113.99"); /* public backup recognized, LAST */
+#else
+    EXPECT_EQ(faceW.size(), 2U);
+#endif
+
+    /* (2) per-app rule user: base pair + rule pair, public last */
+    std::vector<std::string> faceP;
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(userP, faceP), 0);
+    ASSERT_GE(faceP.size(), 4U);
+    EXPECT_EQ(faceP[0], "198.51.100.1");
+    EXPECT_EQ(faceP[1], "198.51.100.2");
+    EXPECT_EQ(faceP[2], "203.0.113.12");
+    EXPECT_EQ(faceP[3], "203.0.113.13");
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    ASSERT_EQ(faceP.size(), 5U);
+    EXPECT_EQ(faceP[4], "203.0.113.99");
+#else
+    EXPECT_EQ(faceP.size(), 4U);
+#endif
+
+    /* (3) containment invariant, per app shape */
+    std::vector<std::string> servers;
+    std::vector<std::string> domains;
+    uint16_t timeoutMs = 0;
+    uint8_t retry = 0;
+    /* own-rule app: the resolver hands it the rule pair */
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1981200012, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    for (const auto &s : servers) {
+        EXPECT_NE(std::find(faceP.begin(), faceP.end(), s), faceP.end());
+    }
+    /* rule-less app under an EMPTY wildcard: base chain, still covered */
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1981000007, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    for (const auto &s : servers) {
+        EXPECT_NE(std::find(faceW.begin(), faceW.end(), s), faceW.end());
+    }
+    /* (4) equivalence pin — GetDnsServersByAppUid's substitution decision
+     * for a rule-less app and the face's base-segment condition are the
+     * SAME predicate (AppendUserRuleDnsServersLocked's fullySubstituted):
+     *  - usable wildcard: the rule-less app IS substituted and the face
+     *    carries NO base server; */
+    std::vector<std::string> faceU;
+    EXPECT_EQ(cache.GetAuthorizedDnsServers(userU, faceU), 0);
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    ASSERT_EQ(faceU.size(), 2U);
+    EXPECT_EQ(faceU[1], "203.0.113.99");
+#else
+    ASSERT_EQ(faceU.size(), 1U);
+#endif
+    EXPECT_EQ(faceU[0], "203.0.113.20");
+    for (const auto &s : baseServers) {
+        EXPECT_EQ(std::find(faceU.begin(), faceU.end(), s), faceU.end()); /* base excluded */
+    }
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1981400007, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 1U); /* substituted — NOT the base chain */
+    EXPECT_EQ(servers[0], "203.0.113.20");
+    for (const auto &s : servers) {
+        EXPECT_NE(std::find(faceU.begin(), faceU.end(), s), faceU.end());
+    }
+    /*  - empty wildcard / per-app-only: the rule-less app keeps the base
+     *    chain and the face carries it (asserted in (1)/(2) and the
+     *     containment block above). */
+
+    /* cleanup */
+    cache.ClearFirewallRules(NetFirewallRuleType::RULE_DNS);
+    cache.SetDefaultNetwork(oldDefault);
+    cache.DestroyNetworkCache(net);
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    EXPECT_TRUE(OHOS::system::SetParameter(OHOS::nmd::PUBLIC_DNS_SERVER, oldPublicDns));
+#endif
+}
+
+HWTEST_F(NetsysNetFirewallTest, RuleDnsSubstitution001, TestSize.Level1)
+{
+    /* Resolver face: per-app RULE_DNS substitution keyed on the EXPLICIT
+     * request uid (no cross-request residue), wildcard rules applying to
+     * apps without their own rule, and an empty rule server set NEVER
+     * wiping the base chain. */
+    auto &cache = OHOS::nmd::DnsParamCache::GetInstance();
+    const uint16_t net = 904;
+    int32_t oldDefault = cache.GetDefaultNetwork();
+    EXPECT_EQ(cache.CreateCacheForNet(net), 0);
+    std::vector<std::string> baseServers = {"198.51.100.1", "198.51.100.2"};
+    std::vector<std::string> noDomains;
+    EXPECT_EQ(cache.SetResolverConfig(net, 0, 0, baseServers, noDomains), 0);
+    cache.SetDefaultNetwork(net);
+
+    const int32_t userA = 9901; /* appUid 1980200007 */
+    const int32_t userB = 9902; /* wildcard owner; own app 1980400008 */
+    std::vector<sptr<NetFirewallBaseRule>> ruleList;
+    ruleList.push_back(GeDnsFirewallRule(userA, 1980200007, "203.0.113.7", "203.0.113.8"));
+    ruleList.push_back(GeDnsFirewallRule(userB, 0, "203.0.113.9", "203.0.113.10"));
+    ruleList.push_back(GeDnsFirewallRule(userA, 1980200017, "")); /* empty server set */
+    EXPECT_EQ(cache.SetFirewallRules(NetFirewallRuleType::RULE_DNS, ruleList, true), 0);
+
+    /* wildcard resolution keys on currentUserId_ — pin it to userB for the
+     * system-identity case below, restored afterwards. */
+    cache.SetFirewallCurrentUserId(userB);
+
+    std::vector<std::string> servers;
+    std::vector<std::string> domains;
+    uint16_t timeoutMs = 0;
+    uint8_t retry = 0;
+    /* app with its own rule: the chain is replaced by the rule's pair */
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1980200007, servers, domains, timeoutMs, retry), 0);
+    ASSERT_GE(servers.size(), 2U);
+    EXPECT_EQ(servers.size(), 2U);
+    EXPECT_EQ(servers[0], "203.0.113.7");
+    EXPECT_EQ(servers[1], "203.0.113.8");
+    /* has-uid entry (VPN closed): same substitution through the fallback */
+    EXPECT_EQ(cache.GetResolverConfig(net, 1980200007u, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    EXPECT_EQ(servers[0], "203.0.113.7");
+    /* app of the wildcard owner without its own rule: wildcard applies */
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1980400008, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    EXPECT_EQ(servers[0], "203.0.113.9");
+    /* user with no rule at all: base chain untouched */
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1980600009, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    EXPECT_EQ(servers[0], "198.51.100.1");
+    /* P3: a rule hit whose server set is EMPTY keeps the base chain */
+    EXPECT_EQ(cache.GetResolverConfigForApp(net, 1980200017, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    EXPECT_EQ(servers[0], "198.51.100.1");
+    /* system identity (no uid path): wildcard of the foreground user only */
+    EXPECT_EQ(cache.GetResolverConfig(net, servers, domains, timeoutMs, retry), 0);
+    EXPECT_EQ(servers.size(), 2U);
+    EXPECT_EQ(servers[0], "203.0.113.9");
+
+    /* cleanup */
+    cache.SetFirewallCurrentUserId(0);
+    cache.ClearFirewallRules(NetFirewallRuleType::RULE_DNS);
+    cache.SetDefaultNetwork(oldDefault);
+    cache.DestroyNetworkCache(net);
+}
+
+HWTEST_F(NetsysNetFirewallTest, SetFirewallDnsRulesSyncTrigger001, TestSize.Level1)
+{
+    /* RULE_DNS batch lifecycle: an unfinished batch only stages (the
+     * authorization union's data source stays empty), the finished batch
+     * lands in the per-app registry, and the clear path empties it. The
+     * async DNS_SERVER re-sync notification is fire-and-forget — its
+     * registry/map behavior is covered by NotifyDnsRuleDnsChanged001 and
+     * SyncUserDnsServerMapsPerUser001 in bpf_netfirewall_test.cpp. */
+    auto &cache = OHOS::nmd::DnsParamCache::GetInstance();
+    std::vector<sptr<NetFirewallBaseRule>> ruleList;
+    ruleList.push_back(GeDnsFirewallRule(9904, 1980800011, "203.0.113.11"));
+    EXPECT_EQ(cache.SetFirewallRules(NetFirewallRuleType::RULE_DNS, ruleList, false), 0); /* batch open */
+    EXPECT_TRUE(cache.netFirewallDnsRuleMap_.empty());                                    /* staging only */
+    EXPECT_EQ(cache.SetFirewallRules(NetFirewallRuleType::RULE_DNS, ruleList, true), 0);  /* batch closed */
+    EXPECT_EQ(cache.netFirewallDnsRuleMap_.size(), 1U);
+    EXPECT_EQ(cache.netFirewallDnsRuleMap_[1980800011].size(), 2U); /* staged + committed copies */
+    cache.ClearFirewallRules(NetFirewallRuleType::RULE_DNS);
+    EXPECT_TRUE(cache.netFirewallDnsRuleMap_.empty());
+    EXPECT_TRUE(cache.firewallDnsRules_.empty());
+}
+#endif /* FEATURE_NET_FIREWALL_ENABLE */

@@ -55,4 +55,6 @@ interface OHOS.NetManagerStandard.INetStatsService {
         [in] unsigned long totalMonthlyData);
     void SetTrafficPlanInfo([in] int simId, [in] int param, [in] long value);
     void GetTrafficPlanInfo([in] int simId, [in] int param, [out] long value);
+    void GetUidRxBytesByBearType([in] unsigned int uid, [out] Map<unsigned int, unsigned long> statsByBearType);
+    void GetUidTxBytesByBearType([in] unsigned int uid, [out] Map<unsigned int, unsigned long> statsByBearType);
 }

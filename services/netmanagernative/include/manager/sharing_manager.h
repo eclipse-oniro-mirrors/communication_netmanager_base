@@ -33,6 +33,7 @@ namespace nmd {
 class SharingManager {
 public:
     SharingManager();
+    explicit SharingManager(std::shared_ptr<IptablesWrapper> iptablesWrapper);
     ~SharingManager() = default;
 
     /*
@@ -112,6 +113,21 @@ public:
     int32_t SetEnableIpv6(const std::string &interfaceName, const uint32_t on, bool needRestart);
     int32_t SetInternetAccessByIpForWifiShare(
         const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName);
+
+    /*
+     * @brief Bind the pptp conntrack helper to the pptp control connection explicitly
+     *
+     * The 6.6 kernel no longer assigns the conntrack helper automatically, so a pptp connection that
+     * traverses the network sharing NAT keeps its control connection but loses the GRE translation.
+     * This is a one-shot configuration done when the process starts, it is not part of the hotspot
+     * setup path so that the hotspot switch is never slowed down by it. The check-and-add is
+     * submitted as a single task on the iptables serial queue, guarded by a once flag so concurrent
+     * or repeated calls never run it twice; no background thread is created and the service startup
+     * does not wait for the iptables process.
+     *
+     * @return NETMANAGER_ERROR code
+     */
+    int32_t InitPptpHelperRule();
 private:
     std::shared_mutex forwardingRequestsMutex_;
     std::mutex interfaceForwardsMutex_;
@@ -120,6 +136,8 @@ private:
     std::map<std::string, uint8_t> forbidIpsMap_;
     std::map<std::string, bool> enableV6Map_;
     std::shared_ptr<IptablesWrapper> iptablesWrapper_ = nullptr;
+    std::once_flag pptpHelperRuleOnce_;
+    int32_t pptpHelperRuleResult_ = 0;
     bool inited_ = false;
     std::mutex initedMutex_;
     std::mutex forbidIpMutex_;

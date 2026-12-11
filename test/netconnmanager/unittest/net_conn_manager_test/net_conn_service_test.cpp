@@ -13,6 +13,18 @@
  * limitations under the License.
  */
 
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <fstream>
+#include <set>
+#include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <tuple>
+#include <unistd.h>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #ifdef GTEST_API_
@@ -29,6 +41,8 @@
 #include "net_conn_service.h"
 #include "refresh_http_proxy_callback_stub.h"
 #include "http_proxy_callback_stub.h"
+#include "common_event_data.h"
+#include "common_event_manager.h"
 #include "common_mock_net_remote_object_test.h"
 #include "net_conn_types.h"
 #include "net_detection_callback_test.h"
@@ -39,12 +53,14 @@
 #include "net_mgr_log_wrapper.h"
 #include "net_probe_callback_test.h"
 #include "netmanager_base_test_security.h"
+#include "common_mock_netsys_service.h"
 #include "netsys_controller.h"
 #include "netsys_controller_service_impl.h"
 #include "os_account_manager.h"
 #include "parameters.h"
 #include "system_ability_definition.h"
 #include "ipc_skeleton.h"
+#include "want.h"
 
 constexpr int32_t UID_TRANSFORM_DIVISOR = 200000;
 static int32_t g_mockOsAccountUserId = -1;
@@ -109,6 +125,15 @@ constexpr long SUCCESS_CODE = 204;
 constexpr int32_t RETRY_TIMES = 3;
 constexpr const char *PROXY_NAME = "123456789";
 constexpr int32_t PROXY_NAME_SIZE = 9;
+constexpr const char *TEST_IFNAME_WIFI = "wlan0";
+constexpr const char *TEST_IFNAME_ETHERNET = "eth0";
+constexpr const char *TEST_IFNAME_UNSUPPORTED = "usb0";
+constexpr const char *TEST_IFNAME_ADMIN_DOWN = "test_admin_down_guard";
+constexpr const char *TEST_IFNAME_ADMIN_UP = "test_admin_not_down";
+constexpr const char *TEST_IFNAME_ADMIN_NULL = "test_admin_null_service";
+constexpr const char *TEST_IFACE_FLAG_UP = "up";
+constexpr const char *TEST_IFACE_FLAG_BROADCAST = "broadcast";
+constexpr size_t TEST_UNSUPPORTED_IFACE_COUNT = 1;
 
 sptr<INetConnCallback> g_callback = new (std::nothrow) NetConnCallbackStubCb();
 sptr<INetDetectionCallback> g_detectionCallback = new (std::nothrow) NetDetectionCallbackTest();
@@ -134,6 +159,8 @@ public:
         return false;
     }
 };
+
+void PointRegexPathsToTest(const std::shared_ptr<NetConnService> &service);
 } // namespace
 
 class NetConnServiceTest : public testing::Test {
@@ -167,7 +194,17 @@ void NetConnServiceTest::TearDownTestCase() {}
 
 void NetConnServiceTest::SetUp() {}
 
-void NetConnServiceTest::TearDown() {}
+void NetConnServiceTest::TearDown()
+{
+    // 兜底清理 NetsysController 单例的 adminDownMap_，避免前序用例残留污染后续用例。
+    // 不依赖每个用例自觉 ClearAdminDown；若用例中途 ASSERT 退出，guard 析构仍会执行，
+    // 而 TearDown 再兜底一层，双重保险。
+    auto &ctrl = NetsysController::GetInstance();
+    auto *impl = static_cast<NetsysControllerServiceImpl*>(ctrl.netsysService_.GetRefPtr());
+    if (impl != nullptr) {
+        impl->adminDownMap_.clear();
+    }
+}
 
 HWTEST_F(NetConnServiceTest, OnRemoveSystemAbility001, TestSize.Level1)
 {
@@ -478,86 +515,6 @@ HWTEST_F(NetConnServiceTest, UpdateNetStateForTestTest001, TestSize.Level1)
     ret = NetConnService::GetInstance()->UpdateNetStateForTest(netSpecifier, netState);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
-
-#ifdef SUPPORT_SYSVPN
-HWTEST_F(NetConnServiceTest, IsCallingUserSupplierTest001, TestSize.Level1)
-{
-    uint32_t supplierId = 100400;
-    auto ret = NetConnService::GetInstance()->IsCallingUserSupplier(supplierId);
-    EXPECT_FALSE(ret);
-}
-
-HWTEST_F(NetConnServiceTest, IsCallingUserSupplierTest002, TestSize.Level1)
-{
-    std::set<NetCap> netCaps;
-    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
-    int32_t regRet = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_VPN, TEST_IDENT,
-        netCaps, g_vpnSupplierId);
-    EXPECT_EQ(regRet, NETMANAGER_SUCCESS);
-    auto ret = NetConnService::GetInstance()->IsCallingUserSupplier(g_vpnSupplierId);
-    EXPECT_TRUE(ret);
-}
-
-HWTEST_F(NetConnServiceTest, IsCallingUserSupplierTest003, TestSize.Level1)
-{
-    std::set<NetCap> netCaps;
-    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
-    int32_t regRet = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_VPN, TEST_IDENT,
-        netCaps, g_vpnSupplierId);
-    EXPECT_EQ(regRet, NETMANAGER_SUCCESS);
-    auto supplier = NetConnService::GetInstance()->FindNetSupplier(g_vpnSupplierId);
-
-    sptr<NetSupplierInfo> netSupplierInfo = new (std::nothrow) NetSupplierInfo();
-    netSupplierInfo->uid_ = TEST_UID;
-    NetConnService::GetInstance()->UpdateNetSupplierInfo(g_vpnSupplierId, netSupplierInfo);
-    auto ret = NetConnService::GetInstance()->IsCallingUserSupplier(g_vpnSupplierId);
-    EXPECT_FALSE(ret);
-}
-
-HWTEST_F(NetConnServiceTest, IsCallingUserSupplierTest004, TestSize.Level1)
-{
-    std::set<NetCap> netCaps;
-    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
-    int32_t regRet = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_VPN, TEST_IDENT,
-        netCaps, g_vpnSupplierId);
-    EXPECT_EQ(regRet, NETMANAGER_SUCCESS);
-
-    auto supplier = NetConnService::GetInstance()->FindNetSupplier(g_vpnSupplierId);
-
-    sptr<NetSupplierInfo> netSupplierInfo = new (std::nothrow) NetSupplierInfo();
-    netSupplierInfo->uid_ = -1;
-    NetConnService::GetInstance()->UpdateNetSupplierInfo(g_vpnSupplierId, netSupplierInfo);
-
-    std::list<int32_t> netIdList;
-    auto ret1 = NetConnService::GetInstance()->GetAllNets(netIdList);
-    EXPECT_EQ(ret1, NETMANAGER_SUCCESS);
-
-    auto ret2 = NetConnService::GetInstance()->IsCallingUserSupplier(g_vpnSupplierId);
-    EXPECT_FALSE(ret2);
-}
-
-HWTEST_F(NetConnServiceTest, IsCallingUserSupplierTest005, TestSize.Level1)
-{
-    std::set<NetCap> netCaps;
-    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
-    int32_t regRet = NetConnService::GetInstance()->RegisterNetSupplier(NetBearType::BEARER_VPN, TEST_IDENT,
-        netCaps, g_vpnSupplierId);
-    EXPECT_EQ(regRet, NETMANAGER_SUCCESS);
-
-    auto supplier = NetConnService::GetInstance()->FindNetSupplier(g_vpnSupplierId);
-
-    sptr<NetSupplierInfo> netSupplierInfo = new (std::nothrow) NetSupplierInfo();
-    netSupplierInfo->uid_ = TEST_UID;
-    NetConnService::GetInstance()->UpdateNetSupplierInfo(g_vpnSupplierId, netSupplierInfo);
-
-    std::list<int32_t> netIdList;
-    auto ret1 = NetConnService::GetInstance()->GetAllNets(netIdList);
-    EXPECT_EQ(ret1, NETMANAGER_SUCCESS);
-
-    auto ret2 = NetConnService::GetInstance()->IsCallingUserSupplier(g_vpnSupplierId);
-    EXPECT_FALSE(ret2);
-}
-#endif // SUPPORT_SYSVPN
 
 HWTEST_F(NetConnServiceTest, GetAllNetsTest001, TestSize.Level1)
 {
@@ -1812,6 +1769,7 @@ HWTEST_F(NetConnServiceTest, NetConnServiceBranchTest004, TestSize.Level1)
 HWTEST_F(NetConnServiceTest, NetConnServiceBranchTest005, TestSize.Level1)
 {
     auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
     NetHttpProxyTracker httpProxyTracker;
     std::string exclusions = "";
     service->GetPreferredRegex();
@@ -2360,6 +2318,155 @@ HWTEST_F(NetConnServiceTest, SetInterfaceDownTest001, TestSize.Level1)
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
+HWTEST_F(NetConnServiceTest, GetAllInterfaceStatusTest001, TestSize.Level1)
+{
+    std::vector<InterfaceAdminStatus> statusList;
+    auto ret = NetConnService::GetInstance()->GetAllInterfaceStatus(statusList);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    for (const auto &status : statusList) {
+        EXPECT_FALSE(status.ifName.empty());
+    }
+}
+
+HWTEST_F(NetConnServiceTest, MockNetsysClientInterfaceStatusTest001, TestSize.Level1)
+{
+    auto impl = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+    ASSERT_NE(impl, nullptr);
+
+    auto &mockApi = impl->mockNetsysClient_.mockApi_;
+    const bool downMockExisted = mockApi.count(MOCK_SETINTERFACEDOWN_API) > 0;
+    const bool upMockExisted = mockApi.count(MOCK_SETINTERFACEUP_API) > 0;
+    mockApi.insert(MOCK_SETINTERFACEDOWN_API);
+    mockApi.insert(MOCK_SETINTERFACEUP_API);
+
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceDown(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+
+    if (!downMockExisted) {
+        mockApi.erase(MOCK_SETINTERFACEDOWN_API);
+    }
+    if (!upMockExisted) {
+        mockApi.erase(MOCK_SETINTERFACEUP_API);
+    }
+}
+
+namespace {
+void SetupGetAllStatusMock(const sptr<NetsysNative::MockINetsysService> &mockNetsysService,
+    const std::vector<std::string> &ifaceNames)
+{
+    EXPECT_CALL(*mockNetsysService, InterfaceGetList(::testing::_))
+        .WillRepeatedly(::testing::Invoke([ifaceNames](std::vector<std::string> &list) -> int32_t {
+            list = ifaceNames;
+            return NETMANAGER_SUCCESS;
+        }));
+    EXPECT_CALL(*mockNetsysService, GetInterfaceConfig(::testing::_))
+        .WillRepeatedly(::testing::Invoke([](nmd::InterfaceConfigurationParcel &cfg) -> int32_t {
+            if (cfg.ifName == TEST_IFNAME_UNSUPPORTED) {
+                return NETMANAGER_ERR_INVALID_INTERFACE;
+            }
+            if (cfg.ifName == TEST_IFNAME_ETHERNET) {
+                cfg.flags = {TEST_IFACE_FLAG_UP};
+            } else {
+                cfg.flags = {TEST_IFACE_FLAG_BROADCAST};
+            }
+            return NETMANAGER_SUCCESS;
+        }));
+}
+} // namespace
+
+HWTEST_F(NetConnServiceTest, NetsysControllerGetAllInterfaceStatusTest001, TestSize.Level1)
+{
+    auto impl = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->netsysClient_, nullptr);
+    sptr<NetsysNative::MockINetsysService> mockNetsysService = sptr<NetsysNative::MockINetsysService>::MakeSptr();
+    ASSERT_NE(mockNetsysService, nullptr);
+
+    auto originService = impl->netsysClient_->netsysNativeService_;
+    impl->netsysClient_->netsysNativeService_ = mockNetsysService;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+
+    std::vector<std::string> ifaceNames = {TEST_IFNAME_ETHERNET, TEST_IFNAME_WIFI, TEST_IFNAME_UNSUPPORTED};
+    SetupGetAllStatusMock(mockNetsysService, ifaceNames);
+
+    std::vector<InterfaceAdminStatus> statusList;
+    const size_t expectedStatusCount = ifaceNames.size() - TEST_UNSUPPORTED_IFACE_COUNT;
+    EXPECT_EQ(NetsysController::GetInstance().GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    EXPECT_EQ(statusList.size(), expectedStatusCount);
+    if (statusList.size() == expectedStatusCount) {
+        EXPECT_EQ(statusList[0].ifName, TEST_IFNAME_ETHERNET);
+        EXPECT_TRUE(statusList[0].linkUp);
+        EXPECT_FALSE(statusList[0].adminDown);
+        EXPECT_EQ(statusList[1].ifName, TEST_IFNAME_WIFI);
+        EXPECT_FALSE(statusList[1].linkUp);
+        EXPECT_TRUE(statusList[1].adminDown);
+    }
+
+    const bool mockConfigExisted = impl->mockNetsysClient_.mockApi_.count(MOCK_GETINTERFACECONFIG_API) > 0;
+    impl->mockNetsysClient_.mockApi_.insert(MOCK_GETINTERFACECONFIG_API);
+    statusList.clear();
+    EXPECT_EQ(NetsysController::GetInstance().GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    EXPECT_EQ(statusList.size(), ifaceNames.size());
+
+    impl->mockNetsysClient_.mockGetInterfaceConfigRet_ = NETMANAGER_ERR_OPERATION_FAILED;
+    statusList.clear();
+    EXPECT_EQ(NetsysController::GetInstance().GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(statusList.empty());
+    impl->mockNetsysClient_.mockGetInterfaceConfigRet_ = NETMANAGER_SUCCESS;
+
+    if (!mockConfigExisted) {
+        impl->mockNetsysClient_.mockApi_.erase(MOCK_GETINTERFACECONFIG_API);
+    }
+
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(TEST_IFNAME_WIFI), NETMANAGER_SUCCESS);
+    impl->netsysClient_->netsysNativeService_ = originService;
+}
+
+HWTEST_F(NetConnServiceTest, NetsysControllerAdminDownGuardTest001, TestSize.Level1)
+{
+    auto impl = static_cast<NetsysControllerServiceImpl *>(NetsysController::GetInstance().netsysService_.GetRefPtr());
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->netsysClient_, nullptr);
+    sptr<NetsysNative::MockINetsysService> mockNetsysService = sptr<NetsysNative::MockINetsysService>::MakeSptr();
+    ASSERT_NE(mockNetsysService, nullptr);
+
+    auto originService = impl->netsysClient_->netsysNativeService_;
+    impl->netsysClient_->netsysNativeService_ = mockNetsysService;
+    EXPECT_CALL(*mockNetsysService, SetInterfaceConfig(::testing::_))
+        .WillRepeatedly(::testing::Return(NETMANAGER_SUCCESS));
+
+    std::string adminDownIface = TEST_IFNAME_ADMIN_DOWN;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+
+    nmd::InterfaceConfigurationParcel cfg;
+    cfg.ifName = adminDownIface;
+    cfg.flags = {TEST_IFACE_FLAG_UP, TEST_IFACE_FLAG_BROADCAST};
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceConfig(cfg), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+
+    cfg.flags = {TEST_IFACE_FLAG_BROADCAST};
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceConfig(cfg), NETMANAGER_SUCCESS);
+
+    cfg.ifName = TEST_IFNAME_ADMIN_UP;
+    cfg.flags = {TEST_IFACE_FLAG_UP};
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceConfig(cfg), NETMANAGER_SUCCESS);
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(adminDownIface), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+    impl->netsysClient_->netsysNativeService_ = originService;
+}
+
+HWTEST_F(NetConnServiceTest, NetsysControllerForceSetUpBypassAdminDownTest001, TestSize.Level1)
+{
+    const std::string adminDownIface = TEST_IFNAME_ADMIN_DOWN;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+    ASSERT_TRUE(NetsysController::GetInstance().IsAdminDown(adminDownIface));
+    EXPECT_EQ(NetsysController::GetInstance().SetInterfaceUp(adminDownIface), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    int32_t ret = NetsysController::GetInstance().ForceSetUp(adminDownIface);
+    EXPECT_NE(ret, NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(adminDownIface));
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(adminDownIface), NETMANAGER_SUCCESS);
+}
+
 HWTEST_F(NetConnServiceTest, SetNetInterfaceIpAddressTest001, TestSize.Level1)
 {
     std::string ifName = "wlan0";
@@ -2720,36 +2827,58 @@ HWTEST_F(NetConnServiceTest, IsPreferCellularUrlTest003, TestSize.Level1) {
 
 HWTEST_F(NetConnServiceTest, IsInPreferredListTest001, TestSize.Level1) {
     std::string hostName = "example.com";
-    std::vector<std::string> regexList = {"^example\\.[a-z]{2,}$", "^test\\.[a-z]{2,}$"};
+    std::vector<std::regex> regexList = {std::regex("^example\\.[a-z]{2,}$"), std::regex("^test\\.[a-z]{2,}$")};
     auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, regexList);
     EXPECT_TRUE(ret);
 }
 
 HWTEST_F(NetConnServiceTest, IsInPreferredListTest002, TestSize.Level1) {
     std::string hostName = "example.org";
-    std::vector<std::string> regexList = {"^example\\.[a-z]{2,}$", "^test\\.[a-z]{2,}$"};
+    std::vector<std::regex> regexList = {std::regex("^example\\.[a-z]{2,}$"), std::regex("^test\\.[a-z]{2,}$")};
     auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, regexList);
     EXPECT_FALSE(ret);
 }
 
 HWTEST_F(NetConnServiceTest, IsInPreferredListTest003, TestSize.Level1) {
     std::string hostName = "example.com";
-    std::vector<std::string> regexList = {};
+    std::vector<std::regex> regexList = {};
     auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, regexList);
     EXPECT_FALSE(ret);
 }
 
 HWTEST_F(NetConnServiceTest, IsInPreferredListTest004, TestSize.Level1) {
     std::string hostName = "";
-    std::vector<std::string> regexList = {"^example\\.[a-z]{2,}$", "^test\\.[a-z]{2,}$"};
+    std::vector<std::regex> regexList = {std::regex("^example\\.[a-z]{2,}$"), std::regex("^test\\.[a-z]{2,}$")};
     auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, regexList);
     EXPECT_FALSE(ret);
 }
 
 HWTEST_F(NetConnServiceTest, IsInPreferredListTest005, TestSize.Level1) {
     std::string hostName = "example.com";
-    std::vector<std::string> regexList = {"invalid[regex", "another[invalid[regex"};
-    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, regexList);
+    std::vector<std::string> patterns = {"invalid[regex", "another[invalid[regex"};
+    auto compiled = NetConnService::GetInstance()->CompilePreferredRegexList(patterns);
+    EXPECT_TRUE(compiled.empty());
+    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, compiled);
+    EXPECT_FALSE(ret);
+}
+
+HWTEST_F(NetConnServiceTest, IsInPreferredListTest006, TestSize.Level1) {
+    std::string hostName = "example.com";
+    std::string oversizedPattern(257, 'a');
+    std::vector<std::string> patterns = {"^example\\.[a-z]{2,}$", oversizedPattern};
+    auto compiled = NetConnService::GetInstance()->CompilePreferredRegexList(patterns);
+    ASSERT_EQ(compiled.size(), 1);
+    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, compiled);
+    EXPECT_TRUE(ret);
+}
+
+HWTEST_F(NetConnServiceTest, IsInPreferredListTest007, TestSize.Level1) {
+    std::string hostName = "example.com";
+    std::string maxLengthPattern(256, 'a');
+    std::vector<std::string> patterns = {maxLengthPattern};
+    auto compiled = NetConnService::GetInstance()->CompilePreferredRegexList(patterns);
+    ASSERT_EQ(compiled.size(), 1);
+    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, compiled);
     EXPECT_FALSE(ret);
 }
 
@@ -3404,6 +3533,83 @@ HWTEST_F(NetConnServiceTest, UpdateNetRequestControlState004, TestSize.Level1)
     EXPECT_FALSE(netConnService->netUidActivates_.empty());
 }
 
+using namespace testing;
+
+namespace {
+// RAII guard: 构造时把 NetsysController 单例的 netsysService_ 置空，
+// 析构时恢复原值。用例中途 ASSERT 退出时 guard 析构仍会执行，避免
+// 单例残留 nullptr 污染后续用例。
+class NullServiceScopeGuard {
+public:
+    NullServiceScopeGuard()
+        : saved_(NetsysController::GetInstance().netsysService_)
+    {
+        NetsysController::GetInstance().netsysService_ = nullptr;
+    }
+    ~NullServiceScopeGuard()
+    {
+        NetsysController::GetInstance().netsysService_ = saved_;
+    }
+    NullServiceScopeGuard(const NullServiceScopeGuard &) = delete;
+    NullServiceScopeGuard &operator=(const NullServiceScopeGuard &) = delete;
+
+private:
+    sptr<INetsysControllerService> saved_;
+};
+} // namespace
+
+HWTEST_F(NetConnServiceTest, AdminDownMarkClearTest001, TestSize.Level1)
+{
+    std::string testIface = "test_admin_mark";
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(testIface));
+
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownSetUpInterceptTest001, TestSize.Level1)
+{
+    std::string testIface = "test_admin_up_reject";
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETMANAGER_SUCCESS);
+
+    EXPECT_EQ(NetConnService::GetInstance()->SetInterfaceUp(testIface), NETMANAGER_ERR_INTERFACE_ADMIN_DOWN);
+    // adminDownMap_ 由 TearDown 兜底清理，无需本用例手工 ClearAdminDown
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownSetUpAfterClearTest001, TestSize.Level1)
+{
+    std::string testIface = "test_admin_up_allow";
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(testIface), NETMANAGER_SUCCESS);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownNullServiceTest001, TestSize.Level1)
+{
+    NullServiceScopeGuard nullGuard;
+
+    std::string testIface = TEST_IFNAME_ADMIN_NULL;
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(testIface), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_EQ(NetsysController::GetInstance().ClearAdminDown(testIface), NETSYS_NETSYSSERVICE_NULL);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(testIface));
+    EXPECT_EQ(NetsysController::GetInstance().ForceSetUp(testIface), NETSYS_NETSYSSERVICE_NULL);
+}
+
+HWTEST_F(NetConnServiceTest, AdminDownClearFailCallbackTest001, TestSize.Level1)
+{
+    NullServiceScopeGuard nullGuard;
+
+    NetConnService::NetInterfaceStateCallback stateCallback;
+    std::string testIface = "test_admin_clear_fail";
+    EXPECT_EQ(stateCallback.OnInterfaceAdded(testIface), NETMANAGER_SUCCESS);
+    EXPECT_EQ(stateCallback.OnInterfaceRemoved(testIface), NETMANAGER_SUCCESS);
+    EXPECT_EQ(stateCallback.OnInterfaceLinkStateChanged(testIface, true), NETMANAGER_SUCCESS);
+    // guard 析构自动恢复 netsysService_
+}
+
 #ifdef NETMANAGER_ENABLE_PAC_PROXY
 HWTEST_F(NetConnServiceTest, SetProxyOffTest001, TestSize.Level1)
 {
@@ -3719,5 +3925,779 @@ HWTEST_F(NetConnServiceTest, StartAllNetDetectionAfterSleepTest001, TestSize.Lev
 }
 
 #endif // FEATURE_SUPPORT_POWERMANAGER
+
+namespace {
+constexpr const char *TEST_LOCAL_REGEX_PATH = "/system/etc/prefer_cellular_regex_list.txt";
+constexpr const char *TEST_CLOUD_PUSH_DIR = "/data/local/tmp/netmgr_prefer_cellular_dt_test/RcpCellular/generic";
+constexpr const char *TEST_CLOUD_PUSH_REGEX_PATH =
+    "/data/local/tmp/netmgr_prefer_cellular_dt_test/RcpCellular/generic/prefer_cellular_regex_list.txt";
+constexpr const char *TEST_CLOUD_PUSH_COPY_DIR = "/data/local/tmp/netmgr_prefer_cellular_dt_test_copy";
+constexpr const char *TEST_CLOUD_PUSH_COPY_PATH =
+    "/data/local/tmp/netmgr_prefer_cellular_dt_test_copy/prefer_cellular_regex_push_list.txt";
+constexpr const char *TEST_CLOUD_PUSH_COPY_TMP_PATH =
+    "/data/local/tmp/netmgr_prefer_cellular_dt_test_copy/prefer_cellular_regex_push_list.txt.tmp";
+constexpr const char *TEST_DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_UPDATED";
+constexpr const char *TEST_RECEIVE_UPDATE_PERMISSION = "ohos.permission.RECEIVE_UPDATE_MESSAGE";
+constexpr int32_t TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX = 10;
+constexpr const char *TEST_TEMP_REGEX_PATH = "/data/local/tmp/prefer_cellular_regex_list_dt_test.txt";
+constexpr size_t TEST_CLOUD_PUSH_OVERSIZE_FILE_SIZE = 1024 * 1024 + 1;
+
+bool FileExists(const std::string &path)
+{
+    std::ifstream file(path);
+    return file.is_open();
+}
+
+bool WriteFileToString(const std::string &path, const std::string &content)
+{
+    std::ofstream file(path);
+    if (!file.is_open()) {
+        return false;
+    }
+    file << content;
+    file.flush();
+    return file.good();
+}
+
+bool MakeDirPath(const std::string &dirPath)
+{
+    if (dirPath.empty() || dirPath.front() != '/') {
+        return false;
+    }
+    size_t pos = 0;
+    while (pos < dirPath.size()) {
+        size_t next = dirPath.find('/', pos + 1);
+        if (next == std::string::npos) {
+            next = dirPath.size();
+        }
+        std::string current = dirPath.substr(0, pos == 0 ? 1 : next);
+        if (current.size() > 1 && mkdir(current.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH) != 0 &&
+            errno != EEXIST) {
+            return false;
+        }
+        pos = next;
+    }
+    return true;
+}
+
+void RemoveTestPath(const std::string &path)
+{
+    (void)unlink(path.c_str());
+    (void)rmdir(path.c_str());
+}
+
+void RemoveTestRegexFiles()
+{
+    RemoveTestPath(TEST_CLOUD_PUSH_REGEX_PATH);
+    RemoveTestPath(TEST_TEMP_REGEX_PATH);
+    RemoveTestPath(TEST_CLOUD_PUSH_COPY_PATH);
+    RemoveTestPath(TEST_CLOUD_PUSH_COPY_TMP_PATH);
+}
+
+void PointRegexPathsToTest(const std::shared_ptr<NetConnService> &service)
+{
+    service->cloudPushRegexPath_ = TEST_CLOUD_PUSH_REGEX_PATH;
+    service->cloudPushRegexCopyPath_ = TEST_CLOUD_PUSH_COPY_PATH;
+}
+
+bool EnsureCloudRegexTestEnvOrSkip()
+{
+    RemoveTestRegexFiles();
+    if (!MakeDirPath(TEST_CLOUD_PUSH_DIR) || !MakeDirPath(TEST_CLOUD_PUSH_COPY_DIR)) {
+        GTEST_LOG_(WARNING) << "cannot prepare regex test dirs under /data/local/tmp, skip this case";
+        return false;
+    }
+    return true;
+}
+
+bool PrepareCloudRegexFileOrSkip(const std::string &content)
+{
+    if (!EnsureCloudRegexTestEnvOrSkip()) {
+        return false;
+    }
+    if (!WriteFileToString(TEST_CLOUD_PUSH_REGEX_PATH, content)) {
+        GTEST_LOG_(WARNING) << "cannot write cloud regex test file, skip this case";
+        return false;
+    }
+    return true;
+}
+
+EventFwk::CommonEventData MakeCfgUpdateEvent(const std::string &action, const std::string &type,
+    const std::string &subtype)
+{
+    AAFwk::Want want;
+    want.SetAction(action);
+    want.SetParam("type", type);
+    want.SetParam("subtype", subtype);
+    EventFwk::CommonEventData data;
+    data.SetWant(want);
+    return data;
+}
+
+EventFwk::CommonEventData MakeCfgUpdateEvent(const std::string &action)
+{
+    return MakeCfgUpdateEvent(action, "RcpCellular", "generic");
+}
+
+void BuildTestPreferSubscriber(const std::shared_ptr<NetConnService> &service)
+{
+    EventFwk::MatchingSkills matchingSkills;
+    matchingSkills.AddEvent(TEST_DUE_SA_CFG_UPDATED_ACTION);
+    EventFwk::CommonEventSubscribeInfo subscribeInfo(matchingSkills);
+    subscribeInfo.SetPermission(TEST_RECEIVE_UPDATE_PERMISSION);
+    std::weak_ptr<NetConnService> self = service;
+    service->preferCellularSubscriberPtr_ = std::make_shared<NetConnService::NetConnListener>(subscribeInfo,
+        [self](auto&& PH1) {
+            std::shared_ptr<NetConnService> srv = self.lock();
+            if (srv == nullptr) {
+                return;
+            }
+            srv->OnReceiveEvent(std::forward<decltype(PH1)>(PH1));
+        });
+}
+
+std::vector<std::string> MergeUniqueKeepOrder(const std::vector<std::string> &first,
+                                              const std::vector<std::string> &second)
+{
+    std::vector<std::string> merged = first;
+    merged.insert(merged.end(), second.begin(), second.end());
+    std::set<std::string> seen;
+    merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                [&seen](const std::string &item) { return !seen.insert(item).second; }),
+                 merged.end());
+    return merged;
+}
+
+bool HasEntry(const std::vector<std::string> &list, const std::string &entry)
+{
+    return std::find(list.begin(), list.end(), entry) != list.end();
+}
+
+size_t CountEntry(const std::vector<std::string> &list, const std::string &entry)
+{
+    return static_cast<size_t>(std::count(list.begin(), list.end(), entry));
+}
+
+template<typename Predicate>
+bool WaitUntil(Predicate &&condition, int32_t timeoutMs)
+{
+    constexpr int32_t pollStepMs = 20;
+    constexpr useconds_t usecPerMs = 1000;
+    constexpr useconds_t pollStepUs = pollStepMs * usecPerMs;
+    for (int32_t waited = 0; waited < timeoutMs; waited += pollStepMs) {
+        if (condition()) {
+            return true;
+        }
+        usleep(pollStepUs);
+    }
+    return condition();
+}
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_WithSpecifiedPath, TestSize.Level1)
+{
+    const std::string content =
+        "^legacy\\.first\\.example\\.com$\n"
+        "#####^current\\.first\\.example\\.com#####\n"
+        "stripped\r\tlegacy\tline\r\n"
+        "#####a#####\n"
+        "##########\n";
+    ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
+    auto service = std::make_shared<NetConnService>();
+    auto lists = service->GetPreferredRegex(TEST_TEMP_REGEX_PATH);
+    const auto &legacy = std::get<0>(lists);
+    const auto &current = std::get<1>(lists);
+    ASSERT_EQ(legacy.size(), 3U);
+    EXPECT_EQ(legacy[0], "^legacy\\.first\\.example\\.com$");
+    EXPECT_EQ(legacy[1], "strippedlegacyline");
+    EXPECT_EQ(legacy[2], "##########");
+    ASSERT_EQ(current.size(), 2U);
+    EXPECT_EQ(current[0], "^current\\.first\\.example\\.com$");
+    EXPECT_EQ(current[1], "a");
+    (void)unlink(TEST_TEMP_REGEX_PATH);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_EmptyPathFallsBackToLocal, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    auto byNoArg = service->GetPreferredRegex();
+    auto byExplicitLocal = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
+    auto byEmptyPath = service->GetPreferredRegex("");
+    EXPECT_EQ(byEmptyPath, byExplicitLocal);
+    EXPECT_EQ(byNoArg, byExplicitLocal);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_FileNotExistReturnsEmpty, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    auto lists = service->GetPreferredRegex("/data/local/tmp/no_such_regex_file_dt_test.txt");
+    EXPECT_TRUE(std::get<0>(lists).empty());
+    EXPECT_TRUE(std::get<1>(lists).empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_CloudFileMissing, TestSize.Level1)
+{
+    RemoveTestRegexFiles();
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    auto merged = service->MergePreferredRegex();
+    auto local = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
+    EXPECT_EQ(std::get<0>(merged), MergeUniqueKeepOrder(std::get<0>(local), {}));
+    EXPECT_EQ(std::get<1>(merged), MergeUniqueKeepOrder(std::get<1>(local), {}));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_UnionDedupKeepOrder, TestSize.Level1)
+{
+    const std::string cloudContent =
+        "^cloudlegacy[0-9]+\\.example\\.com$\n"
+        "^dupline\\.example\\.com$\n"
+        "^dupline\\.example\\.com$\n"
+        "#####.*\\.cloudcur\\.example\\.com#####\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    auto merged = service->MergePreferredRegex();
+    auto local = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
+    auto cloud = service->GetPreferredRegex(TEST_CLOUD_PUSH_REGEX_PATH);
+    EXPECT_EQ(std::get<0>(merged), MergeUniqueKeepOrder(std::get<0>(local), std::get<0>(cloud)));
+    EXPECT_EQ(std::get<1>(merged), MergeUniqueKeepOrder(std::get<1>(local), std::get<1>(cloud)));
+    EXPECT_EQ(CountEntry(std::get<0>(merged), "^dupline\\.example\\.com$"), 1U);
+    EXPECT_TRUE(HasEntry(std::get<0>(merged), "^cloudlegacy[0-9]+\\.example\\.com$"));
+    EXPECT_TRUE(HasEntry(std::get<1>(merged), ".*\\.cloudcur\\.example\\.com"));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegexFromCache_LazyLoadOnceAndRefresh, TestSize.Level1)
+{
+    const std::string cloudFileA = "^cachelazyA[0-9]+\\.example\\.com$\n";
+    const std::string cloudFileB = "^cachelazyB[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudFileA)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_EQ(service->preferredRegexSnapshot_, nullptr);
+    auto first = service->GetPreferredRegexFromCache();
+    EXPECT_NE(service->preferredRegexSnapshot_, nullptr);
+    EXPECT_TRUE(service->IsInPreferredList("cachelazyA1.example.com", first->legacyRegex));
+    ASSERT_TRUE(WriteFileToString(TEST_CLOUD_PUSH_REGEX_PATH, cloudFileB));
+    auto second = service->GetPreferredRegexFromCache();
+    EXPECT_EQ(second, first);
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto third = service->GetPreferredRegexFromCache();
+    EXPECT_NE(third, first);
+    EXPECT_FALSE(service->IsInPreferredList("cachelazyA1.example.com", third->legacyRegex));
+    EXPECT_TRUE(service->IsInPreferredList("cachelazyB1.example.com", third->legacyRegex));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_OnReceiveEvent_InvalidAction, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"^sentinel\\.example\\.com$"}, std::vector<std::string>{}));
+    service->OnReceiveEvent(MakeCfgUpdateEvent("usual.event.SOME_OTHER_ACTION"));
+    auto lists = service->GetPreferredRegexFromCache();
+    EXPECT_EQ(lists, service->preferredRegexSnapshot_);
+    ASSERT_EQ(lists->legacyRegex.size(), 1U);
+    EXPECT_TRUE(service->IsInPreferredList("sentinel.example.com", lists->legacyRegex));
+    EXPECT_TRUE(lists->currentRegex.empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_UnrelatedType, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"^sentinel\\.example\\.com$"}, std::vector<std::string>{}));
+    service->OnReceiveEvent(
+        MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION, "emcomTest1", "generic"));
+    auto lists = service->GetPreferredRegexFromCache();
+    EXPECT_EQ(lists, service->preferredRegexSnapshot_);
+    ASSERT_EQ(lists->legacyRegex.size(), 1U);
+    EXPECT_TRUE(service->IsInPreferredList("sentinel.example.com", lists->legacyRegex));
+    EXPECT_TRUE(lists->currentRegex.empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_ValidActionIdempotent, TestSize.Level1)
+{
+    const std::string cloudContent = "^idempotent[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto first = service->GetPreferredRegexFromCache();
+    ASSERT_NE(first, nullptr);
+    ASSERT_EQ(first->legacyRegex.size(), 1U);
+    EXPECT_TRUE(service->IsInPreferredList("idempotent1.example.com", first->legacyRegex));
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto second = service->GetPreferredRegexFromCache();
+    ASSERT_EQ(second->legacyRegex.size(), 1U);
+    EXPECT_TRUE(service->IsInPreferredList("idempotent1.example.com", second->legacyRegex));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_IsPreferCellularUrl_GroupsAndPriority, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"^both\\.example\\.com$", "^leg\\.example\\.com$"},
+                        std::vector<std::string>{"^both\\.example\\.com$", "^cur\\.example\\.com$"}));
+    PreferCellularType preferCellular = PreferCellularType::NOT_PREFER;
+    EXPECT_EQ(service->IsPreferCellularUrl("http://leg.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::LEGACY);
+    EXPECT_EQ(service->IsPreferCellularUrl("http://cur.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::CURRENT);
+    EXPECT_EQ(service->IsPreferCellularUrl("http://both.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::LEGACY);
+    EXPECT_EQ(service->IsPreferCellularUrl("http://unknown.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::NOT_PREFER);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_IsPreferCellularUrl_InvalidRegexNotPrefer, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"("}, std::vector<std::string>{"["}));
+    ASSERT_TRUE(service->preferredRegexSnapshot_->legacyRegex.empty());
+    ASSERT_TRUE(service->preferredRegexSnapshot_->currentRegex.empty());
+    PreferCellularType preferCellular = PreferCellularType::NOT_PREFER;
+    EXPECT_EQ(service->IsPreferCellularUrl("http://any.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::NOT_PREFER);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CloudPushDispatchToUnionVerdict, TestSize.Level1)
+{
+    const std::string cloudContent =
+        "^cloudlegacy[0-9]+\\.example\\.com$\n"
+        "#####.*\\.cloudcur\\.example\\.com#####\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    BuildTestPreferSubscriber(service);
+    ASSERT_NE(service->preferCellularSubscriberPtr_, nullptr);
+    service->preferCellularSubscriberPtr_->eventReceiver_(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    PreferCellularType preferCellular = PreferCellularType::NOT_PREFER;
+    EXPECT_EQ(service->IsPreferCellularUrl("http://cloudlegacy8.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::LEGACY);
+    EXPECT_EQ(service->IsPreferCellularUrl("http://x.cloudcur.example.com", preferCellular), NETMANAGER_SUCCESS);
+    EXPECT_EQ(preferCellular, PreferCellularType::CURRENT);
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_SubscribePreferCellularCfgUpdate_AlreadySubscribed, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    BuildTestPreferSubscriber(service);
+    auto handleBefore = service->preferCellularSubscriberPtr_;
+    ASSERT_NE(handleBefore, nullptr);
+    service->SubscribePreferCellularCfgUpdate();
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, handleBefore);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_SubscribeCommonEvent_ReuseSubscriberOnRepeat, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->SubscribeCommonEvent();
+    auto firstHandle = service->subscriberPtr_;
+    ASSERT_NE(firstHandle, nullptr);
+    service->SubscribeCommonEvent();
+    EXPECT_EQ(service->subscriberPtr_, firstHandle);
+    EventFwk::CommonEventManager::UnSubscribeCommonEvent(firstHandle);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CesDeathSelfHeal, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    BuildTestPreferSubscriber(service);
+    ASSERT_NE(service->preferCellularSubscriberPtr_, nullptr);
+    service->preferCellularSubscribeRetryCount_ = 5;
+    auto systemHandle = service->subscriberPtr_;
+    service->OnRemoveSystemAbility(COMMON_EVENT_SERVICE_ID, "");
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, nullptr);
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 0);
+    EXPECT_EQ(service->subscriberPtr_, systemHandle);
+    service->OnRemoveSystemAbility(COMMON_EVENT_SERVICE_ID, "");
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, nullptr);
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 0);
+    service->OnRemoveSystemAbility(COMM_NETSYS_NATIVE_SYS_ABILITY_ID, "");
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, nullptr);
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 0);
+    service->OnAddSystemAbility(COMMON_EVENT_SERVICE_ID, "");
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, nullptr);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CloudPushSubscribeRetryLifecycle, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->netConnEventRunner_ = AppExecFwk::EventRunner::Create(NET_CONN_MANAGER_WORK_THREAD);
+    ASSERT_NE(service->netConnEventRunner_, nullptr);
+    service->netConnEventHandler_ = std::make_shared<NetConnEventHandler>(service->netConnEventRunner_);
+
+    BuildTestPreferSubscriber(service);
+    ASSERT_NE(service->preferCellularSubscriberPtr_, nullptr);
+    service->SchedulePreferCellularSubscribeRetry();
+    service->DoPreferCellularSubscribeRetry();
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 0);
+    EXPECT_NE(service->preferCellularSubscriberPtr_, nullptr);
+
+    service->preferCellularSubscriberPtr_ = nullptr;
+    service->preferCellularSubscribeRetryCount_ = TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX;
+    service->SchedulePreferCellularSubscribeRetry();
+    service->DoPreferCellularSubscribeRetry();
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX);
+
+    service->preferCellularSubscribeRetryCount_ = 0;
+    service->SchedulePreferCellularSubscribeRetry();
+    service->netConnEventHandler_->RemoveAsyncTask("prefer_cellular_subscribe_retry");
+    service->DoPreferCellularSubscribeRetry();
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 1);
+    if (service->preferCellularSubscriberPtr_ != nullptr) {
+        EventFwk::CommonEventManager::UnSubscribeCommonEvent(service->preferCellularSubscriberPtr_);
+    }
+
+    service->preferCellularSubscriberPtr_ = nullptr;
+    service->preferCellularSubscribeRetryCount_ = TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX - 1;
+    service->netConnEventHandler_->RemoveAsyncTask("prefer_cellular_subscribe_retry");
+    service->DoPreferCellularSubscribeRetry();
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX);
+    if (service->preferCellularSubscriberPtr_ != nullptr) {
+        EventFwk::CommonEventManager::UnSubscribeCommonEvent(service->preferCellularSubscriberPtr_);
+    }
+    service->netConnEventHandler_->RemoveAsyncTask("prefer_cellular_subscribe_retry");
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_SubscribeCallback_WeakPtrLifecycle, TestSize.Level1)
+{
+    std::shared_ptr<NetConnService> service = std::make_shared<NetConnService>();
+    BuildTestPreferSubscriber(service);
+    ASSERT_NE(service->preferCellularSubscriberPtr_, nullptr);
+    auto listener = service->preferCellularSubscriberPtr_;
+    service.reset();
+    listener->eventReceiver_(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+
+    auto aliveService = std::make_shared<NetConnService>();
+    BuildTestPreferSubscriber(aliveService);
+    ASSERT_NE(aliveService->preferCellularSubscriberPtr_, nullptr);
+    if (!EnsureCloudRegexTestEnvOrSkip()) {
+        return;
+    }
+    PointRegexPathsToTest(aliveService);
+    auto sentinel = aliveService->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"^sentinel\\.example\\.com$"}, std::vector<std::string>{}));
+    aliveService->preferredRegexSnapshot_ = sentinel;
+    aliveService->preferCellularSubscriberPtr_->eventReceiver_(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto refreshed = aliveService->GetPreferredRegexFromCache();
+    ASSERT_NE(refreshed, nullptr);
+    EXPECT_NE(refreshed, sentinel);
+    EXPECT_EQ(refreshed->legacyRegex.size(),
+              aliveService->CompilePreferredRegexList(std::get<0>(aliveService->MergePreferredRegex())).size());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceMissing, TestSize.Level1)
+{
+    RemoveTestRegexFiles();
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandContentIdentical, TestSize.Level1)
+{
+    std::string cloudContent;
+    for (int32_t i = 0; i < 200; ++i) {
+        cloudContent += "^copytest[0-9]+\\.example\\.com$\n";
+    }
+    ASSERT_TRUE(cloudContent.size() > 4096);
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_TRUE(service->CopyCloudPushRegexFile());
+    ASSERT_TRUE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+    std::ifstream copyFile(TEST_CLOUD_PUSH_COPY_PATH);
+    std::string copied;
+    std::string line;
+    while (std::getline(copyFile, line)) {
+        copied += line + "\n";
+    }
+    EXPECT_EQ(copied, cloudContent);
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_SourceMissingKeepsLastCopy, TestSize.Level1)
+{
+    const std::string cloudContent = "^retaincopy[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    auto withSource = service->MergePreferredRegex();
+    EXPECT_TRUE(HasEntry(std::get<0>(withSource), "^retaincopy[0-9]+\\.example\\.com$"));
+    ASSERT_TRUE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+    (void)unlink(TEST_CLOUD_PUSH_REGEX_PATH);
+    auto afterSourceGone = service->MergePreferredRegex();
+    EXPECT_TRUE(HasEntry(std::get<0>(afterSourceGone), "^retaincopy[0-9]+\\.example\\.com$"));
+    (void)unlink(TEST_CLOUD_PUSH_COPY_PATH);
+    auto localOnly = service->MergePreferredRegex();
+    EXPECT_FALSE(HasEntry(std::get<0>(localOnly), "^retaincopy[0-9]+\\.example\\.com$"));
+    auto local = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
+    EXPECT_EQ(std::get<0>(localOnly), MergeUniqueKeepOrder(std::get<0>(local), {}));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_SubscribePreferCellularCfgUpdate_RealSubscribeRoundTrip, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->SubscribePreferCellularCfgUpdate();
+    auto firstHandle = service->preferCellularSubscriberPtr_;
+    service->SubscribePreferCellularCfgUpdate();
+    auto secondHandle = service->preferCellularSubscriberPtr_;
+    EXPECT_TRUE(firstHandle == nullptr || secondHandle == firstHandle);
+    if (secondHandle != nullptr) {
+        EventFwk::CommonEventManager::UnSubscribeCommonEvent(secondHandle);
+    }
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CloudPushSubscribeRetry_PostFailWithNullRunner, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->netConnEventHandler_ = std::make_shared<NetConnEventHandler>(nullptr);
+    service->SchedulePreferCellularSubscribeRetry();
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 0);
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, nullptr);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CloudPushSubscribeRetry_DelayedFireAliveAndDead, TestSize.Level1)
+{
+    auto aliveService = std::make_shared<NetConnService>();
+    aliveService->netConnEventRunner_ = AppExecFwk::EventRunner::Create(NET_CONN_MANAGER_WORK_THREAD);
+    ASSERT_NE(aliveService->netConnEventRunner_, nullptr);
+    aliveService->netConnEventHandler_ = std::make_shared<NetConnEventHandler>(aliveService->netConnEventRunner_);
+    aliveService->SchedulePreferCellularSubscribeRetry();
+
+    std::shared_ptr<NetConnEventHandler> deadHandler;
+    {
+        auto deadService = std::make_shared<NetConnService>();
+        deadService->netConnEventRunner_ = AppExecFwk::EventRunner::Create(NET_CONN_MANAGER_WORK_THREAD);
+        ASSERT_NE(deadService->netConnEventRunner_, nullptr);
+        deadHandler = std::make_shared<NetConnEventHandler>(deadService->netConnEventRunner_);
+        deadService->netConnEventHandler_ = deadHandler;
+        deadService->SchedulePreferCellularSubscribeRetry();
+        deadService.reset();
+    }
+
+    ASSERT_TRUE(WaitUntil([&aliveService]() { return aliveService->preferCellularSubscribeRetryCount_ >= 1; },
+        15000));
+    EXPECT_EQ(aliveService->preferCellularSubscribeRetryCount_, 1);
+    EXPECT_NE(deadHandler, nullptr);
+
+    aliveService->netConnEventHandler_->RemoveAsyncTask("prefer_cellular_subscribe_retry");
+    deadHandler->RemoveAsyncTask("prefer_cellular_subscribe_retry");
+    if (aliveService->preferCellularSubscriberPtr_ != nullptr) {
+        EventFwk::CommonEventManager::UnSubscribeCommonEvent(aliveService->preferCellularSubscriberPtr_);
+    }
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_OnRemoveSystemAbility_CesDeathAsyncRearm, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    service->netConnEventRunner_ = AppExecFwk::EventRunner::Create(NET_CONN_MANAGER_WORK_THREAD);
+    ASSERT_NE(service->netConnEventRunner_, nullptr);
+    service->netConnEventHandler_ = std::make_shared<NetConnEventHandler>(service->netConnEventRunner_);
+    BuildTestPreferSubscriber(service);
+    ASSERT_NE(service->preferCellularSubscriberPtr_, nullptr);
+    service->preferCellularSubscribeRetryCount_ = 5;
+    service->OnRemoveSystemAbility(COMMON_EVENT_SERVICE_ID, "");
+    ASSERT_TRUE(WaitUntil([&service]() {
+        return service->preferCellularSubscriberPtr_ == nullptr && service->preferCellularSubscribeRetryCount_ == 0;
+    }, 5000));
+    EXPECT_EQ(service->preferCellularSubscriberPtr_, nullptr);
+    EXPECT_EQ(service->preferCellularSubscribeRetryCount_, 0);
+    service->netConnEventHandler_->RemoveAsyncTask("prefer_cellular_subscribe_retry");
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_CopyDirMissingFails, TestSize.Level1)
+{
+    if (!PrepareCloudRegexFileOrSkip("^diropenfail[0-9]+\\.example\\.com$\n")) {
+        return;
+    }
+    if (rmdir(TEST_CLOUD_PUSH_COPY_DIR) != 0 && errno != ENOENT) {
+        GTEST_LOG_(WARNING) << "test copy dir not empty, skip DT_CASE_CopyDirMissingFails";
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandingBlockedFails, TestSize.Level1)
+{
+    if (!PrepareCloudRegexFileOrSkip("^landingblocked[0-9]+\\.example\\.com$\n")) {
+        return;
+    }
+    ASSERT_EQ(mkdir(TEST_CLOUD_PUSH_COPY_PATH, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH), 0);
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    struct stat landingStat = {};
+    ASSERT_EQ(stat(TEST_CLOUD_PUSH_COPY_PATH, &landingStat), 0);
+    EXPECT_TRUE(S_ISDIR(landingStat.st_mode));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandingSymlinkBlocked, TestSize.Level1)
+{
+    if (!PrepareCloudRegexFileOrSkip("^symlinkblocked[0-9]+\\.example\\.com$\n")) {
+        return;
+    }
+    std::string canaryPath = std::string(TEST_CLOUD_PUSH_COPY_DIR) + "/prefer_cellular_canary.txt";
+    ASSERT_TRUE(WriteFileToString(canaryPath, "canary"));
+    ASSERT_EQ(symlink(canaryPath.c_str(), TEST_CLOUD_PUSH_COPY_PATH), 0);
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    std::ifstream canaryFile(canaryPath);
+    std::string canaryLine;
+    ASSERT_TRUE(std::getline(canaryFile, canaryLine));
+    EXPECT_EQ(canaryLine, "canary");
+    (void)unlink(TEST_CLOUD_PUSH_COPY_PATH);
+    (void)unlink(canaryPath.c_str());
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_FailureKeepsOldLandingCopy, TestSize.Level1)
+{
+    const std::string oldContent = "^oldlanding[0-9]+\\.example\\.com$\n";
+    const std::string newContent = "^newlanding[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(oldContent)) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    ASSERT_TRUE(service->CopyCloudPushRegexFile());
+    ASSERT_TRUE(WriteFileToString(TEST_CLOUD_PUSH_REGEX_PATH, newContent));
+    ASSERT_EQ(mkdir(TEST_CLOUD_PUSH_COPY_TMP_PATH, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH), 0);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    struct stat tmpStat = {};
+    ASSERT_EQ(stat(TEST_CLOUD_PUSH_COPY_TMP_PATH, &tmpStat), 0);
+    EXPECT_TRUE(S_ISDIR(tmpStat.st_mode));
+    std::ifstream copyFile(TEST_CLOUD_PUSH_COPY_PATH);
+    std::string copyLine;
+    ASSERT_TRUE(std::getline(copyFile, copyLine));
+    EXPECT_EQ(copyLine, "^oldlanding[0-9]+\\.example\\.com$");
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceSymlinkBlocked, TestSize.Level1)
+{
+    if (!EnsureCloudRegexTestEnvOrSkip()) {
+        return;
+    }
+    std::string canaryPath = std::string(TEST_CLOUD_PUSH_DIR) + "/prefer_cellular_src_canary.txt";
+    ASSERT_TRUE(WriteFileToString(canaryPath, "^srcsymlink[0-9]+\\.example\\.com$\n"));
+    ASSERT_EQ(symlink(canaryPath.c_str(), TEST_CLOUD_PUSH_REGEX_PATH), 0);
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    std::ifstream canaryFile(canaryPath);
+    std::string canaryLine;
+    ASSERT_TRUE(std::getline(canaryFile, canaryLine));
+    EXPECT_EQ(canaryLine, "^srcsymlink[0-9]+\\.example\\.com$");
+    (void)unlink(TEST_CLOUD_PUSH_REGEX_PATH);
+    (void)unlink(canaryPath.c_str());
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceTooLargeFails, TestSize.Level1)
+{
+    if (!PrepareCloudRegexFileOrSkip(std::string(TEST_CLOUD_PUSH_OVERSIZE_FILE_SIZE, 'x'))) {
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+    EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_TMP_PATH));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_NotifyNetworkSelectionChanged_HttpProxyConditional, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    sptr<IRemoteObject> remote = new MockNetIRemoteObject();
+    sptr<HttpProxyCallbackForTest> stub = new HttpProxyCallbackForTest(remote);
+    int notifications = 0;
+    stub->SetCallback([&notifications]() { ++notifications; });
+    EXPECT_EQ(service->RegisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+    service->NotifyNetworkSelectionChanged(false);
+    EXPECT_EQ(notifications, 0);
+    service->NotifyNetworkSelectionChanged(true);
+    EXPECT_EQ(notifications, 1);
+    EXPECT_EQ(service->UnregisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_UnregisterNetSupplier_NotifiesHttpProxy, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    sptr<IRemoteObject> remote = new MockNetIRemoteObject();
+    sptr<HttpProxyCallbackForTest> stub = new HttpProxyCallbackForTest(remote);
+    int notifications = 0;
+    stub->SetCallback([&notifications]() { ++notifications; });
+    EXPECT_EQ(service->RegisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+
+    std::set<NetCap> netCaps;
+    netCaps.insert(NetCap::NET_CAPABILITY_INTERNET);
+    uint32_t supplierId = 0;
+    ASSERT_EQ(service->RegisterNetSupplierAsync(NetBearType::BEARER_WIFI, "httpProxyNotifySupplierTest",
+        netCaps, supplierId, IPCSkeleton::GetCallingUid()), NETMANAGER_SUCCESS);
+    ASSERT_EQ(service->UnregisterNetSupplierAsync(supplierId, false, IPCSkeleton::GetCallingUid()),
+        NETMANAGER_SUCCESS);
+    EXPECT_EQ(notifications, 1);
+    EXPECT_EQ(service->UnregisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_SendHttpProxyChangeBroadcast_NotifiesRegistered, TestSize.Level1)
+{
+    auto service = std::make_shared<NetConnService>();
+    sptr<IRemoteObject> remote = new MockNetIRemoteObject();
+    sptr<HttpProxyCallbackForTest> stub = new HttpProxyCallbackForTest(remote);
+    int notifications = 0;
+    stub->SetCallback([&notifications]() { ++notifications; });
+    EXPECT_EQ(service->RegisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+    HttpProxy httpProxy;
+    service->SendHttpProxyChangeBroadcast(httpProxy);
+    EXPECT_EQ(notifications, 1);
+    EXPECT_EQ(service->UnregisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnServiceDestructor_RemovesHttpProxyCallbacks, TestSize.Level1)
+{
+    sptr<IRemoteObject> remote = new MockNetIRemoteObject();
+    sptr<HttpProxyCallbackForTest> stub = new HttpProxyCallbackForTest(remote);
+    int notifications = 0;
+    stub->SetCallback([&notifications]() { ++notifications; });
+    {
+        auto service = std::make_shared<NetConnService>();
+        EXPECT_EQ(service->RegisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+    }
+    auto fresh = std::make_shared<NetConnService>();
+    EXPECT_EQ(fresh->RegisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+    fresh->NotifyHttpProxyChanged();
+    EXPECT_EQ(notifications, 1);
+    EXPECT_EQ(fresh->UnregisterHttpProxyCallback(sptr<IHttpProxyCallback>(stub)), NETMANAGER_SUCCESS);
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

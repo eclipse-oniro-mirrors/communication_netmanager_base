@@ -1008,7 +1008,7 @@ HWTEST_F(DNSParamCacheTest, AddUidRangeDedupTest003, TestSize.Level1)
     uidRangesDup.push_back(uidrange1);
     dnsParCache.AddUidRange(netId, uidRangesDup);
     EXPECT_EQ(dnsParCache.vpnNetId_.size(), 1u);
-    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 1u);
+    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 2u);
 }
 
 HWTEST_F(DNSParamCacheTest, AddUidRangeDedupTest004, TestSize.Level1)
@@ -1023,7 +1023,7 @@ HWTEST_F(DNSParamCacheTest, AddUidRangeDedupTest004, TestSize.Level1)
     std::vector<NetManagerStandard::UidRange> emptyRanges;
     dnsParCache.AddUidRange(netId, emptyRanges);
     EXPECT_EQ(dnsParCache.vpnNetId_.size(), 1u);
-    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 0u);
+    EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 1u);
 }
 
 HWTEST_F(DNSParamCacheTest, DelUidRangeRemoveAllTest001, TestSize.Level1)
@@ -1074,6 +1074,36 @@ HWTEST_F(DNSParamCacheTest, DelUidRangeRemoveAllTest003, TestSize.Level1)
     dnsParCache.DelUidRange(netId, uidRanges);
     EXPECT_EQ(dnsParCache.vpnNetId_.size(), 0u);
     EXPECT_EQ(dnsParCache.vpnUidRanges_.size(), 0u);
+}
+
+HWTEST_F(DNSParamCacheTest, DelUidRangeKeepsReplacedVpnRangeTest001, TestSize.Level1)
+{
+    DnsParamCache dnsParCache;
+    constexpr uint32_t netId = 100;
+    constexpr uint32_t trustedUid = 15000;
+    ASSERT_EQ(dnsParCache.CreateCacheForNet(netId, true), 0);
+    std::vector<std::string> servers = {"10.66.0.53"};
+    std::vector<std::string> domains;
+    ASSERT_EQ(dnsParCache.SetResolverConfig(netId, 1000, 2, servers, domains), 0);
+
+    std::vector<NetManagerStandard::UidRange> oldRanges = {{10000, 20000, 0, netId}};
+    std::vector<NetManagerStandard::UidRange> newRanges = {{trustedUid, trustedUid, 0, netId}};
+    ASSERT_EQ(dnsParCache.AddUidRange(netId, oldRanges), 0);
+    ASSERT_EQ(dnsParCache.AddUidRange(netId, newRanges), 0);
+    ASSERT_EQ(dnsParCache.DelUidRange(netId, oldRanges), 0);
+
+    ASSERT_EQ(dnsParCache.vpnNetId_.size(), 1u);
+    EXPECT_EQ(dnsParCache.vpnNetId_.front(), netId);
+    ASSERT_EQ(dnsParCache.vpnUidRanges_.size(), 1u);
+    EXPECT_EQ(dnsParCache.vpnUidRanges_.front(), newRanges.front());
+
+    std::vector<std::string> outServers;
+    std::vector<std::string> outDomains;
+    uint16_t baseTimeoutMsec = 0;
+    uint8_t retryCount = 0;
+    EXPECT_EQ(dnsParCache.GetVpnResolverConfig(
+        trustedUid, outServers, outDomains, baseTimeoutMsec, retryCount), 0);
+    EXPECT_EQ(outServers, servers);
 }
 
 HWTEST_F(DNSParamCacheTest, GetVpnResolverConfigContinueTest001, TestSize.Level1)
@@ -1816,6 +1846,13 @@ void UnlinkTestBpfMap(int mapFd, const std::string &mapPath)
         unlink(mapPath.c_str());
     }
 }
+
+// Devices without the netsys BPF pin directory (commercial images use a different BPF layout)
+// can neither find nor pin the dns ip to domain map; such cases skip instead of failing.
+bool NetsysBpfMapsDirAvailable()
+{
+    return access("/sys/fs/bpf/netsys/maps", F_OK) == 0;
+}
 } // namespace
 
 HWTEST_F(DNSParamCacheTest, TrySyncPresetDomainIpWithCacheKeyTest001, TestSize.Level1)
@@ -1831,6 +1868,10 @@ HWTEST_F(DNSParamCacheTest, TrySyncPresetDomainIpWithCacheKeyTest001, TestSize.L
 
     // The dns ip to domain map is not pinned by any component on host, create and pin it here
     std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    if (!NetsysBpfMapsDirAvailable()) {
+        GTEST_SKIP() << "netsys BPF maps directory /sys/fs/bpf/netsys/maps is absent on this device; "
+                        "run on a device with the trunk netsys BPF layout";
+    }
     int mapFd = -1;
     ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
 
@@ -1863,6 +1904,10 @@ HWTEST_F(DNSParamCacheTest, SetPresetDomainsClearIpMapTest001, TestSize.Level1)
     NETNATIVE_LOGI("SetPresetDomainsClearIpMapTest001 enter");
     DnsParamCache dnsParCache;
     std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    if (!NetsysBpfMapsDirAvailable()) {
+        GTEST_SKIP() << "netsys BPF maps directory /sys/fs/bpf/netsys/maps is absent on this device; "
+                        "run on a device with the trunk netsys BPF layout";
+    }
     int mapFd = -1;
     ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
 
@@ -1898,6 +1943,10 @@ HWTEST_F(DNSParamCacheTest, GetDnsCacheSyncPresetDomainIpTest001, TestSize.Level
     NETNATIVE_LOGI("GetDnsCacheSyncPresetDomainIpTest001 enter");
     DnsParamCache dnsParCache;
     std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    if (!NetsysBpfMapsDirAvailable()) {
+        GTEST_SKIP() << "netsys BPF maps directory /sys/fs/bpf/netsys/maps is absent on this device; "
+                        "run on a device with the trunk netsys BPF layout";
+    }
     int mapFd = -1;
     ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
 
@@ -2023,6 +2072,166 @@ HWTEST_F(DNSParamCacheTest, GetDnsCacheDefaultNetIdTest001, TestSize.Level1)
     std::vector<AddrInfo> retAddrInfo = dnsParCache.GetDnsCache(0, uid, hostName);
     EXPECT_EQ(retAddrInfo.size(), 1u);
     dnsParCache.DestroyNetworkCache(netId);
+}
+
+HWTEST_F(DNSParamCacheTest, IsPresetDomainForAnyUidLockedTest001, TestSize.Level1)
+{
+    NETNATIVE_LOGI("IsPresetDomainForAnyUidLockedTest001 enter");
+    DnsParamCache dnsParCache;
+    std::map<uint32_t, std::vector<std::string>> presetDomains;
+    presetDomains[20000001] = {"shared.example.com"};
+    presetDomains[20000002] = {"other.example.com"};
+    dnsParCache.SetPresetDomains(presetDomains);
+
+    // A uid without any preset entry still must not see the host as preset
+    EXPECT_FALSE(dnsParCache.IsPresetDomain(20000003, "www.shared.example.com"));
+
+    std::lock_guard<ffrt::mutex> guard(dnsParCache.presetDomainsMutex_);
+    // Exact match on a domain preset for the first uid
+    EXPECT_TRUE(dnsParCache.IsPresetDomainForAnyUidLocked("shared.example.com"));
+    // Suffix match on a domain preset for another uid: the global map must judge by any uid
+    EXPECT_TRUE(dnsParCache.IsPresetDomainForAnyUidLocked("www.shared.example.com"));
+    EXPECT_TRUE(dnsParCache.IsPresetDomainForAnyUidLocked("other.example.com"));
+    // No configured uid preset matches the host
+    EXPECT_FALSE(dnsParCache.IsPresetDomainForAnyUidLocked("www.notpreset.com"));
+}
+
+HWTEST_F(DNSParamCacheTest, SyncDnsResultToBpfMapTest001, TestSize.Level1)
+{
+    NETNATIVE_LOGI("SyncDnsResultToBpfMapTest001 enter");
+    DnsParamCache dnsParCache;
+    std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    int mapFd = -1;
+    ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
+
+    OHOS::NetManagerStandard::BpfMapper<dns_ip_to_domain_key, dns_ip_exists_value> opMap(mapPath.c_str(), BPF_ANY);
+    ASSERT_TRUE(opMap.IsValid());
+    dns_ip_to_domain_key key = {};
+    key.ipAddr = inet_addr("10.1.1.1");
+    dns_ip_exists_value value = {};
+    value.flag = 1;
+    dns_ip_exists_value readValue = {};
+
+    // Empty ip list returns before touching the map at all
+    dnsParCache.SyncDnsResultToBpfMap(20000002, "cdn.other.com", {});
+    EXPECT_EQ(opMap.Write(key, value, BPF_ANY), 0);
+    // No preset domains configured: eviction is a no-op and the map entry stays
+    dnsParCache.SyncDnsResultToBpfMap(20000002, "cdn.other.com", {"10.1.1.1"});
+    EXPECT_EQ(opMap.Read(key, readValue), 0);
+    EXPECT_TRUE(dnsParCache.sharedPresetConflictIps_.empty());
+
+    // SetPresetDomains clears the map, so rewrite the entry after it
+    std::map<uint32_t, std::vector<std::string>> presetDomains;
+    presetDomains[20000001] = {"preset.example.com"};
+    dnsParCache.SetPresetDomains(presetDomains);
+    EXPECT_EQ(opMap.Write(key, value, BPF_ANY), 0);
+    // Host is preset for another uid: the decorated resolv key is stripped, the querying uid does
+    // not match, and the shared ip is never treated as a collision
+    dnsParCache.SyncDnsResultToBpfMap(20000002, "www.preset.example.com 443 0 0 6 1", {"10.1.1.1"});
+    EXPECT_EQ(opMap.Read(key, readValue), 0);
+    EXPECT_TRUE(dnsParCache.sharedPresetConflictIps_.empty());
+
+    UnlinkTestBpfMap(mapFd, mapPath);
+}
+
+HWTEST_F(DNSParamCacheTest, RemoveSharedPresetDomainIpsLockedTest001, TestSize.Level1)
+{
+    NETNATIVE_LOGI("RemoveSharedPresetDomainIpsLockedTest001 enter");
+    DnsParamCache dnsParCache;
+    std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    int mapFd = -1;
+    ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
+
+    OHOS::NetManagerStandard::BpfMapper<dns_ip_to_domain_key, dns_ip_exists_value> opMap(mapPath.c_str(), BPF_ANY);
+    ASSERT_TRUE(opMap.IsValid());
+    dns_ip_to_domain_key key = {};
+    key.ipAddr = inet_addr("10.2.2.2");
+    dns_ip_exists_value value = {};
+    value.flag = 1;
+    ASSERT_EQ(opMap.Write(key, value, BPF_ANY), 0);
+    dns_ip_exists_value readValue = {};
+
+    {
+        std::lock_guard<ffrt::mutex> guard(dnsParCache.presetDomainsMutex_);
+        // Non-IPv4 only: nothing convertible to an IPv4 key, the map is not touched
+        EXPECT_EQ(dnsParCache.RemoveSharedPresetDomainIpsLocked({"fe80::1"}), 0);
+        // IPv4 not present in the map: skipped, still zero evictions
+        EXPECT_EQ(dnsParCache.RemoveSharedPresetDomainIpsLocked({"10.3.3.3"}), 0);
+        // IPv4 present in the map: evicted and remembered as a shared conflict
+        EXPECT_EQ(opMap.Read(key, readValue), 0);
+        EXPECT_EQ(dnsParCache.RemoveSharedPresetDomainIpsLocked({"10.2.2.2", "fe80::1"}), 1);
+        EXPECT_NE(opMap.Read(key, readValue), 0);
+        EXPECT_EQ(dnsParCache.sharedPresetConflictIps_.count(inet_addr("10.2.2.2")), 1u);
+        // Repeated removal of the same (now absent) ip is a no-op
+        EXPECT_EQ(dnsParCache.RemoveSharedPresetDomainIpsLocked({"10.2.2.2"}), 0);
+    }
+
+    UnlinkTestBpfMap(mapFd, mapPath);
+}
+
+HWTEST_F(DNSParamCacheTest, RemoveSharedPresetDomainIpsLockedInvalidMapTest001, TestSize.Level1)
+{
+    NETNATIVE_LOGI("RemoveSharedPresetDomainIpsLockedInvalidMapTest001 enter");
+    std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    OHOS::NetManagerStandard::BpfMapper<dns_ip_to_domain_key, dns_ip_exists_value> probe(mapPath.c_str(), BPF_ANY);
+    if (probe.IsValid()) {
+        GTEST_LOG_(INFO) << "dns ip to domain map already pinned, skip invalid-map branch";
+        return;
+    }
+
+    // Map missing: the helper reports -1 without dereferencing an invalid mapper
+    DnsParamCache dnsParCache;
+    std::lock_guard<ffrt::mutex> guard(dnsParCache.presetDomainsMutex_);
+    EXPECT_EQ(dnsParCache.RemoveSharedPresetDomainIpsLocked({"10.9.9.9"}), -1);
+}
+
+HWTEST_F(DNSParamCacheTest, SyncDnsResultToBpfMapTest002, TestSize.Level1)
+{
+    NETNATIVE_LOGI("SyncDnsResultToBpfMapTest002 enter");
+    DnsParamCache dnsParCache;
+    std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    int mapFd = -1;
+    ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
+
+    OHOS::NetManagerStandard::BpfMapper<dns_ip_to_domain_key, dns_ip_exists_value> opMap(mapPath.c_str(), BPF_ANY);
+    ASSERT_TRUE(opMap.IsValid());
+    dns_ip_to_domain_key key = {};
+    key.ipAddr = inet_addr("10.4.4.4");
+    dns_ip_exists_value readValue = {};
+
+    uint16_t netId = 21;
+    uint32_t presetUid = 20000001;
+    dnsParCache.CreateCacheForNet(netId);
+    std::map<uint32_t, std::vector<std::string>> presetDomains;
+    presetDomains[presetUid] = {"preset.example.com"};
+    dnsParCache.SetPresetDomains(presetDomains);
+
+    AddrInfo addrInfo = {};
+    addrInfo.aiFamily = AF_INET;
+    addrInfo.aiAddr.sin.sin_family = AF_INET;
+    inet_pton(AF_INET, "10.4.4.4", &addrInfo.aiAddr.sin.sin_addr);
+
+    // Preset host resolution writes the ip into the bpf map
+    dnsParCache.SetDnsCache(netId, presetUid, "www.preset.example.com", addrInfo);
+    EXPECT_EQ(opMap.Read(key, readValue), 0);
+
+    // A non-preset host resolving to the same shared CDN ip evicts it and records the conflict
+    dnsParCache.SetDnsCache(netId, presetUid, "cdn.other.com", addrInfo);
+    EXPECT_NE(opMap.Read(key, readValue), 0);
+    EXPECT_EQ(dnsParCache.sharedPresetConflictIps_.count(inet_addr("10.4.4.4")), 1u);
+
+    // A cache hit of the preset host re-syncs, but the conflict memory refuses the shared ip
+    EXPECT_EQ(dnsParCache.GetDnsCache(netId, presetUid, "www.preset.example.com").size(), 1u);
+    EXPECT_NE(opMap.Read(key, readValue), 0);
+
+    // A full preset replacement clears the conflict memory; a fresh resolution writes the ip again
+    dnsParCache.SetPresetDomains(presetDomains);
+    EXPECT_TRUE(dnsParCache.sharedPresetConflictIps_.empty());
+    dnsParCache.SetDnsCache(netId, presetUid, "www.preset.example.com", addrInfo);
+    EXPECT_EQ(opMap.Read(key, readValue), 0);
+
+    dnsParCache.DestroyNetworkCache(netId);
+    UnlinkTestBpfMap(mapFd, mapPath);
 }
 
 } // namespace NetsysNative

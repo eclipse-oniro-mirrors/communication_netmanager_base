@@ -30,6 +30,7 @@
 #include "get_traffic_stats_by_uid_network_context.h"
 #include "get_month_traffic_stats_context_by_network.h"
 #include "get_uid_rxbytes_context.h"
+#include "get_uid_stats_by_bear_type_context.h"
 #include "update_iface_stats_context.h"
 #include "get_sockfd_rxbytes_context.h"
 #include "set_calibration_traffic_context.h"
@@ -61,6 +62,8 @@ public:
     static bool ExecGetTrafficStatsByUidNetwork(GetTrafficStatsByUidNetworkContext *context);
     static bool ExecGetSelfTrafficStats(GetSelfTrafficStatsContext *context);
     static bool ExecGetMonthTrafficStatsByNetwork(GetMonthTrafficStatsByNetworkContext *context);
+    static bool ExecGetUidRxBytesByBearType(GetUidStatsByBearTypeContext *context);
+    static bool ExecGetUidTxBytesByBearType(GetUidStatsByBearTypeContext *context);
     static bool ExecSetCalibrationTraffic(SetCalibrationTrafficContext *context);
     static bool ExecSetTrafficPlanInfo(SetTrafficPlanInfoContext *context);
     static bool ExecGetTrafficPlanInfo(GetTrafficPlanInfoContext *context);
@@ -84,6 +87,8 @@ public:
     static napi_value GetSelfTrafficStatsCallback(GetSelfTrafficStatsContext *context);
     static napi_value GetMonthTrafficStatsByNetworkCallback(GetMonthTrafficStatsByNetworkContext *context);
     static napi_value SetCalibrationTrafficCallback(SetCalibrationTrafficContext *context);
+    static napi_value GetUidRxBytesByBearTypeCallback(GetUidStatsByBearTypeContext *context);
+    static napi_value GetUidTxBytesByBearTypeCallback(GetUidStatsByBearTypeContext *context);
     static napi_value SetTrafficPlanInfoCallback(SetTrafficPlanInfoContext *context);
     static napi_value GetTrafficPlanInfoCallback(GetTrafficPlanInfoContext *context);
 

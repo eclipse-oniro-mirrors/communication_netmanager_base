@@ -465,6 +465,52 @@ napi_value StatisticsExec::GetMonthTrafficStatsByNetworkCallback(GetMonthTraffic
     return NapiUtils::CreateInt64(context->GetEnv(), context->GetMonthTrafficData());
 }
 
+bool StatisticsExec::ExecGetUidRxBytesByBearType(GetUidStatsByBearTypeContext *context)
+{
+    if (context == nullptr) {
+        return false;
+    }
+    int32_t result = NetStatsClient::GetInstance().GetUidRxBytesByBearType(context->uid_, context->statsByBearType_);
+    context->SetErrorCode(result);
+    return result == NETMANAGER_SUCCESS;
+}
+
+bool StatisticsExec::ExecGetUidTxBytesByBearType(GetUidStatsByBearTypeContext *context)
+{
+    if (context == nullptr) {
+        return false;
+    }
+    int32_t result = NetStatsClient::GetInstance().GetUidTxBytesByBearType(context->uid_, context->statsByBearType_);
+    context->SetErrorCode(result);
+    return result == NETMANAGER_SUCCESS;
+}
+
+napi_value StatisticsExec::GetUidRxBytesByBearTypeCallback(GetUidStatsByBearTypeContext *context)
+{
+    if (context == nullptr) {
+        return nullptr;
+    }
+    napi_value stats = NapiUtils::CreateObject(context->GetEnv());
+    for (const auto &item : context->statsByBearType_) {
+        NapiUtils::SetNamedProperty(context->GetEnv(), stats, std::to_string(item.first).c_str(),
+                                    NapiUtils::CreateInt64(context->GetEnv(), item.second));
+    }
+    return stats;
+}
+
+napi_value StatisticsExec::GetUidTxBytesByBearTypeCallback(GetUidStatsByBearTypeContext *context)
+{
+    if (context == nullptr) {
+        return nullptr;
+    }
+    napi_value stats = NapiUtils::CreateObject(context->GetEnv());
+    for (const auto &item : context->statsByBearType_) {
+        NapiUtils::SetNamedProperty(context->GetEnv(), stats, std::to_string(item.first).c_str(),
+                                    NapiUtils::CreateInt64(context->GetEnv(), item.second));
+    }
+    return stats;
+}
+
 napi_value StatisticsExec::UpdateIfacesStatsCallback(UpdateIfacesStatsContext *context)
 {
     if (context == nullptr) {

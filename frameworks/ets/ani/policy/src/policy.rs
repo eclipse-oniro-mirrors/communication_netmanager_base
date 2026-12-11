@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::bridge;
 use crate::bridge::*;
 use crate::error_code::convert_to_business_error;
 use crate::wrapper::NetPolicyClient;
@@ -140,4 +141,23 @@ pub fn show_app_net_policy_settings<'local>(
 ) -> Result<(), BusinessError> {
     let context_obj = AniObject::from(context);
     NetPolicyClient::show_app_net_policy_settings(env, &context_obj).map_err(convert_to_business_error)
+}
+
+#[ani_rs::native]
+pub fn set_app_net_access_policy(policy: bridge::NetAccessPolicy) -> Result<(), BusinessError> {
+    let raw_result = NetPolicyClient::set_app_net_access_policy(policy);
+    raw_result
+        .map_err(|e| {
+            convert_to_business_error(e)
+        })
+}
+
+#[ani_rs::native]
+pub fn get_app_net_access_policy() -> Result<bridge::NetAccessPolicy, BusinessError> {
+    let raw_result = NetPolicyClient::get_app_net_access_policy();
+    raw_result
+        .map(|v| { v })
+        .map_err(|e| {
+            convert_to_business_error(e)
+        })
 }

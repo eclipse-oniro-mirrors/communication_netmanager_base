@@ -26,6 +26,7 @@
 
 #include "network.h"
 #include "nat464_service.h"
+#include "netsys_controller.h"
 #include "net_http_client.h"
 #include "net_http_probe_result.h"
 #include "probe_thread.h"
@@ -62,7 +63,138 @@ constexpr int32_t PAC_URL_MAX_LEN = 1024;
 constexpr int32_t BATCH_ROUTE_THRESHOLD = 1024;
 constexpr int32_t DNS_NUM_TEST = 5;
 constexpr uint32_t CALLBACK_WAIT_TIMEOUT_S = 1;
+constexpr int32_t VPN_TEST_PREFIX_LENGTH = 24;
+constexpr int32_t VPN_TEST_OLD_MTU = 1500;
+constexpr int32_t VPN_TEST_NEW_MTU = 1400;
+constexpr int32_t VPN_TEST_DNS_SERVER_COUNT = 6;
+constexpr int32_t VPN_TEST_DOMAIN_SERVER_COUNT = 2;
+std::atomic_bool g_mockVpnUpdateNetsys = false;
 } // namespace
+
+#define NETSYS_NETWORK_ADD_ROUTE_SYMBOL                                                          \
+    "_ZN4OHOS18NetManagerStandard16NetsysController15NetworkAddRouteEiRKNSt3__h12basic_stringIc" \
+    "NS2_11char_traitsIcEENS2_9allocatorIcEEEESA_SA_b"
+#define NETSYS_NETWORK_REMOVE_ROUTE_SYMBOL                                                          \
+    "_ZN4OHOS18NetManagerStandard16NetsysController18NetworkRemoveRouteEiRKNSt3__h12basic_stringIc" \
+    "NS2_11char_traitsIcEENS2_9allocatorIcEEEESA_SA_b"
+#define NETSYS_ADD_INTERFACE_ADDRESS_SYMBOL                                                         \
+    "_ZN4OHOS18NetManagerStandard16NetsysController19AddInterfaceAddressERKNSt3__h12basic_stringIc" \
+    "NS2_11char_traitsIcEENS2_9allocatorIcEEEESA_i"
+#define NETSYS_DEL_INTERFACE_ADDRESS_SYMBOL                                                         \
+    "_ZN4OHOS18NetManagerStandard16NetsysController19DelInterfaceAddressERKNSt3__h12basic_stringIc" \
+    "NS2_11char_traitsIcEENS2_9allocatorIcEEEESA_i"
+#define NETSYS_SET_INTERFACE_MTU_SYMBOL                                                         \
+    "_ZN4OHOS18NetManagerStandard16NetsysController15SetInterfaceMtuERKNSt3__h12basic_stringIc" \
+    "NS2_11char_traitsIcEENS2_9allocatorIcEEEEi"
+#define NETSYS_SET_RESOLVER_CONFIG_SYMBOL                                                    \
+    "_ZN4OHOS18NetManagerStandard16NetsysController17SetResolverConfigEtthRKNSt3__h6vectorI" \
+    "NS2_12basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEENS7_IS9_EEEESD_"
+#define NETSYS_SET_USER_DEFINED_SERVER_FLAG_SYMBOL \
+    "_ZN4OHOS18NetManagerStandard16NetsysController24SetUserDefinedServerFlagEtb"
+
+extern "C" int32_t RealNetworkAddRoute(NetsysController *, int32_t, const std::string &, const std::string &,
+                                       const std::string &, bool) __asm__("__real_" NETSYS_NETWORK_ADD_ROUTE_SYMBOL);
+extern "C" int32_t WrapNetworkAddRoute(NetsysController *, int32_t, const std::string &, const std::string &,
+                                       const std::string &, bool) __asm__("__wrap_" NETSYS_NETWORK_ADD_ROUTE_SYMBOL);
+extern "C" int32_t RealNetworkRemoveRoute(NetsysController *, int32_t, const std::string &, const std::string &,
+                                          const std::string &,
+                                          bool) __asm__("__real_" NETSYS_NETWORK_REMOVE_ROUTE_SYMBOL);
+extern "C" int32_t WrapNetworkRemoveRoute(NetsysController *, int32_t, const std::string &, const std::string &,
+                                          const std::string &,
+                                          bool) __asm__("__wrap_" NETSYS_NETWORK_REMOVE_ROUTE_SYMBOL);
+extern "C" int32_t RealAddInterfaceAddress(NetsysController *, const std::string &, const std::string &,
+                                           int32_t) __asm__("__real_" NETSYS_ADD_INTERFACE_ADDRESS_SYMBOL);
+extern "C" int32_t WrapAddInterfaceAddress(NetsysController *, const std::string &, const std::string &,
+                                           int32_t) __asm__("__wrap_" NETSYS_ADD_INTERFACE_ADDRESS_SYMBOL);
+extern "C" int32_t RealDelInterfaceAddress(NetsysController *, const std::string &, const std::string &,
+                                           int32_t) __asm__("__real_" NETSYS_DEL_INTERFACE_ADDRESS_SYMBOL);
+extern "C" int32_t WrapDelInterfaceAddress(NetsysController *, const std::string &, const std::string &,
+                                           int32_t) __asm__("__wrap_" NETSYS_DEL_INTERFACE_ADDRESS_SYMBOL);
+extern "C" int32_t RealSetInterfaceMtu(NetsysController *, const std::string &,
+                                       int32_t) __asm__("__real_" NETSYS_SET_INTERFACE_MTU_SYMBOL);
+extern "C" int32_t WrapSetInterfaceMtu(NetsysController *, const std::string &,
+                                       int32_t) __asm__("__wrap_" NETSYS_SET_INTERFACE_MTU_SYMBOL);
+extern "C" int32_t RealSetResolverConfig(
+    NetsysController *, uint16_t, uint16_t, uint8_t, const std::vector<std::string> &,
+    const std::vector<std::string> &) __asm__("__real_" NETSYS_SET_RESOLVER_CONFIG_SYMBOL);
+extern "C" int32_t WrapSetResolverConfig(
+    NetsysController *, uint16_t, uint16_t, uint8_t, const std::vector<std::string> &,
+    const std::vector<std::string> &) __asm__("__wrap_" NETSYS_SET_RESOLVER_CONFIG_SYMBOL);
+extern "C" int32_t RealSetUserDefinedServerFlag(NetsysController *, uint16_t,
+                                                bool) __asm__("__real_" NETSYS_SET_USER_DEFINED_SERVER_FLAG_SYMBOL);
+extern "C" int32_t WrapSetUserDefinedServerFlag(NetsysController *, uint16_t,
+                                                bool) __asm__("__wrap_" NETSYS_SET_USER_DEFINED_SERVER_FLAG_SYMBOL);
+
+#undef NETSYS_NETWORK_ADD_ROUTE_SYMBOL
+#undef NETSYS_NETWORK_REMOVE_ROUTE_SYMBOL
+#undef NETSYS_ADD_INTERFACE_ADDRESS_SYMBOL
+#undef NETSYS_DEL_INTERFACE_ADDRESS_SYMBOL
+#undef NETSYS_SET_INTERFACE_MTU_SYMBOL
+#undef NETSYS_SET_RESOLVER_CONFIG_SYMBOL
+#undef NETSYS_SET_USER_DEFINED_SERVER_FLAG_SYMBOL
+
+int32_t WrapNetworkAddRoute(NetsysController *controller, int32_t netId, const std::string &ifName,
+                            const std::string &destination, const std::string &nextHop, bool isExcludedRoute)
+{
+    return g_mockVpnUpdateNetsys
+               ? NETMANAGER_SUCCESS
+               : RealNetworkAddRoute(controller, netId, ifName, destination, nextHop, isExcludedRoute);
+}
+
+int32_t WrapNetworkRemoveRoute(NetsysController *controller, int32_t netId, const std::string &ifName,
+                               const std::string &destination, const std::string &nextHop, bool isExcludedRoute)
+{
+    return g_mockVpnUpdateNetsys
+               ? NETMANAGER_SUCCESS
+               : RealNetworkRemoveRoute(controller, netId, ifName, destination, nextHop, isExcludedRoute);
+}
+
+int32_t WrapAddInterfaceAddress(NetsysController *controller, const std::string &ifName, const std::string &ipAddr,
+                                int32_t prefixLength)
+{
+    return g_mockVpnUpdateNetsys ? NETMANAGER_SUCCESS
+                                 : RealAddInterfaceAddress(controller, ifName, ipAddr, prefixLength);
+}
+
+int32_t WrapDelInterfaceAddress(NetsysController *controller, const std::string &ifName, const std::string &ipAddr,
+                                int32_t prefixLength)
+{
+    return g_mockVpnUpdateNetsys ? NETMANAGER_SUCCESS
+                                 : RealDelInterfaceAddress(controller, ifName, ipAddr, prefixLength);
+}
+
+int32_t WrapSetInterfaceMtu(NetsysController *controller, const std::string &ifName, int32_t mtu)
+{
+    return g_mockVpnUpdateNetsys ? NETMANAGER_SUCCESS : RealSetInterfaceMtu(controller, ifName, mtu);
+}
+
+int32_t WrapSetResolverConfig(NetsysController *controller, uint16_t netId, uint16_t baseTimeoutMsec,
+                              uint8_t retryCount, const std::vector<std::string> &servers,
+                              const std::vector<std::string> &domains)
+{
+    return g_mockVpnUpdateNetsys
+               ? NETMANAGER_SUCCESS
+               : RealSetResolverConfig(controller, netId, baseTimeoutMsec, retryCount, servers, domains);
+}
+
+int32_t WrapSetUserDefinedServerFlag(NetsysController *controller, uint16_t netId, bool isUserDefinedServer)
+{
+    return g_mockVpnUpdateNetsys ? NETMANAGER_SUCCESS
+                                 : RealSetUserDefinedServerFlag(controller, netId, isUserDefinedServer);
+}
+
+class VpnUpdateNetsysMockGuard {
+public:
+    VpnUpdateNetsysMockGuard() : previousState_(g_mockVpnUpdateNetsys.exchange(true)) {}
+
+    ~VpnUpdateNetsysMockGuard()
+    {
+        g_mockVpnUpdateNetsys = previousState_;
+    }
+
+private:
+    bool previousState_;
+};
 
 class NetworkTest : public testing::Test {
 public:
@@ -74,6 +206,56 @@ public:
 
     void TearDown() {}
 };
+
+void AddVpnTestDns(NetLinkInfo &linkInfo, const std::string &address, INetAddr::IpType type,
+    const std::string &host = "")
+{
+    INetAddr dns;
+    dns.address_ = address;
+    dns.type_ = type;
+    dns.hostName_ = host;
+    linkInfo.dnsList_.emplace_back(dns);
+}
+
+void AddVpnTestDnsSet(NetLinkInfo &linkInfo)
+{
+    AddVpnTestDns(linkInfo, "", INetAddr::IPV4);
+    AddVpnTestDns(linkInfo, "0.0.0.0", INetAddr::IPV4);
+    AddVpnTestDns(linkInfo, "::", INetAddr::IPV6);
+    for (int32_t index = 1; index <= VPN_TEST_DNS_SERVER_COUNT; ++index) {
+        AddVpnTestDns(linkInfo, "192.0.2." + std::to_string(index), INetAddr::IPV4,
+            index <= VPN_TEST_DOMAIN_SERVER_COUNT ? "corp.example" : "");
+    }
+    AddVpnTestDns(linkInfo, "fe80::1", INetAddr::IPV6, "v6.example");
+    AddVpnTestDns(linkInfo, "fe80::2%vpn-test", INetAddr::IPV6);
+    AddVpnTestDns(linkInfo, "2001:db8::53", INetAddr::IPV6);
+    AddVpnTestDns(linkInfo, "not-an-ip", INetAddr::UNKNOWN);
+}
+
+NetLinkInfo MakeVpnLinkUpdate(const std::shared_ptr<Network> &network, INetAddr &replacedAddress,
+    INetAddr &newAddress)
+{
+    network->netLinkInfo_.ifaceName_ = "vpn-test";
+    network->netLinkInfo_.mtu_ = VPN_TEST_OLD_MTU;
+    replacedAddress.address_ = "10.0.0.2";
+    replacedAddress.prefixlen_ = VPN_TEST_PREFIX_LENGTH;
+    INetAddr retainedAddress = replacedAddress;
+    retainedAddress.address_ = "10.0.0.9";
+    network->netLinkInfo_.netAddrList_ = {replacedAddress, retainedAddress};
+    Route defaultRoute;
+    defaultRoute.iface_ = "vpn-test";
+    defaultRoute.destination_.address_ = "0.0.0.0";
+    network->netLinkInfo_.routeList_ = {defaultRoute};
+    NetLinkInfo update = network->netLinkInfo_;
+    newAddress = replacedAddress;
+    newAddress.address_ = "10.0.0.3";
+    update.netAddrList_ = {newAddress, retainedAddress};
+    update.mtu_ = VPN_TEST_NEW_MTU;
+    update.isUserDefinedDnsServer_ = true;
+    AddVpnTestDnsSet(update);
+    update.domain_ = "corp.example search.example";
+    return update;
+}
 
 HWTEST_F(NetworkTest, UpdateBasicNetworkTest001, TestSize.Level1)
 {
@@ -980,7 +1162,8 @@ HWTEST_F(NetworkTest, HandleNetMonitorResultTest001, TestSize.Level1)
     NetDetectionStatus state = UNKNOWN_STATE;
     std::string urlRedirect = "test";
     network->netCallback_ = nullptr;
-    network->HandleNetMonitorResult(state, urlRedirect);
+    PortalCapability capability;
+    network->HandleNetMonitorResult(state, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, HandleNetMonitorResultTest003, TestSize.Level1)
@@ -992,7 +1175,8 @@ HWTEST_F(NetworkTest, HandleNetMonitorResultTest003, TestSize.Level1)
     std::string urlRedirect = "test";
     network->netCallback_ = [](uint32_t supplierId, NetDetectionStatus netState) {};
     network->detectResult_ = state;
-    network->HandleNetMonitorResult(state, urlRedirect);
+    PortalCapability capability;
+    network->HandleNetMonitorResult(state, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, HandleNetMonitorResultTest002, TestSize.Level1)
@@ -1004,7 +1188,8 @@ HWTEST_F(NetworkTest, HandleNetMonitorResultTest002, TestSize.Level1)
     std::string urlRedirect = "test";
     network->netCallback_ = [](uint32_t supplierId, NetDetectionStatus netState) {};
     network->detectResult_ = INVALID_DETECTION_STATE;
-    network->HandleNetMonitorResult(state, urlRedirect);
+    PortalCapability capability;
+    network->HandleNetMonitorResult(state, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, NotifyNetDetectionResultTest001, TestSize.Level1)
@@ -1015,7 +1200,8 @@ HWTEST_F(NetworkTest, NotifyNetDetectionResultTest001, TestSize.Level1)
     NetDetectionResultCode detectionResult = NET_DETECTION_FAIL;
     std::string urlRedirect = "test";
     network->netDetectionRetCallback_.push_back(nullptr);
-    network->NotifyNetDetectionResult(detectionResult, urlRedirect);
+    PortalCapability capability;
+    network->NotifyNetDetectionResult(detectionResult, urlRedirect, capability);
 }
 
 HWTEST_F(NetworkTest, NetDetectionResultConvertTest001, TestSize.Level1)
@@ -1061,12 +1247,52 @@ HWTEST_F(NetworkTest, UpdateNetLinkInfoTest001, TestSize.Level1)
     EXPECT_NE(network, nullptr);
     network->netLinkInfo_.ifaceName_ = "test";
     auto ret = network->UpdateNetLinkInfo(network->netLinkInfo_);
-    EXPECT_TRUE(ret);
+    // VPN updates propagate data-plane failures so the caller can roll back.
+    EXPECT_FALSE(ret);
     network->netSupplierType_ = NetBearType::BEARER_CELLULAR;
     network->isSupportInternet_ = true;
     network->netMonitor_ = nullptr;
     ret = network->UpdateNetLinkInfo(network->netLinkInfo_);
     EXPECT_TRUE(ret);
+}
+
+HWTEST_F(NetworkTest, UpdateVpnNetLinkInfoSuccessAndCommitTest005, TestSize.Level1)
+{
+    VpnUpdateNetsysMockGuard guard;
+    auto network = std::make_shared<Network>(1, 1, NetBearType::BEARER_VPN, nullptr);
+    INetAddr replacedAddress;
+    INetAddr newAddress;
+    NetLinkInfo update = MakeVpnLinkUpdate(network, replacedAddress, newAddress);
+
+    EXPECT_TRUE(network->UpdateNetLinkInfo(update));
+    NetLinkInfo committed = network->GetNetLinkInfo();
+    EXPECT_TRUE(committed.HasNetAddr(newAddress));
+    EXPECT_FALSE(committed.HasNetAddr(replacedAddress));
+    EXPECT_EQ(committed.mtu_, VPN_TEST_NEW_MTU);
+}
+
+HWTEST_F(NetworkTest, VpnRouteRestoreDecisionTest001, TestSize.Level1)
+{
+    auto network = std::make_shared<Network>(1, 1, NetBearType::BEARER_VPN, nullptr);
+    NetLinkInfo oldInfo;
+    NetLinkInfo newInfo;
+    INetAddr ipv4;
+    ipv4.address_ = "10.0.0.2";
+    INetAddr ipv6;
+    ipv6.address_ = "2001:db8::2";
+    oldInfo.netAddrList_ = {ipv4, ipv6};
+    newInfo.netAddrList_ = {ipv6};
+    EXPECT_TRUE(network->HasRemovedAddress(oldInfo, newInfo, AF_INET));
+    EXPECT_FALSE(network->HasRemovedAddress(oldInfo, newInfo, AF_INET6));
+
+    Route ipv4Route;
+    ipv4Route.destination_.address_ = "0.0.0.0";
+    Route ipv6Route;
+    ipv6Route.destination_.address_ = "::";
+    EXPECT_TRUE(network->NeedRestoreRoute(ipv4Route, true, false));
+    EXPECT_FALSE(network->NeedRestoreRoute(ipv4Route, false, true));
+    EXPECT_TRUE(network->NeedRestoreRoute(ipv6Route, false, true));
+    EXPECT_FALSE(network->NeedRestoreRoute(ipv6Route, true, false));
 }
 
 HWTEST_F(NetworkTest, UpdateNetLinkInfoTest002, TestSize.Level1)

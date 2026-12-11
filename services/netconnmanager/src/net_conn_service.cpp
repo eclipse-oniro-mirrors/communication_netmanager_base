@@ -13,14 +13,21 @@
  * limitations under the License.
  */
 #include <atomic>
+#include <cerrno>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <sys/time.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 #include <regex>
+#include <set>
+#include <algorithm>
 #include <condition_variable>
 
 #include "common_event_data.h"
@@ -102,6 +109,23 @@ constexpr const char *SETTINGS_DATASHARE_URI_HTTP =
 constexpr int32_t INVALID_UID = -1;
 constexpr int32_t ERRNO_EADDRNOTAVAIL = -99;
 constexpr int32_t CURRENT_CELLULAR_FORMAT_LENGTH = 10;
+constexpr const char *PREFER_CELLULAR_REGEX_LOCAL_PATH = "/system/etc/prefer_cellular_regex_list.txt";
+constexpr const char *PREFER_CELLULAR_REGEX_CLOUD_PUSH_PATH =
+    "/data/service/el1/public/update/param_service/install/system/etc/RcpCellular/generic/"
+    "prefer_cellular_regex_list.txt";
+constexpr const char *PREFER_CELLULAR_REGEX_CLOUD_PUSH_COPY_PATH =
+    "/data/service/el1/public/netmanager/prefer_cellular_regex_push_list.txt";
+constexpr size_t PREFER_CELLULAR_REGEX_COPY_BUF_SIZE = 4096;
+constexpr off_t PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE = 1024 * 1024;
+constexpr size_t PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN = 256;
+constexpr const char *DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_UPDATED";
+constexpr const char *RECEIVE_UPDATE_PERMISSION = "ohos.permission.RECEIVE_UPDATE_MESSAGE";
+constexpr const char *PREFER_CELLULAR_EVENT_PARAM_TYPE = "type";
+constexpr const char *PREFER_CELLULAR_EVENT_PARAM_SUBTYPE = "subtype";
+constexpr const char *PREFER_CELLULAR_CFG_TYPE = "RcpCellular";
+constexpr int64_t PREFER_CELLULAR_SUBSCRIBE_RETRY_DELAY_MS = 10000;
+constexpr const char *PREFER_CELLULAR_SUBSCRIBE_RETRY_TASK_NAME = "prefer_cellular_subscribe_retry";
+constexpr int32_t PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX = 10;
 constexpr const char *AIRPLANE_MODE_URI =
     "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true&key=airplane_mode";
 constexpr const char *KEY_AIRPLANE_MODE = "settings.telephony.airplanemode";
@@ -155,7 +179,11 @@ bool NetConnService::CheckNetCapPermission(const std::set<NetCap> &netCaps)
 }
 
 NetConnService::NetConnService()
-    : SystemAbility(COMM_NET_CONN_MANAGER_SYS_ABILITY_ID, true), registerToService_(false), state_(STATE_STOPPED)
+    : SystemAbility(COMM_NET_CONN_MANAGER_SYS_ABILITY_ID, true),
+    registerToService_(false),
+    state_(STATE_STOPPED),
+    cloudPushRegexPath_(PREFER_CELLULAR_REGEX_CLOUD_PUSH_PATH),
+    cloudPushRegexCopyPath_(PREFER_CELLULAR_REGEX_CLOUD_PUSH_COPY_PATH)
 {
 }
 
@@ -187,6 +215,15 @@ void NetConnService::OnStart()
         return;
     }
     state_ = STATE_RUNNING;
+    {
+        std::weak_ptr<NetConnService> wp = shared_from_this();
+        netConnEventHandler_->PostAsyncTask([wp]() {
+            if (auto srv = wp.lock()) {
+                srv->SubscribePreferCellularCfgUpdate();
+                srv->SchedulePreferCellularSubscribeRetry();
+            }
+        });
+    }
     gettimeofday(&tv, nullptr);
     if (!system::GetBoolParameter(BOOTEVENT_NETMANAGER_SERVICE_READY, false)) {
         system::SetParameter(BOOTEVENT_NETMANAGER_SERVICE_READY, "true");
@@ -1300,49 +1337,6 @@ void NetConnService::HandlePreFindBestNetworkForDelay(uint32_t supplierId, const
             "HandleFindBestNetworkForDelay", delayTime);
     }
 }
-
-#ifdef SUPPORT_SYSVPN
-bool NetConnService::IsCallingUserSupplier(uint32_t supplierId)
-{
-    NETMGR_LOG_D("IsCallingUserSupplier, supplierId:%{public}d", supplierId);
-    sptr<NetSupplier> supplier = FindNetSupplier(supplierId);
-    if (supplier == nullptr) {
-        NETMGR_LOG_E("IsCallingUserSupplier FindNetSupplier error");
-        return false;
-    }
-
-    int32_t supplierUid = supplier->GetSupplierUid();
-    if (supplierUid == ROOT_USER_ID) {
-        NETMGR_LOG_D("supplierUid is ROOT_USER_ID");
-        return true;
-    }
-
-    int32_t callingUserId = INVALID_USER_ID;
-    int32_t supplierUserId = INVALID_USER_ID;
-
-    if (AccountSA::OsAccountManager::GetOsAccountLocalIdFromUid(realCallingUid_, callingUserId) != ERR_OK) {
-        NETMGR_LOG_D("GetOsAccountLocalIdFromUid fail, realCallingUid_: %{public}d", realCallingUid_);
-        return false;
-    }
-
-    if (callingUserId == ROOT_USER_ID) {
-        NETMGR_LOG_D("IsCallingUserSupplier callingUserId is ROOT_USER_ID");
-        return true;
-    }
-
-    if (AccountSA::OsAccountManager::GetOsAccountLocalIdFromUid(supplierUid, supplierUserId) != ERR_OK) {
-        NETMGR_LOG_D("GetOsAccountLocalIdFromUid fail, supplierUid: %{public}d", supplierUid);
-        return false;
-    }
-
-    NETMGR_LOG_D("callingUserId: %{public}d  supplierUserId: %{public}d", callingUserId, supplierUserId);
-    if (callingUserId == supplierUserId) {
-        NETMGR_LOG_D("IsCallingUserSupplier is true, userId: %{public}d", supplierUserId);
-        return true;
-    }
-    return false;
-}
-#endif // SUPPORT_SYSVPN
 
 int32_t NetConnService::NetDetectionAsync(int32_t netId)
 {
@@ -3364,6 +3358,11 @@ int32_t NetConnService::SetInterfaceDown(const std::string &iface)
     return NetsysController::GetInstance().SetInterfaceDown(iface);
 }
 
+int32_t NetConnService::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    return NetsysController::GetInstance().GetAllInterfaceStatus(statusList);
+}
+
 int32_t NetConnService::NetDetectionForDnsHealth(int32_t netId, bool dnsHealthSuccess)
 {
     int32_t result = NETMANAGER_ERROR;
@@ -3483,6 +3482,10 @@ int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceAddressRemoved(con
 
 int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceAdded(const std::string &iface)
 {
+    int32_t ret = NetsysController::GetInstance().ClearAdminDown(iface);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_W("ClearAdminDown failed for %{public}s, ret=%{public}d", iface.c_str(), ret);
+    }
     std::lock_guard<std::mutex> locker(mutex_);
     for (const auto &callback : ifaceStateCallbacks_) {
         if (callback == nullptr) {
@@ -3496,6 +3499,10 @@ int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceAdded(const std::s
 
 int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceRemoved(const std::string &iface)
 {
+    int32_t ret = NetsysController::GetInstance().ClearAdminDown(iface);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_W("ClearAdminDown failed for %{public}s, ret=%{public}d", iface.c_str(), ret);
+    }
     std::lock_guard<std::mutex> locker(mutex_);
     for (const auto &callback : ifaceStateCallbacks_) {
         if (callback == nullptr) {
@@ -3522,6 +3529,12 @@ int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceChanged(const std:
 
 int32_t NetConnService::NetInterfaceStateCallback::OnInterfaceLinkStateChanged(const std::string &iface, bool up)
 {
+    if (up) {
+        int32_t ret = NetsysController::GetInstance().ClearAdminDown(iface);
+        if (ret != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_W("ClearAdminDown failed for %{public}s, ret=%{public}d", iface.c_str(), ret);
+        }
+    }
     std::lock_guard<std::mutex> locker(mutex_);
     for (const auto &callback : ifaceStateCallbacks_) {
         if (callback == nullptr) {
@@ -3786,6 +3799,23 @@ void NetConnService::OnRemoveSystemAbility(int32_t systemAbilityId, const std::s
     NETMGR_LOG_I("OnRemoveSystemAbility systemAbilityId[%{public}d]", systemAbilityId);
     if (systemAbilityId == COMM_NETSYS_NATIVE_SYS_ABILITY_ID) {
         hasSARemoved_ = true;
+    } else if (systemAbilityId == COMMON_EVENT_SERVICE_ID) {
+        auto resetAndRearm = [](NetConnService &srv) {
+            std::lock_guard<ffrt::recursive_mutex> lock(srv.preferCellularMutex_);
+            srv.preferCellularSubscriberPtr_ = nullptr;
+            srv.preferCellularSubscribeRetryCount_ = 0;
+            srv.SchedulePreferCellularSubscribeRetry();
+        };
+        if (netConnEventHandler_ == nullptr) {
+            resetAndRearm(*this);
+            return;
+        }
+        std::weak_ptr<NetConnService> wp = shared_from_this();
+        netConnEventHandler_->PostAsyncTask([wp, resetAndRearm]() {
+            if (auto srv = wp.lock()) {
+                resetAndRearm(*srv);
+            }
+        });
     }
 }
 
@@ -3870,6 +3900,75 @@ void NetConnService::SubscribeCommonEvent()
     }
 }
 
+void NetConnService::SubscribePreferCellularCfgUpdate()
+{
+    std::lock_guard<ffrt::recursive_mutex> lock(preferCellularMutex_);
+    if (preferCellularSubscriberPtr_ != nullptr) {
+        NETMGR_LOG_E("prefer cellular cfg update event already subscribed.");
+        return;
+    }
+    EventFwk::MatchingSkills matchingSkills;
+    matchingSkills.AddEvent(DUE_SA_CFG_UPDATED_ACTION);
+    EventFwk::CommonEventSubscribeInfo subscribeInfo(matchingSkills);
+    subscribeInfo.SetPermission(RECEIVE_UPDATE_PERMISSION);
+    std::weak_ptr<NetConnService> self = shared_from_this();
+    preferCellularSubscriberPtr_ = std::make_shared<NetConnListener>(subscribeInfo,
+        [self](auto&& PH1) {
+            std::shared_ptr<NetConnService> netconnservice = self.lock();
+            if (netconnservice == nullptr) {
+                return;
+            }
+            NETMGR_LOG_I("prefer cellular cfg update event received");
+            netconnservice->OnReceiveEvent(std::forward<decltype(PH1)>(PH1));
+        });
+    if (!EventFwk::CommonEventManager::SubscribeCommonEvent(preferCellularSubscriberPtr_)) {
+        NETMGR_LOG_E("prefer cellular cfg update event register fail.");
+        preferCellularSubscriberPtr_ = nullptr;
+    }
+}
+
+void NetConnService::SchedulePreferCellularSubscribeRetry()
+{
+    std::lock_guard<ffrt::recursive_mutex> lock(preferCellularMutex_);
+    if (preferCellularSubscriberPtr_ != nullptr) {
+        return;
+    }
+    if (preferCellularSubscribeRetryCount_ >= PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX) {
+        NETMGR_LOG_E("prefer cellular subscribe retry exceed max, give up until CES restart");
+        return;
+    }
+    if (netConnEventHandler_ == nullptr) {
+        return;
+    }
+    netConnEventHandler_->RemoveAsyncTask(PREFER_CELLULAR_SUBSCRIBE_RETRY_TASK_NAME);
+    std::weak_ptr<NetConnService> wp = shared_from_this();
+    if (!netConnEventHandler_->PostAsyncTask([wp]() {
+            if (auto srv = wp.lock()) {
+                srv->DoPreferCellularSubscribeRetry();
+            }
+        }, PREFER_CELLULAR_SUBSCRIBE_RETRY_TASK_NAME, PREFER_CELLULAR_SUBSCRIBE_RETRY_DELAY_MS)) {
+        NETMGR_LOG_E("post prefer cellular subscribe retry task fail.");
+    }
+}
+
+void NetConnService::DoPreferCellularSubscribeRetry()
+{
+    std::lock_guard<ffrt::recursive_mutex> lock(preferCellularMutex_);
+    if (preferCellularSubscriberPtr_ != nullptr) {
+        return;
+    }
+    if (preferCellularSubscribeRetryCount_ >= PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX) {
+        return;
+    }
+    preferCellularSubscribeRetryCount_++;
+    SubscribePreferCellularCfgUpdate();
+    if (preferCellularSubscriberPtr_ == nullptr) {
+        SchedulePreferCellularSubscribeRetry();
+        return;
+    }
+    NETMGR_LOG_I("prefer cellular subscribe success after retry[%{public}d]", preferCellularSubscribeRetryCount_);
+}
+
 void NetConnService::OnReceiveEvent(const EventFwk::CommonEventData &data)
 {
     auto const &want = data.GetWant();
@@ -3905,6 +4004,10 @@ void NetConnService::OnReceiveEvent(const EventFwk::CommonEventData &data)
         HandleScreenEvent(true);
     } else if (action == "usual.event.SCREEN_OFF") {
         HandleScreenEvent(false);
+    } else if (action == DUE_SA_CFG_UPDATED_ACTION) {
+        std::string type = want.GetStringParam(PREFER_CELLULAR_EVENT_PARAM_TYPE);
+        std::string subtype = want.GetStringParam(PREFER_CELLULAR_EVENT_PARAM_SUBTYPE);
+        HandlePreferCellularCfgUpdate(type, subtype);
     }
 }
 
@@ -4030,32 +4133,203 @@ void NetConnService::OnNetSysRestart()
     }
 }
 
-bool NetConnService::IsInPreferredList(const std::string &hostName, const std::vector<std::string> &regexList)
+bool NetConnService::IsInPreferredList(const std::string &hostName, const std::vector<std::regex> &regexList)
 {
-    return std::any_of(regexList.begin(), regexList.end(),
-        [&hostName](const std::string &str) -> bool {
-            try {
-                return std::regex_match(hostName, std::regex(str));
-            } catch (const std::regex_error& e) {
-                NETMGR_LOG_E("regex_match exception!");
-                return false;
-            }
-        });
+    return std::any_of(regexList.begin(), regexList.end(), [&hostName](const std::regex &regex) -> bool {
+        try {
+            return std::regex_match(hostName, regex);
+        } catch (const std::regex_error &e) {
+            NETMGR_LOG_E("regex_match exception!");
+            return false;
+        }
+    });
 }
 
-int32_t NetConnService::IsPreferCellularUrl(const std::string& url, PreferCellularType& preferCellular)
+int32_t NetConnService::IsPreferCellularUrl(const std::string &url, PreferCellularType &preferCellular)
 {
     std::string hostName = CommonUtils::GetHostnameFromURL(url);
-    static auto regexLists = GetPreferredRegex();
-    if (IsInPreferredList(hostName, std::get<0>(regexLists))) {
+    auto snapshot = GetPreferredRegexFromCache();
+    if (IsInPreferredList(hostName, snapshot->legacyRegex)) {
         preferCellular = PreferCellularType::LEGACY;
-    } else if (IsInPreferredList(hostName, std::get<1>(regexLists))) {
+    } else if (IsInPreferredList(hostName, snapshot->currentRegex)) {
         preferCellular = PreferCellularType::CURRENT;
     } else {
         preferCellular = PreferCellularType::NOT_PREFER;
     }
     NETMGR_LOG_I("preferCellular:%{public}d", preferCellular);
     return 0;
+}
+
+std::vector<std::regex> NetConnService::CompilePreferredRegexList(const std::vector<std::string> &patterns)
+{
+    std::vector<std::regex> compiled;
+    compiled.reserve(patterns.size());
+    for (const auto &pattern : patterns) {
+        if (pattern.size() > PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN) {
+            NETMGR_LOG_W("discard oversized prefer cellular url regex, length:%{public}zu", pattern.size());
+            continue;
+        }
+        try {
+            compiled.emplace_back(pattern);
+        } catch (const std::regex_error &e) {
+            NETMGR_LOG_W("discard invalid prefer cellular url regex, pattern:%{public}s", pattern.c_str());
+        }
+    }
+    return compiled;
+}
+
+std::shared_ptr<const NetConnService::PreferredRegexSnapshot> NetConnService::BuildPreferredRegexSnapshot(
+    const std::tuple<std::vector<std::string>, std::vector<std::string>> &merged)
+{
+    auto snapshot = std::make_shared<PreferredRegexSnapshot>();
+    snapshot->legacyRegex = CompilePreferredRegexList(std::get<0>(merged));
+    snapshot->currentRegex = CompilePreferredRegexList(std::get<1>(merged));
+    return snapshot;
+}
+
+// Contract: never returns null; on allocation failure std::bad_alloc propagates instead.
+std::shared_ptr<const NetConnService::PreferredRegexSnapshot> NetConnService::GetPreferredRegexFromCache()
+{
+    {
+        std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
+        if (preferredRegexSnapshot_ != nullptr) {
+            return preferredRegexSnapshot_;
+        }
+    }
+    auto merged = MergePreferredRegex();
+    {
+        std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
+        if (preferredRegexSnapshot_ == nullptr) {
+            preferredRegexSnapshot_ = BuildPreferredRegexSnapshot(merged);
+        }
+        return preferredRegexSnapshot_;
+    }
+}
+
+void NetConnService::HandlePreferCellularCfgUpdate(const std::string &type, const std::string &subtype)
+{
+    if (type != PREFER_CELLULAR_CFG_TYPE) {
+        NETMGR_LOG_I("ignore unrelated cfg update event, type:%{public}s, subtype:%{public}s", type.c_str(),
+            subtype.c_str());
+        return;
+    }
+    NETMGR_LOG_I("receive prefer cellular cfg update event, type:%{public}s, subtype:%{public}s", type.c_str(),
+        subtype.c_str());
+    auto merged = MergePreferredRegex();
+    std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
+    preferredRegexSnapshot_ = BuildPreferredRegexSnapshot(merged);
+}
+
+FILE *NetConnService::OpenCloudPushRegexSourceFile()
+{
+    int srcFd = open(cloudPushRegexPath_.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (srcFd < 0) {
+        if (errno == ELOOP) {
+            NETMGR_LOG_E("cloud push prefer cellular url source file is a symlink.");
+        } else {
+            NETMGR_LOG_I("cloud push prefer cellular url file not exist.");
+        }
+        return nullptr;
+    }
+    struct stat srcStat = {};
+    if (fstat(srcFd, &srcStat) != 0) {
+        NETMGR_LOG_E("fstat cloud push prefer cellular url source file failed, errno:%{public}d", errno);
+        (void)close(srcFd);
+        return nullptr;
+    }
+    FILE *srcFile = nullptr;
+    if (S_ISREG(srcStat.st_mode) && srcStat.st_size <= PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE) {
+        srcFile = fdopen(srcFd, "rb");
+    }
+    if (srcFile == nullptr) {
+        NETMGR_LOG_E("cloud push prefer cellular url source file invalid, size:%{public}lld",
+                     static_cast<long long>(srcStat.st_size));
+        (void)close(srcFd);
+    }
+    return srcFile;
+}
+
+bool NetConnService::PersistPreferredRegexCopy(FILE *srcFile, FILE *dstFile)
+{
+    char copyBuf[PREFER_CELLULAR_REGEX_COPY_BUF_SIZE] = {0};
+    bool copyOk = true;
+    size_t bytesRead = 0;
+    while ((bytesRead = fread(copyBuf, 1, PREFER_CELLULAR_REGEX_COPY_BUF_SIZE, srcFile)) > 0) {
+        if (fwrite(copyBuf, 1, bytesRead, dstFile) < bytesRead) {
+            copyOk = false;
+            break;
+        }
+    }
+    int srcErr = ferror(srcFile);
+    (void)fclose(srcFile);
+    int flushRet = fflush(dstFile);
+    int syncRet = fsync(fileno(dstFile));
+    int closeRet = fclose(dstFile);
+    if (srcErr != 0 || flushRet != 0 || syncRet != 0 || closeRet != 0 || !copyOk) {
+        NETMGR_LOG_E(
+            "copy cloud push prefer cellular url file failure, srcErr:%{public}d, flushRet:%{public}d, "
+            "syncRet:%{public}d, closeRet:%{public}d",
+            srcErr, flushRet, syncRet, closeRet);
+        return false;
+    }
+    return true;
+}
+
+bool NetConnService::CopyCloudPushRegexFile()
+{
+    std::lock_guard<ffrt::mutex> lock(preferredRegexCopyMutex_);
+    const std::string tmpPath = cloudPushRegexCopyPath_ + ".tmp";
+    struct stat landingStat = {};
+    if (lstat(cloudPushRegexCopyPath_.c_str(), &landingStat) == 0 && !S_ISREG(landingStat.st_mode)) {
+        NETMGR_LOG_E("cloud push prefer cellular url copy path is not a regular file.");
+        return false;
+    }
+    FILE *srcFile = OpenCloudPushRegexSourceFile();
+    if (srcFile == nullptr) {
+        return false;
+    }
+    int dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    FILE *dstFile = dstFd >= 0 ? fdopen(dstFd, "wb") : nullptr;
+    if (dstFile == nullptr) {
+        NETMGR_LOG_E("open cloud push prefer cellular url copy temp file failure.");
+        if (dstFd >= 0) {
+            (void)close(dstFd);
+        }
+        (void)fclose(srcFile);
+        return false;
+    }
+    if (!PersistPreferredRegexCopy(srcFile, dstFile)) {
+        (void)unlink(tmpPath.c_str());
+        return false;
+    }
+    if (rename(tmpPath.c_str(), cloudPushRegexCopyPath_.c_str()) != 0) {
+        NETMGR_LOG_E("replace cloud push prefer cellular url copy file failure.");
+        (void)unlink(tmpPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::MergePreferredRegex()
+{
+    auto localLists = GetPreferredRegex(PREFER_CELLULAR_REGEX_LOCAL_PATH);
+    CopyCloudPushRegexFile();
+    auto cloudLists = GetPreferredRegex(cloudPushRegexCopyPath_);
+    auto mergedLegacy = std::get<0>(localLists);
+    auto mergedCurrent = std::get<1>(localLists);
+    const auto &cloudLegacy = std::get<0>(cloudLists);
+    const auto &cloudCurrent = std::get<1>(cloudLists);
+    mergedLegacy.insert(mergedLegacy.end(), cloudLegacy.begin(), cloudLegacy.end());
+    mergedCurrent.insert(mergedCurrent.end(), cloudCurrent.begin(), cloudCurrent.end());
+    auto dedupKeepOrder = [](std::vector<std::string> &list) {
+        std::set<std::string> seen;
+        auto newEnd = std::remove_if(list.begin(), list.end(),
+            [&seen](const std::string &regex) { return !seen.insert(regex).second; });
+        list.erase(newEnd, list.end());
+    };
+    dedupKeepOrder(mergedLegacy);
+    dedupKeepOrder(mergedCurrent);
+    return {mergedLegacy, mergedCurrent};
 }
 
 bool NetConnService::IsIfaceNameInUse(const std::string &ifaceName, int32_t netId)
@@ -4082,11 +4356,13 @@ bool NetConnService::IsIfaceNameInUse(const std::string &ifaceName, int32_t netI
     return false;
 }
 
-std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::GetPreferredRegex()
+std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::GetPreferredRegex(
+    const std::string &filePath)
 {
     std::vector<std::string> legacyCellularRegexList;
     std::vector<std::string> currentCellularRegexList;
-    const std::string preferCellularRegexPath = "/system/etc/prefer_cellular_regex_list.txt";
+    const std::string preferCellularRegexPath =
+        filePath.empty() ? PREFER_CELLULAR_REGEX_LOCAL_PATH : filePath;
     constexpr static std::string_view currentFormat = "#####";
     constexpr static size_t currentFormatLen = currentFormat.length();
     std::ifstream preferCellularFile(preferCellularRegexPath);

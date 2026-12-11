@@ -27,6 +27,7 @@
 #include "i_netsys_service.h"
 #include "net_dns_result_callback_stub.h"
 #include "netnative_log_wrapper.h"
+#include "netsys_ipc_interface_code.h"
 #include "mock_netsys_native_service_stub.h"
 #include "bpf_def.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
@@ -227,9 +228,9 @@ HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsPermissionDenied, TestSize.Le
 
 HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level1)
 {
-    // Mirror the stub limits MAX_PRESET_UID_NUM / MAX_DOMAIN_NUM (both 128)
-    constexpr int32_t MAX_PRESET_UID_NUM = 128;
-    constexpr int32_t MAX_DOMAIN_NUM = 128;
+    // Mirror the stub limits maxPresetUidNum / maxDomainNum (both 128)
+    constexpr int32_t maxPresetUidNum = 128;
+    constexpr int32_t maxDomainNum = 128;
     // Each block fails exactly one read or one range check in ReadPresetDomainsFromParcel
     {
         // Nothing written - read uid num failed
@@ -245,10 +246,10 @@ HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
-        // Uid num exceeds MAX_PRESET_UID_NUM
+        // Uid num exceeds maxPresetUidNum
         MessageParcel data;
         MessageParcel reply;
-        ASSERT_TRUE(data.WriteInt32(MAX_PRESET_UID_NUM + 1));
+        ASSERT_TRUE(data.WriteInt32(maxPresetUidNum + 1));
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
@@ -276,12 +277,12 @@ HWTEST_F(NetsysPresetDomainsStubTest, PresetDomainsParseFailures, TestSize.Level
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
-        // Domain num exceeds MAX_DOMAIN_NUM
+        // Domain num exceeds maxDomainNum
         MessageParcel data;
         MessageParcel reply;
         ASSERT_TRUE(data.WriteInt32(1));
         ASSERT_TRUE(data.WriteUint32(20000001));
-        ASSERT_TRUE(data.WriteInt32(MAX_DOMAIN_NUM + 1));
+        ASSERT_TRUE(data.WriteInt32(maxDomainNum + 1));
         EXPECT_EQ(stub.CmdSetPresetDomains(data, reply), ERR_FLATTEN_OBJECT);
     }
     {
@@ -2034,5 +2035,126 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdNfqPktVerdictMarkInvalid001, TestSize.L
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
 #endif
+
+namespace {
+class WaterMarkRecordingStub : public TestNetsysNativeServiceStub {
+public:
+    int32_t SetNetworkWaterMark(int32_t mark) override
+    {
+        ++calls;
+        lastMark = mark;
+        return result;
+    }
+
+    uint32_t calls = 0;
+    int32_t lastMark = -1;
+    int32_t result = NetManagerStandard::NETMANAGER_SUCCESS;
+};
+} // namespace
+
+class NetsysWaterMarkStubTest : public testing::Test {
+public:
+    void SetUp() override
+    {
+        NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    }
+
+    void TearDown() override
+    {
+        NetManagerStandard::SetMockNetSysInternalPermissionResult(true);
+    }
+
+    WaterMarkRecordingStub stub;
+};
+
+HWTEST_F(NetsysWaterMarkStubTest, CmdReadMarkFailed, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    EXPECT_EQ(stub.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_READ_DATA_FAIL);
+    EXPECT_EQ(stub.calls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+HWTEST_F(NetsysWaterMarkStubTest, CmdNetSysInternalPermissionDenied, TestSize.Level1)
+{
+    // The handler re-checks the netsys internal permission, so a caller that passed the uid gate
+    // but lacks the permission must be rejected before the service is touched.
+    NetManagerStandard::SetMockNetSysInternalPermissionResult(false);
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(3));
+    EXPECT_EQ(stub.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.calls, 0u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+HWTEST_F(NetsysWaterMarkStubTest, CmdSuccess, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(3));
+    EXPECT_EQ(stub.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_SUCCESS);
+    EXPECT_EQ(stub.calls, 1u);
+    EXPECT_EQ(stub.lastMark, 3);
+    int32_t result = -1;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, NetManagerStandard::NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysWaterMarkStubTest, CmdServiceErrorInReply, TestSize.Level1)
+{
+    stub.result = NetManagerStandard::NETMANAGER_ERR_INTERNAL;
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(8));
+    EXPECT_EQ(stub.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+    int32_t result = 0;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, NetManagerStandard::NETMANAGER_ERR_INTERNAL);
+    EXPECT_EQ(stub.lastMark, 8);
+}
+
+HWTEST_F(NetsysWaterMarkStubTest, CmdReplyAllocationFailure, TestSize.Level1)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    ASSERT_TRUE(data.WriteInt32(0));
+    ASSERT_TRUE(reply.SetAllocator(new DnsFamilyFailingAllocator()));
+    EXPECT_EQ(stub.CmdSetNetworkWaterMark(data, reply), NetManagerStandard::NETMANAGER_ERR_WRITE_REPLY_FAIL);
+    EXPECT_EQ(stub.calls, 1u);
+    EXPECT_EQ(reply.GetDataSize(), 0u);
+}
+
+HWTEST_F(NetsysWaterMarkStubTest, CmdPermissionDeniedByUid, TestSize.Level1)
+{
+    stub.uids_.clear();
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    auto ret = stub.OnRemoteRequest(
+        static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_NETWORK_WATER_MARK), data, reply, option);
+    EXPECT_NE(ret, ERR_NONE);
+    int32_t result = 0;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, NetManagerStandard::NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(stub.calls, 0u);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdSetNetworkWaterMarkDispatchTest001, TestSize.Level1)
+{
+    // Verifies the new command is registered in opToInterfaceMap_ and reaches the handler.
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    ASSERT_TRUE(data.WriteInterfaceToken(NetsysNativeServiceStub::GetDescriptor()));
+    ASSERT_TRUE(data.WriteInt32(3));
+    auto ret = notifyStub_->OnRemoteRequest(
+        static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_NETWORK_WATER_MARK), data, reply, option);
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
+    int32_t result = -1;
+    ASSERT_TRUE(reply.ReadInt32(result));
+    EXPECT_EQ(result, NetManagerStandard::NETMANAGER_SUCCESS);
+}
 } // namespace NetsysNative
 } // namespace OHOS
