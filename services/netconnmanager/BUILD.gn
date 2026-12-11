@@ -30,8 +30,18 @@ config("net_conn_manager_config") {
     "$NETMANAGER_BASE_ROOT/utils/data_share/include",
   ]
 
-  if(netmanager_base_enable_pac_proxy){
-    defines = [ "NETMANAGER_ENABLE_PAC_PROXY" ]
+  # Conditional feature defines that change the class layout declared in this
+  # component's headers (e.g. SUPPORT_SYSVPN guards members of NetConnService).
+  # They MUST be in a public config so every dependent TU (fuzz/UT targets that
+  # instantiate the singletons in their own TU) compiles against the same
+  # layout as this library; otherwise the singleton allocated by the test TU is
+  # smaller than the layout the library constructor writes (ASan tail overflow).
+  defines = []
+  if (netmanager_base_enable_pac_proxy) {
+    defines += [ "NETMANAGER_ENABLE_PAC_PROXY" ]
+  }
+  if (netmanager_base_enable_feature_sysvpn) {
+    defines += [ "SUPPORT_SYSVPN" ]
   }
 }
 

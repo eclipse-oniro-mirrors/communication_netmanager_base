@@ -260,18 +260,71 @@ HapPolicyParams netDataSharePolicy = {
     .permList = { testNetConnSettingsPermDef },
     .permStateList = { testNetConnSettingsState },
 };
+
+// Permission names mirroring netManagerBasePolicy / netDataSharePolicy, used by the native
+// token fallback (GetAccessTokenId only takes names, not PermissionDef/PermissionStateFull).
+const char *g_accessTokenPermNames[] = {
+    "ohos.permission.GET_NETWORK_INFO",
+    "ohos.permission.INTERNET",
+    "ohos.permission.CONNECTIVITY_INTERNAL",
+    "ohos.permission.MANAGE_NET_STRATEGY",
+    "ohos.permission.NETSYS_INTERNAL",
+    "ohos.permission.GET_NETWORK_STATS",
+    "ohos.permission.MANAGE_SETTINGS",
+    "ohos.permission.SET_PAC_URL",
+};
+
+const char *g_dataShareTokenPermNames[] = {
+    "ohos.permission.MANAGE_SECURE_SETTINGS",
+};
+
+uint64_t AllocNativeToken(const char *processName, const char *perms[], int32_t permsNum)
+{
+    NativeTokenInfoParams nativeInfo = {
+        .dcapsNum = 0,
+        .permsNum = permsNum,
+        .aclsNum = 0,
+        .dcaps = nullptr,
+        .perms = perms,
+        .acls = nullptr,
+        .processName = processName,
+        .aplStr = "system_basic",
+    };
+    return GetAccessTokenId(&nativeInfo);
+}
 } // namespace
 
 NetManagerBaseAccessToken::NetManagerBaseAccessToken() : currentID_(GetSelfTokenID())
 {
     AccessTokenIDEx tokenIdEx = AccessTokenKit::AllocHapToken(netManagerBaseParms, netManagerBasePolicy);
     accessID_ = tokenIdEx.tokenIdExStruct.tokenID;
-    SetSelfTokenID(tokenIdEx.tokenIDEx);
+    if (accessID_ != 0) {
+        SetSelfTokenID(tokenIdEx.tokenIDEx);
+        validToken_ = true;
+        return;
+    }
+
+    // AllocHapToken is denied on devices whose access token manager refuses hap tokens for
+    // hdcd-spawned native test processes (observed on commercial builds). Fall back to the
+    // native token channel with the same permission set so the suite behaves identically on
+    // every device instead of failing bare with 201 on restricted ones.
+    uint64_t nativeTokenId =
+        AllocNativeToken("netmanager_base_test", g_accessTokenPermNames,
+                         static_cast<int32_t>(sizeof(g_accessTokenPermNames) / sizeof(const char *)));
+    if (nativeTokenId != 0) {
+        SetSelfTokenID(nativeTokenId);
+        isNativeToken_ = true;
+        validToken_ = true;
+        return;
+    }
+    SetSelfTokenID(currentID_);
 }
 
 NetManagerBaseAccessToken::~NetManagerBaseAccessToken()
 {
-    AccessTokenKit::DeleteToken(accessID_);
+    if (!isNativeToken_) {
+        AccessTokenKit::DeleteToken(accessID_);
+    }
     SetSelfTokenID(currentID_);
 }
 
@@ -305,12 +358,29 @@ NetManagerBaseDataShareToken::NetManagerBaseDataShareToken() : currentID_(GetSel
 {
     AccessTokenIDEx tokenIdEx = AccessTokenKit::AllocHapToken(netDataShareInfo, netDataSharePolicy);
     accessID_ = tokenIdEx.tokenIdExStruct.tokenID;
-    SetSelfTokenID(tokenIdEx.tokenIDEx);
+    if (accessID_ != 0) {
+        SetSelfTokenID(tokenIdEx.tokenIDEx);
+        validToken_ = true;
+        return;
+    }
+    // Same fallback rationale as NetManagerBaseAccessToken.
+    uint64_t nativeTokenId =
+        AllocNativeToken("netmanager_base_test_datashare", g_dataShareTokenPermNames,
+                         static_cast<int32_t>(sizeof(g_dataShareTokenPermNames) / sizeof(const char *)));
+    if (nativeTokenId != 0) {
+        SetSelfTokenID(nativeTokenId);
+        isNativeToken_ = true;
+        validToken_ = true;
+        return;
+    }
+    SetSelfTokenID(currentID_);
 }
 
 NetManagerBaseDataShareToken::~NetManagerBaseDataShareToken()
 {
-    AccessTokenKit::DeleteToken(accessID_);
+    if (!isNativeToken_) {
+        AccessTokenKit::DeleteToken(accessID_);
+    }
     SetSelfTokenID(currentID_);
 }
 } // namespace NetManagerStandard

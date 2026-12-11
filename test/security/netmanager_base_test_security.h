@@ -24,10 +24,18 @@ class NetManagerBaseAccessToken {
 public:
     NetManagerBaseAccessToken();
     ~NetManagerBaseAccessToken();
+    // True when this process holds a valid elevated token (hap token or native token fallback).
+    // False when the device denies both channels; token-dependent cases should be skipped.
+    bool IsValid() const
+    {
+        return validToken_;
+    }
 
 private:
     Security::AccessToken::AccessTokenID currentID_ = 0;
     Security::AccessToken::AccessTokenID accessID_ = 0;
+    bool validToken_ = false;
+    bool isNativeToken_ = false;
 };
 
 class NetManagerBaseNotSystemToken {
@@ -54,11 +62,29 @@ class NetManagerBaseDataShareToken {
 public:
     NetManagerBaseDataShareToken();
     ~NetManagerBaseDataShareToken();
+    // True when this process holds a valid elevated token (hap token or native token fallback).
+    bool IsValid() const
+    {
+        return validToken_;
+    }
 
 private:
     Security::AccessToken::AccessTokenID currentID_ = 0;
     Security::AccessToken::AccessTokenID accessID_ = 0;
+    bool validToken_ = false;
+    bool isNativeToken_ = false;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS
+
+// Controlled-skip guard for token-dependent cases: when the device policy denies both the hap
+// token and the native token, the case is reported as skipped (not failed) with an explicit
+// reason, so the suite never fails bare due to the test environment.
+#define NETMGR_TEST_REQUIRE_TOKEN(token)                                                                  \
+    do {                                                                                                  \
+        if (!(token).IsValid()) {                                                                         \
+            GTEST_SKIP() << "test token elevation unavailable on this device (AllocHapToken and native "  \
+                            "token both denied); run on a device that allows test elevation";             \
+        }                                                                                                 \
+    } while (0)
 #endif // NETMANAGER_BASE_TEST_SECURITY_H

@@ -1846,6 +1846,13 @@ void UnlinkTestBpfMap(int mapFd, const std::string &mapPath)
         unlink(mapPath.c_str());
     }
 }
+
+// Devices without the netsys BPF pin directory (commercial images use a different BPF layout)
+// can neither find nor pin the dns ip to domain map; such cases skip instead of failing.
+bool NetsysBpfMapsDirAvailable()
+{
+    return access("/sys/fs/bpf/netsys/maps", F_OK) == 0;
+}
 } // namespace
 
 HWTEST_F(DNSParamCacheTest, TrySyncPresetDomainIpWithCacheKeyTest001, TestSize.Level1)
@@ -1861,6 +1868,10 @@ HWTEST_F(DNSParamCacheTest, TrySyncPresetDomainIpWithCacheKeyTest001, TestSize.L
 
     // The dns ip to domain map is not pinned by any component on host, create and pin it here
     std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    if (!NetsysBpfMapsDirAvailable()) {
+        GTEST_SKIP() << "netsys BPF maps directory /sys/fs/bpf/netsys/maps is absent on this device; "
+                        "run on a device with the trunk netsys BPF layout";
+    }
     int mapFd = -1;
     ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
 
@@ -1893,6 +1904,10 @@ HWTEST_F(DNSParamCacheTest, SetPresetDomainsClearIpMapTest001, TestSize.Level1)
     NETNATIVE_LOGI("SetPresetDomainsClearIpMapTest001 enter");
     DnsParamCache dnsParCache;
     std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    if (!NetsysBpfMapsDirAvailable()) {
+        GTEST_SKIP() << "netsys BPF maps directory /sys/fs/bpf/netsys/maps is absent on this device; "
+                        "run on a device with the trunk netsys BPF layout";
+    }
     int mapFd = -1;
     ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
 
@@ -1928,6 +1943,10 @@ HWTEST_F(DNSParamCacheTest, GetDnsCacheSyncPresetDomainIpTest001, TestSize.Level
     NETNATIVE_LOGI("GetDnsCacheSyncPresetDomainIpTest001 enter");
     DnsParamCache dnsParCache;
     std::string mapPath = OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH;
+    if (!NetsysBpfMapsDirAvailable()) {
+        GTEST_SKIP() << "netsys BPF maps directory /sys/fs/bpf/netsys/maps is absent on this device; "
+                        "run on a device with the trunk netsys BPF layout";
+    }
     int mapFd = -1;
     ASSERT_TRUE(CreateOrPinDnsIpToDomainMap(mapPath, mapFd)) << "create or find dns ip to domain map failed";
 
