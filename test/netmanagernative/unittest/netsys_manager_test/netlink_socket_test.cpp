@@ -111,6 +111,19 @@ HWTEST_F(NetlinkSocketTest, ParseNetlinkAckTest002, TestSize.Level1)
     EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), NLMSG_HDRLEN, expectedSeq), -EPROTO);
 }
 
+HWTEST_F(NetlinkSocketTest, ParseNetlinkAckRejectsMissingAlignmentPadding001, TestSize.Level1)
+{
+    constexpr uint32_t expectedSeq = 42;
+    alignas(nlmsghdr) std::array<char, NLMSG_HDRLEN + 3> buffer = {};
+    auto *header = reinterpret_cast<nlmsghdr *>(buffer.data());
+    header->nlmsg_type = NLMSG_ERROR;
+    header->nlmsg_seq = expectedSeq + 1;
+    for (uint32_t extra = 1; extra <= 3; ++extra) {
+        header->nlmsg_len = NLMSG_HDRLEN + extra;
+        EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), header->nlmsg_len, expectedSeq), -EPROTO);
+    }
+}
+
 HWTEST_F(NetlinkSocketTest, ClearRouteInfoTest001, TestSize.Level1)
 {
     uint16_t clearThing = RTM_GETROUTE;
