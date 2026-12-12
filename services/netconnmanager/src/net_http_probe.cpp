@@ -148,42 +148,28 @@ int32_t NetHttpProbe::SendProbe(ProbeType probeType, const std::string &httpUrl,
     return NETMANAGER_SUCCESS;
 }
 
-std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const std::string &baseUrl)
+bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpProbeResult &result)
 {
-    std::string refreshUrl = CommonUtils::ExtractMetaRefreshUrl(body);
-    if (refreshUrl.empty()) {
-        return "";
+    NetHttp::HttpRequest request;
+    if (!BuildHttpRequest(type, url, request)) {
+        return false;
     }
-    std::string url = refreshUrl;
-    if (!StartsWithIgnoreCase(url, HTML_TITLE_HTTP_EN) && !StartsWithIgnoreCase(url, HTML_TITLE_HTTPS_EN)) {
-        std::string schemeAndAuthority = GetSchemeAndAuthority(baseUrl);
-        if (schemeAndAuthority.empty()) {
-            NETMGR_LOG_W("base url has no scheme and authority");
-            return "";
-        }
-        if (StartsWith(url, PROTOCOL_RELATIVE_PREFIX)) {
-            size_t schemeEnd = schemeAndAuthority.find(SCHEME_SEPARATOR);
-            url = schemeAndAuthority.substr(0, schemeEnd + SCHEME_SEPARATOR.size()) +
-                url.substr(PROTOCOL_RELATIVE_PREFIX.size());
-        } else if (StartsWith(url, "/")) {
-            url = schemeAndAuthority + url;
-        } else {
-            size_t lastSlash = baseUrl.rfind('/');
-            size_t schemeEnd = baseUrl.find(SCHEME_SEPARATOR);
-            if (lastSlash == std::string::npos || schemeEnd == std::string::npos) {
-                NETMGR_LOG_W("base url is invalid for relative refresh url");
-                return "";
-            }
-            size_t pathStart = schemeEnd + SCHEME_SEPARATOR.size();
-            std::string baseDir = lastSlash < pathStart ? baseUrl + "/" : baseUrl.substr(0, lastSlash + 1);
-            url = baseDir + url;
+    NetHttp::HttpResponse response = NetHttp::NetHttpClient::GetInstance().Execute(request);
+    int32_t checkedCode = CheckRespCode(response);
+    std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
+    if (checkedCode == HTTP_OK_CODE) {
+        std::string refreshUrl = ResolvePortalRefreshUrl(response.body, response.effectiveUrl);
+        if (!refreshUrl.empty()) {
+            NETMGR_LOG_I("net[%{public}d] use portal refresh url", netId_);
+            redirectUrl = refreshUrl;
         }
     }
-    if (!IsValidPortalUrl(url)) {
-        NETMGR_LOG_W("portal refresh url is invalid");
-        return "";
-    }
-    return url;
+    result = NetHttpProbeResult(checkedCode, redirectUrl);
+    NETMGR_LOG_I("Recv net[%{public}d] probe response, code:[%{public}d], raw code:[%{public}d], cost:[%{public}lld]",
+                 netId_, result.GetCode(),
+                 response.IsTransportSuccess() ? response.responseCode : 0,
+                 static_cast<long long>(response.totalCostMs));
+    return true;
 }
 
 NetHttpProbeResult NetHttpProbe::GetHttpProbeResult() const
@@ -520,19 +506,20 @@ std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const
             NETMGR_LOG_W("base url has no scheme and authority");
             return "";
         }
-        if (StartsWith(url, "//")) {
-            size_t schemeEnd = schemeAndAuthority.find("://");
-            url = schemeAndAuthority.substr(0, schemeEnd + 3) + url.substr(2); // 2: length of "//"
+        if (StartsWith(url, PROTOCOL_RELATIVE_PREFIX)) {
+            size_t schemeEnd = schemeAndAuthority.find(SCHEME_SEPARATOR);
+            url = schemeAndAuthority.substr(0, schemeEnd + SCHEME_SEPARATOR.size()) +
+                url.substr(PROTOCOL_RELATIVE_PREFIX.size());
         } else if (StartsWith(url, "/")) {
             url = schemeAndAuthority + url;
         } else {
             size_t lastSlash = baseUrl.rfind('/');
-            size_t schemeEnd = baseUrl.find("://");
+            size_t schemeEnd = baseUrl.find(SCHEME_SEPARATOR);
             if (lastSlash == std::string::npos || schemeEnd == std::string::npos) {
                 NETMGR_LOG_W("base url is invalid for relative refresh url");
                 return "";
             }
-            size_t pathStart = schemeEnd + 3; // 3: length of "://"
+            size_t pathStart = schemeEnd + SCHEME_SEPARATOR.size();
             std::string baseDir = lastSlash < pathStart ? baseUrl + "/" : baseUrl.substr(0, lastSlash + 1);
             url = baseDir + url;
         }
