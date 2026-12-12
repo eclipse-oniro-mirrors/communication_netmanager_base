@@ -159,7 +159,6 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
     ParsePortalCapability(response.body, capability);
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
-    result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     if (checkedCode == HTTP_OK_CODE) {
         std::string refreshUrl = ResolvePortalRefreshUrl(response.body, response.effectiveUrl);
         if (!refreshUrl.empty()) {
@@ -167,7 +166,7 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
             redirectUrl = refreshUrl;
         }
     }
-    result = NetHttpProbeResult(checkedCode, redirectUrl);
+    result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     NETMGR_LOG_I("Recv net[%{public}d] probe response, code:[%{public}d], raw code:[%{public}d], cost:[%{public}lld]",
                  netId_, result.GetCode(),
                  response.IsTransportSuccess() ? response.responseCode : 0,
