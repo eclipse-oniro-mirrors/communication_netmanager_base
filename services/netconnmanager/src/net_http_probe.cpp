@@ -155,8 +155,11 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
         return false;
     }
     NetHttp::HttpResponse response = NetHttp::NetHttpClient::GetInstance().Execute(request);
+    PortalCapability capability;
+    ParsePortalCapability(response.body, capability);
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
+    result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     if (checkedCode == HTTP_OK_CODE) {
         std::string refreshUrl = ResolvePortalRefreshUrl(response.body, response.effectiveUrl);
         if (!refreshUrl.empty()) {
@@ -169,6 +172,8 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
                  netId_, result.GetCode(),
                  response.IsTransportSuccess() ? response.responseCode : 0,
                  static_cast<long long>(response.totalCostMs));
+    NETMGR_LOG_D("Recv net[%{public}d] probe capability, support:[%{public}d], maxDevices:[%{public}d]",
+                 netId_, capability.multiDeviceNoAuth, capability.maxDevicesPerAccount);
     return true;
 }
 
