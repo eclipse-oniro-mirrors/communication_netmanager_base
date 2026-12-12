@@ -79,6 +79,8 @@ private:
     int32_t CheckRespCode(const NetHttp::HttpResponse &response);
     int32_t CheckSuccessRespCode(const NetHttp::HttpResponse &response, int32_t respCode);
     int32_t CheckClientErrorRespCode(const NetHttp::HttpResponse &response, int32_t respCode);
+    std::string ResolvePortalRefreshUrl(const std::string &body, const std::string &baseUrl);
+    bool IsValidPortalUrl(const std::string &url);
 
 private:
     std::mutex proxyMtx_;

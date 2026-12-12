@@ -16,6 +16,7 @@
 #include "net_http_probe.h"
 
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <netdb.h>
@@ -68,6 +69,35 @@ constexpr const char *TLS12_SECURITY_CIPHER_SUITE =
         "ECDHE-ECDSA-AES128-CCM:ECDHE-ECDSA-AES256-CCM:ECDHE-ECDSA-CHACHA20-POLY1305";
 constexpr const char *TLS13_SECURITY_CIPHER_SUITE = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256";
+
+bool StartsWith(const std::string &str, const std::string &prefix)
+{
+    return str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool StartsWithIgnoreCase(const std::string &str, const std::string &prefix)
+{
+    if (str.size() < prefix.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(str[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string GetSchemeAndAuthority(const std::string &url)
+{
+    size_t schemeEnd = url.find("://");
+    if (schemeEnd == std::string::npos) {
+        return "";
+    }
+    size_t pathStart = url.find('/', schemeEnd + 3); // 3: length of "://"
+    return pathStart == std::string::npos ? url : url.substr(0, pathStart);
+}
 } // namespace
 
 NetHttpProbe::NetHttpProbe(uint32_t netId, NetBearType bearType, const NetLinkInfo &netLinkInfo,
@@ -127,6 +157,13 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
     ParsePortalCapability(response.body, capability);
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
+    if (checkedCode == HTTP_OK_CODE) {
+        std::string refreshUrl = ResolvePortalRefreshUrl(response.body, response.effectiveUrl);
+        if (!refreshUrl.empty()) {
+            NETMGR_LOG_I("net[%{public}d] use portal refresh url", netId_);
+            redirectUrl = refreshUrl;
+        }
+    }
     result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     NETMGR_LOG_I("Recv net[%{public}d] probe response, code:[%{public}d], raw code:[%{public}d], cost:[%{public}lld]",
                  netId_, result.GetCode(),
@@ -456,6 +493,67 @@ int32_t NetHttpProbe::CheckClientErrorRespCode(const NetHttp::HttpResponse &resp
         }
     }
     return result;
+}
+
+std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const std::string &baseUrl)
+{
+    std::string refreshUrl = CommonUtils::ExtractMetaRefreshUrl(body);
+    if (refreshUrl.empty()) {
+        return "";
+    }
+    std::string url = refreshUrl;
+    if (!StartsWithIgnoreCase(url, HTML_TITLE_HTTP_EN) && !StartsWithIgnoreCase(url, HTML_TITLE_HTTPS_EN)) {
+        std::string schemeAndAuthority = GetSchemeAndAuthority(baseUrl);
+        if (schemeAndAuthority.empty()) {
+            NETMGR_LOG_W("base url has no scheme and authority");
+            return "";
+        }
+        if (StartsWith(url, "//")) {
+            size_t schemeEnd = schemeAndAuthority.find("://");
+            url = schemeAndAuthority.substr(0, schemeEnd + 3) + url.substr(2); // 2: length of "//"
+        } else if (StartsWith(url, "/")) {
+            url = schemeAndAuthority + url;
+        } else {
+            size_t lastSlash = baseUrl.rfind('/');
+            size_t schemeEnd = baseUrl.find("://");
+            if (lastSlash == std::string::npos || schemeEnd == std::string::npos) {
+                NETMGR_LOG_W("base url is invalid for relative refresh url");
+                return "";
+            }
+            size_t pathStart = schemeEnd + 3; // 3: length of "://"
+            std::string baseDir = lastSlash < pathStart ? baseUrl + "/" : baseUrl.substr(0, lastSlash + 1);
+            url = baseDir + url;
+        }
+    }
+    if (!IsValidPortalUrl(url)) {
+        NETMGR_LOG_W("portal refresh url is invalid");
+        return "";
+    }
+    return url;
+}
+
+bool NetHttpProbe::IsValidPortalUrl(const std::string &url)
+{
+    if (url.empty() || url.size() >= MAX_URL_LEN) {
+        return false;
+    }
+    size_t schemeLen = 0;
+    if (StartsWithIgnoreCase(url, HTML_TITLE_HTTP_EN)) {
+        schemeLen = HTML_TITLE_HTTP_EN.size();
+    } else if (StartsWithIgnoreCase(url, HTML_TITLE_HTTPS_EN)) {
+        schemeLen = HTML_TITLE_HTTPS_EN.size();
+    } else {
+        return false;
+    }
+    if (url.size() <= schemeLen || url[schemeLen] == '/') {
+        return false;
+    }
+    for (char c : url) {
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ' || c == '"' || c == '<' || c == '>') {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool NetHttpProbe::NetDetection(const std::string& portalUrl, PortalResponse& resp)
