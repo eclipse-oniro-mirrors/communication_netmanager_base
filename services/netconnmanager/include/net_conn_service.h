@@ -607,6 +607,7 @@ private:
 
     bool IsSupplierMatchRequestAndNetwork(sptr<NetSupplier> ns);
     std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegex(const std::string &filePath = "");
+    bool IsValidPreferredRegexPath(const std::string &canonicalPath) const;
     bool IsValidDecValue(const std::string &inputValue);
     int32_t GetDelayNotifyTime();
     int32_t NetDetectionForDnsHealthSync(int32_t netId, bool dnsHealthSuccess);
@@ -843,6 +844,7 @@ private:
     std::shared_ptr<const PreferredRegexSnapshot> preferredRegexSnapshot_ = nullptr;
     std::string cloudPushRegexPath_;
     std::string cloudPushRegexCopyPath_;
+    std::vector<std::string> preferredRegexAllowedDirs_;
     bool isScreenOn_ = true;
     int32_t dualStackProbeTime_ = 0;
     std::function<bool(const NetRequest &)> controlFunc_;

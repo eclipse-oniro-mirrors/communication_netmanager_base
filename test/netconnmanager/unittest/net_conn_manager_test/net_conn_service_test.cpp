@@ -3940,6 +3940,11 @@ constexpr const char *TEST_DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_U
 constexpr const char *TEST_RECEIVE_UPDATE_PERMISSION = "ohos.permission.RECEIVE_UPDATE_MESSAGE";
 constexpr int32_t TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX = 10;
 constexpr const char *TEST_TEMP_REGEX_PATH = "/data/local/tmp/prefer_cellular_regex_list_dt_test.txt";
+constexpr const char *TEST_REGEX_SYMLINK_ESCAPE_PATH =
+    "/data/local/tmp/prefer_cellular_regex_symlink_escape_dt_test";
+constexpr const char *TEST_REGEX_SYMLINK_OK_PATH =
+    "/data/local/tmp/prefer_cellular_regex_symlink_ok_dt_test";
+constexpr const char *TEST_OUTSIDE_DIR_REGEX_PATH = "/proc/version";
 constexpr size_t TEST_CLOUD_PUSH_OVERSIZE_FILE_SIZE = 1024 * 1024 + 1;
 
 bool FileExists(const std::string &path)
@@ -3992,12 +3997,20 @@ void RemoveTestRegexFiles()
     RemoveTestPath(TEST_TEMP_REGEX_PATH);
     RemoveTestPath(TEST_CLOUD_PUSH_COPY_PATH);
     RemoveTestPath(TEST_CLOUD_PUSH_COPY_TMP_PATH);
+    RemoveTestPath(TEST_REGEX_SYMLINK_ESCAPE_PATH);
+    RemoveTestPath(TEST_REGEX_SYMLINK_OK_PATH);
+}
+
+void AllowTempRegexDirForTest(const std::shared_ptr<NetConnService> &service)
+{
+    service->preferredRegexAllowedDirs_.push_back("/data/local/tmp/");
 }
 
 void PointRegexPathsToTest(const std::shared_ptr<NetConnService> &service)
 {
     service->cloudPushRegexPath_ = TEST_CLOUD_PUSH_REGEX_PATH;
     service->cloudPushRegexCopyPath_ = TEST_CLOUD_PUSH_COPY_PATH;
+    AllowTempRegexDirForTest(service);
 }
 
 bool EnsureCloudRegexTestEnvOrSkip()
@@ -4104,6 +4117,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_WithSpecifiedPath,
         "##########\n";
     ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
     auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
     auto lists = service->GetPreferredRegex(TEST_TEMP_REGEX_PATH);
     const auto &legacy = std::get<0>(lists);
     const auto &current = std::get<1>(lists);
@@ -4133,6 +4147,63 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_FileNotExistReturn
     auto lists = service->GetPreferredRegex("/data/local/tmp/no_such_regex_file_dt_test.txt");
     EXPECT_TRUE(std::get<0>(lists).empty());
     EXPECT_TRUE(std::get<1>(lists).empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_PathOutsideExpectedDirsReturnsEmpty, TestSize.Level1)
+{
+    if (!FileExists(TEST_OUTSIDE_DIR_REGEX_PATH)) {
+        GTEST_LOG_(WARNING) << "outside-dir sample file not available, skip this case";
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    auto lists = service->GetPreferredRegex(TEST_OUTSIDE_DIR_REGEX_PATH);
+    EXPECT_TRUE(std::get<0>(lists).empty());
+    EXPECT_TRUE(std::get<1>(lists).empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_SymlinkEscapeRejected, TestSize.Level1)
+{
+    if (!FileExists(TEST_OUTSIDE_DIR_REGEX_PATH) ||
+        symlink(TEST_OUTSIDE_DIR_REGEX_PATH, TEST_REGEX_SYMLINK_ESCAPE_PATH) != 0) {
+        GTEST_LOG_(WARNING) << "cannot prepare escaping symlink, skip this case";
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    auto lists = service->GetPreferredRegex(TEST_REGEX_SYMLINK_ESCAPE_PATH);
+    EXPECT_TRUE(std::get<0>(lists).empty());
+    EXPECT_TRUE(std::get<1>(lists).empty());
+    (void)unlink(TEST_REGEX_SYMLINK_ESCAPE_PATH);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_SymlinkToAllowedFileReadable, TestSize.Level1)
+{
+    const std::string content = "^legacy\\.symlink\\.example\\.com$\n";
+    if (!WriteFileToString(TEST_TEMP_REGEX_PATH, content) ||
+        symlink(TEST_TEMP_REGEX_PATH, TEST_REGEX_SYMLINK_OK_PATH) != 0) {
+        GTEST_LOG_(WARNING) << "cannot prepare symlink test files under /data/local/tmp, skip this case";
+        return;
+    }
+    auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
+    auto lists = service->GetPreferredRegex(TEST_REGEX_SYMLINK_OK_PATH);
+    ASSERT_EQ(std::get<0>(lists).size(), 1U);
+    EXPECT_EQ(std::get<0>(lists)[0], "^legacy\\.symlink\\.example\\.com$");
+    (void)unlink(TEST_REGEX_SYMLINK_OK_PATH);
+    (void)unlink(TEST_TEMP_REGEX_PATH);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_DotDotSegmentsCanonicalizedToAllowedDir, TestSize.Level1)
+{
+    const std::string content = "^legacy\\.dots\\.example\\.com$\n";
+    ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
+    const std::string dottedPath =
+        "/data/local/tmp/./../tmp/prefer_cellular_regex_list_dt_test.txt";
+    auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
+    auto lists = service->GetPreferredRegex(dottedPath);
+    ASSERT_EQ(std::get<0>(lists).size(), 1U);
+    EXPECT_EQ(std::get<0>(lists)[0], "^legacy\\.dots\\.example\\.com$");
+    (void)unlink(TEST_TEMP_REGEX_PATH);
 }
 
 HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_CloudFileMissing, TestSize.Level1)
