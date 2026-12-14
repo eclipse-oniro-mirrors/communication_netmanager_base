@@ -93,13 +93,13 @@ bool StartsWithIgnoreCase(const std::string &str, const std::string &prefix)
 
 std::string GetSchemeAndAuthority(const std::string &url)
 {
-    size_t schemeEnd = url.find("://");
+    size_t schemeEnd = url.find(SCHEME_SEPARATOR);
     if (schemeEnd == std::string::npos) {
         return "";
     }
     // The authority ends at the first '/', '?' or '#' after the scheme, so a
     // query or fragment is never folded into the scheme and authority.
-    size_t authorityEnd = url.find_first_of("/?#", schemeEnd + 3); // 3: length of "://"
+    size_t authorityEnd = url.find_first_of("/?#", schemeEnd + SCHEME_SEPARATOR.size());
     return authorityEnd == std::string::npos ? url : url.substr(0, authorityEnd);
 }
 } // namespace
@@ -206,13 +206,13 @@ std::string NetHttpProbe::ExtractDomainFormUrl(const std::string &url)
         return std::string();
     }
 
-    size_t doubleSlashPos = url.find("//");
+    size_t doubleSlashPos = url.find(PROTOCOL_RELATIVE_PREFIX);
     if (doubleSlashPos == std::string::npos) {
         return url;
     }
 
     std::string domain;
-    size_t domainStartPos = doubleSlashPos + 2;
+    size_t domainStartPos = doubleSlashPos + PROTOCOL_RELATIVE_PREFIX.size();
     size_t domainEndPos = url.find('/', domainStartPos);
     if (domainEndPos != std::string::npos) {
         domain = url.substr(domainStartPos, domainEndPos - domainStartPos);
@@ -512,9 +512,10 @@ std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const
             NETMGR_LOG_W("base url has no scheme and authority");
             return "";
         }
-        if (StartsWith(url, "//")) {
-            size_t schemeEnd = schemeAndAuthority.find("://");
-            url = schemeAndAuthority.substr(0, schemeEnd + 3) + url.substr(2); // 2: length of "//"
+        if (StartsWith(url, PROTOCOL_RELATIVE_PREFIX)) {
+            size_t schemeEnd = schemeAndAuthority.find(SCHEME_SEPARATOR);
+            url = schemeAndAuthority.substr(0, schemeEnd + SCHEME_SEPARATOR.size()) +
+                url.substr(PROTOCOL_RELATIVE_PREFIX.size());
         } else if (StartsWith(url, "/")) {
             url = schemeAndAuthority + url;
         } else {
@@ -528,12 +529,12 @@ std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const
             std::string basePath = queryPos == std::string::npos ?
                 baseUrlWithoutFragment : baseUrlWithoutFragment.substr(0, queryPos);
             size_t lastSlash = basePath.rfind('/');
-            size_t schemeEnd = basePath.find("://");
+            size_t schemeEnd = basePath.find(SCHEME_SEPARATOR);
             if (lastSlash == std::string::npos || schemeEnd == std::string::npos) {
                 NETMGR_LOG_W("base url is invalid for relative refresh url");
                 return "";
             }
-            size_t pathStart = schemeEnd + 3; // 3: length of "://"
+            size_t pathStart = schemeEnd + SCHEME_SEPARATOR.size();
             std::string baseDir = lastSlash < pathStart ? basePath + "/" : basePath.substr(0, lastSlash + 1);
             url = baseDir + url;
         }
