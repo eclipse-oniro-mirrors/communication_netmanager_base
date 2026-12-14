@@ -423,9 +423,18 @@ HWTEST_F(NetHttpProbeTest, ParsePortalCapabilityGarbageTest001, TestSize.Level1)
                                        parsed));
 }
 
+/* Build a meta refresh body from a complete content value. attrQuote selects
+ * the quote character around the content attribute so that both the double and
+ * single quoted HTML forms can be exercised through the same entry point. */
+std::string BuildMetaRefreshBodyRaw(const std::string &content, char attrQuote = '"')
+{
+    const std::string quote(1, attrQuote);
+    return "<html><head><meta http-equiv=\"refresh\" content=" + quote + content + quote + "></head></html>";
+}
+
 std::string BuildMetaRefreshBody(const std::string &refreshUrl)
 {
-    return "<html><head><meta http-equiv=\"refresh\" content=\"0;url=" + refreshUrl + "\"></head></html>";
+    return BuildMetaRefreshBodyRaw("0;url=" + refreshUrl);
 }
 
 HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAbsoluteHttpReturnsSame, TestSize.Level1)
@@ -488,7 +497,6 @@ HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlPathRelativeJoinsBaseDirectory
     EXPECT_EQ(ret, "http://10.0.0.1:8080/path/login.html");
 }
 
-
 HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlPathRelativeIgnoresBaseQuery, TestSize.Level1)
 {
     /* A '/' inside the base url query must not be treated as the directory
@@ -543,6 +551,33 @@ HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlBaseUrlWithoutSchemeReturnsEmp
     EXPECT_EQ(ret, "");
 }
 
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlBaseUrlWithoutAuthorityReturnsEmpty, TestSize.Level1)
+{
+    /* A base url with a scheme but no authority ("http:///...") cannot host a
+     * resolved refresh url; the joined result is rejected as invalid. */
+    const std::string body = BuildMetaRefreshBody("/portal/index.html");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http:///generate_204");
+    EXPECT_EQ(ret, "");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlBaseUrlSchemeOnlyReturnsEmpty, TestSize.Level1)
+{
+    /* A scheme-only base url ("http://") has no authority, so a relative refresh
+     * url resolves to a host-less address and is treated as invalid. */
+    const std::string body = BuildMetaRefreshBody("/portal/index.html");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://");
+    EXPECT_EQ(ret, "");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlEmptyBaseUrlReturnsEmpty, TestSize.Level1)
+{
+    /* With an empty base url there is no scheme/authority to resolve against, so
+     * a relative refresh url is rejected rather than emitted host-less. */
+    const std::string body = BuildMetaRefreshBody("/portal/index.html");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "");
+    EXPECT_EQ(ret, "");
+}
+
 HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlWhitespaceInUrlReturnsEmpty, TestSize.Level1)
 {
     /* A resolved url containing whitespace is rejected as invalid. */
@@ -561,10 +596,67 @@ HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAngleBracketInUrlReturnsEmpty,
 
 HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlOverlongUrlReturnsEmpty, TestSize.Level1)
 {
-    /* A resolved url beyond MAX_URL_LEN is rejected as invalid. */
-    const std::string body = BuildMetaRefreshBody("http://" + std::string(MAX_URL_LEN, 'a'));
+    /* A resolved url beyond MAX_URL_LEN is rejected as invalid. The url length is
+     * pinned explicitly to MAX_URL_LEN + 1 so the assertion exercises the open
+     * upper bound rather than relying on the type of MAX_URL_LEN. */
+    constexpr size_t kSchemeLen = sizeof("http://") - 1;
+    constexpr size_t kOverlongUrlLen = static_cast<size_t>(MAX_URL_LEN) + 1;
+    const std::string overlongUrl = "http://" + std::string(kOverlongUrlLen - kSchemeLen, 'a');
+    ASSERT_EQ(overlongUrl.size(), kOverlongUrlLen);
+    const std::string body = BuildMetaRefreshBody(overlongUrl);
     std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://10.0.0.1/generate_204");
     EXPECT_EQ(ret, "");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAtMaxMinusOneLengthReturnsSame, TestSize.Level1)
+{
+    /* A resolved url just below the upper bound (MAX_URL_LEN - 1) is accepted and
+     * returned verbatim, confirming the length check rejects only lengths above
+     * MAX_URL_LEN. */
+    constexpr size_t kSchemeLen = sizeof("http://") - 1;
+    constexpr size_t kUnderUrlLen = static_cast<size_t>(MAX_URL_LEN) - 1;
+    const std::string url = "http://" + std::string(kUnderUrlLen - kSchemeLen, 'a');
+    ASSERT_EQ(url.size(), kUnderUrlLen);
+    const std::string body = BuildMetaRefreshBody(url);
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://10.0.0.1/generate_204");
+    EXPECT_EQ(ret, url);
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlSingleQuotedContentAttributeReturnsUrl, TestSize.Level1)
+{
+    /* The content attribute may be single quoted; the url is delimited by the
+     * closing single quote and must be extracted intact. */
+    const std::string body = BuildMetaRefreshBodyRaw("0;url=http://portal.example.com/login", '\'');
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://10.0.0.1/generate_204");
+    EXPECT_EQ(ret, "http://portal.example.com/login");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlUrlWrappedInSingleQuotesReturnsEmpty, TestSize.Level1)
+{
+    /* When the url itself is wrapped in single quotes inside the content value,
+     * the first quote is found right after "url=", yielding an empty url that
+     * cannot be resolved. */
+    const std::string body = BuildMetaRefreshBody("'http://portal.example.com/login'");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://10.0.0.1/generate_204");
+    EXPECT_EQ(ret, "");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAmpersandInQueryReturnsSame, TestSize.Level1)
+{
+    /* A raw '&' separating query parameters is a legal RFC 3986 character and
+     * must survive resolution unchanged. */
+    const std::string body = BuildMetaRefreshBody("http://portal.example.com/login?session=a&next=b");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://10.0.0.1/generate_204");
+    EXPECT_EQ(ret, "http://portal.example.com/login?session=a&next=b");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlHtmlEntityAmpersandReturnsLiteral, TestSize.Level1)
+{
+    /* HTML entities are not decoded: "&amp;" is returned literally rather than
+     * collapsed to '&'. */
+    const std::string body = BuildMetaRefreshBody("http://portal.example.com/login?a=1&amp;b=2");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body, "http://10.0.0.1/generate_204");
+    EXPECT_EQ(ret, "http://portal.example.com/login?a=1&amp;b=2");
 }
 
 HWTEST_F(NetHttpProbeTest, IsValidPortalUrlAbsoluteHttpReturnsTrue, TestSize.Level1)
@@ -636,6 +728,57 @@ HWTEST_F(NetHttpProbeTest, IsValidPortalUrlBackslashReturnsFalse, TestSize.Level
 {
     /* Non-RFC3986 characters such as '\' are rejected. */
     EXPECT_FALSE(instance_->IsValidPortalUrl("http://portal.example.com/a\\b"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlUpperCaseHttpsReturnsTrue, TestSize.Level1)
+{
+    /* Scheme matching is case-insensitive, so an upper-case HTTPS scheme is a
+     * valid portal target. */
+    EXPECT_TRUE(instance_->IsValidPortalUrl("HTTPS://portal.example.com/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlMixedCaseHttpReturnsTrue, TestSize.Level1)
+{
+    /* A mixed-case HTTP scheme is likewise accepted. */
+    EXPECT_TRUE(instance_->IsValidPortalUrl("Http://portal.example.com/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlUpperCaseFtpReturnsFalse, TestSize.Level1)
+{
+    /* Case-insensitive matching must still reject non http/https schemes. */
+    EXPECT_FALSE(instance_->IsValidPortalUrl("Ftp://portal.example.com/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlSingleSlashSchemeReturnsFalse, TestSize.Level1)
+{
+    /* A scheme followed by a single slash ("HTTP:/...") has no "//" authority
+     * marker and is not a valid absolute http url. */
+    EXPECT_FALSE(instance_->IsValidPortalUrl("HTTP:/portal.example.com/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlNonNumericPortReturnsFalse, TestSize.Level1)
+{
+    /* A non-numeric port is invalid. */
+    EXPECT_FALSE(instance_->IsValidPortalUrl("http://portal.example.com:abc/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlPortAboveMaxReturnsFalse, TestSize.Level1)
+{
+    /* A port above 65535 overflows the valid TCP port range and is invalid. */
+    EXPECT_FALSE(instance_->IsValidPortalUrl("http://portal.example.com:65536/login"));
+    EXPECT_FALSE(instance_->IsValidPortalUrl("http://portal.example.com:99999/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlEmptyPortReturnsFalse, TestSize.Level1)
+{
+    /* An empty port after the colon is invalid. */
+    EXPECT_FALSE(instance_->IsValidPortalUrl("http://portal.example.com:/login"));
+}
+
+HWTEST_F(NetHttpProbeTest, IsValidPortalUrlMaxPortReturnsTrue, TestSize.Level1)
+{
+    /* 65535 is the inclusive upper bound of the valid port range. */
+    EXPECT_TRUE(instance_->IsValidPortalUrl("http://portal.example.com:65535/login"));
 }
 } // namespace
 } // namespace NetManagerStandard

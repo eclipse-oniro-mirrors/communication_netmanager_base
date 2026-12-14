@@ -59,6 +59,7 @@ const std::string CONNECTION_KEY = "connection";
 const std::string KEY_WORDS_REDIRECTION = "location.replace";
 const std::string SCHEME_SEPARATOR = "://";
 const std::string PROTOCOL_RELATIVE_PREFIX = "//";
+constexpr uint32_t MAX_PORT = 65535;
 const std::string HTML_TITLE_HTTP_EN = "http://";
 const std::string HTML_TITLE_HTTPS_EN = "https://";
 const std::string PORTAL_IFACE_FALLBACK = "wlan0";
@@ -101,6 +102,71 @@ std::string GetSchemeAndAuthority(const std::string &url)
     // query or fragment is never folded into the scheme and authority.
     size_t authorityEnd = url.find_first_of("/?#", schemeEnd + SCHEME_SEPARATOR.size());
     return authorityEnd == std::string::npos ? url : url.substr(0, authorityEnd);
+}
+
+bool IsValidPort(const std::string &port)
+{
+    // A portal url port must be a non-empty decimal number not greater than 65535.
+    if (port.empty()) {
+        return false;
+    }
+    uint32_t portValue = 0;
+    for (char c : port) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        uint32_t digit = static_cast<uint32_t>(c - '0');
+        if (portValue > (MAX_PORT - digit) / 10) {
+            return false;
+        }
+        portValue = portValue * 10 + digit;
+    }
+    return true;
+}
+
+bool HasValidAuthorityPort(const std::string &url)
+{
+    std::string authority = GetSchemeAndAuthority(url);
+    size_t schemeEnd = authority.find(SCHEME_SEPARATOR);
+    if (schemeEnd == std::string::npos) {
+        return false;
+    }
+    std::string hostPort = authority.substr(schemeEnd + SCHEME_SEPARATOR.size());
+    size_t atPos = hostPort.rfind('@');
+    if (atPos != std::string::npos) {
+        hostPort = hostPort.substr(atPos + 1);
+    }
+    if (hostPort.empty()) {
+        return false;
+    }
+    std::string port;
+    if (hostPort.front() == '[') {
+        size_t bracketEnd = hostPort.find(']');
+        if (bracketEnd == std::string::npos || bracketEnd == 1) {
+            return false;
+        }
+        std::string rest = hostPort.substr(bracketEnd + 1);
+        if (rest.empty()) {
+            return true;
+        }
+        if (rest.front() != ':') {
+            return false;
+        }
+        port = rest.substr(1);
+    } else {
+        size_t colonPos = hostPort.find(':');
+        if (colonPos == 0) {
+            return false;
+        }
+        if (colonPos == std::string::npos) {
+            return true;
+        }
+        if (hostPort.find(':', colonPos + 1) != std::string::npos) {
+            return false;
+        }
+        port = hostPort.substr(colonPos + 1);
+    }
+    return IsValidPort(port);
 }
 } // namespace
 
@@ -560,6 +626,9 @@ bool NetHttpProbe::IsValidPortalUrl(const std::string &url)
         return false;
     }
     if (url.size() <= schemeLen || url[schemeLen] == '/') {
+        return false;
+    }
+    if (!HasValidAuthorityPort(url)) {
         return false;
     }
     // Whitelist the RFC 3986 character set. Rejecting control characters also
