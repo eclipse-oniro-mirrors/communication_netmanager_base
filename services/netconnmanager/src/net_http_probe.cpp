@@ -60,6 +60,7 @@ const std::string KEY_WORDS_REDIRECTION = "location.replace";
 const std::string SCHEME_SEPARATOR = "://";
 const std::string PROTOCOL_RELATIVE_PREFIX = "//";
 constexpr uint32_t MAX_PORT = 65535;
+constexpr uint32_t DECIMAL_BASE = 10;
 const std::string HTML_TITLE_HTTP_EN = "http://";
 const std::string HTML_TITLE_HTTPS_EN = "https://";
 const std::string PORTAL_IFACE_FALLBACK = "wlan0";
@@ -116,10 +117,10 @@ bool IsValidPort(const std::string &port)
             return false;
         }
         uint32_t digit = static_cast<uint32_t>(c - '0');
-        if (portValue > (MAX_PORT - digit) / 10) {
+        if (portValue > (MAX_PORT - digit) / DECIMAL_BASE) {
             return false;
         }
-        portValue = portValue * 10 + digit;
+        portValue = portValue * DECIMAL_BASE + digit;
     }
     return true;
 }
