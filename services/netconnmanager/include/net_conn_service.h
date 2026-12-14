@@ -584,6 +584,7 @@ private:
     void HandleNetLinkHttpProxyChange(const HttpProxy &oldHttpProxy, const HttpProxy &newHttpProxy);
     void RequestAllNetworkExceptDefault();
     void LoadGlobalHttpProxy(UserIdType userIdType, HttpProxy &httpProxy);
+    void LoadPrivateDnsConfig();
     void UpdateGlobalHttpProxy(const HttpProxy &httpProxy);
     void ProcessHttpProxyCancel(const sptr<NetSupplier> &supplier);
     void ActiveHttpProxy();
@@ -652,6 +653,10 @@ private:
     sptr<NetSupplier> GetSupplierByNetId(int32_t netId);
     void RegisterNetDataShareObserver();
     void UnregisterNetDataShareObserver();
+    void RegisterPrivateDnsDataShareObserver();
+    void UnregisterPrivateDnsDataShareObserver();
+    void HandlePrivateDnsDataShareMessage();
+    void ApplyPrivateDnsSettings();
     NetBearType GetDefaultNetSupplierType();
     uint32_t GetDefaultNetSupplierId();
     void RegisterAppStateAware();
@@ -736,7 +741,16 @@ private:
     ProbeUrls probeUrl_;
     std::function<void()> onChange_;
 
+    std::function<void()> privateDnsOnChange_;
+    std::mutex privateDnsDataShareMutex_;
+    std::mutex privateDnsStateMutex_;
+    int32_t lastPrivateDnsMode_ = 0;
+    std::string lastPrivateDnsHostName_;
+    bool privateDnsApplied_ = false;
+    std::atomic<int32_t> privateDnsLoadRetryCount_{0};
+
     std::atomic<bool> isObserverRegistered_ = false;
+    bool isPrivateDnsObserverRegistered_ = false;
     bool hasSARemoved_ = false;
     std::atomic<bool> isInSleep_ = false;
     static constexpr int32_t INVALID_USER_ID = -1;

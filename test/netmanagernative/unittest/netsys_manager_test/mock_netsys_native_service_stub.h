@@ -418,7 +418,7 @@ public:
     {
         return 0;
     }
-    
+
     int32_t ClearSimStatsBpfMap() override
     {
         return 0;
@@ -554,7 +554,7 @@ public:
     {
         return 0;
     }
-    
+
     int32_t UpdateNetworkSharingType(uint32_t type, bool isOpen) override
     {
         return 0;
@@ -851,6 +851,11 @@ public:
     }
 
     int32_t TproxySocketCloseAll() override
+    {
+        return 0;
+    }
+
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) override
     {
         return 0;
     }

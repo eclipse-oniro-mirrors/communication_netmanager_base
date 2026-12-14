@@ -359,6 +359,12 @@ int32_t NetsysControllerServiceImpl::SetResolverConfig(uint16_t netId, uint16_t 
     return netsysClient_->SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
 }
 
+int32_t NetsysControllerServiceImpl::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETMGR_LOG_I("NetsysControllerServiceImpl Set private dns config: mode[%{public}d]", mode);
+    return netsysClient_->SetPrivateDnsConfig(mode, hostName);
+}
+
 int32_t NetsysControllerServiceImpl::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                                        std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                                        uint8_t &retryCount)

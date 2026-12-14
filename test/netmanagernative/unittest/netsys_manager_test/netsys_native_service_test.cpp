@@ -1278,7 +1278,7 @@ HWTEST_F(NetsysNativeServiceTest, UpdateEnterpriseRouteTest001, TestSize.Level1)
     auto ret = instance_->UpdateEnterpriseRoute(ifname, uid, add);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceTest, UpdateEnterpriseRouteTest002, TestSize.Level1)
 {
     uint32_t uid = 0;
@@ -1287,7 +1287,7 @@ HWTEST_F(NetsysNativeServiceTest, UpdateEnterpriseRouteTest002, TestSize.Level1)
     auto ret = instance_->UpdateEnterpriseRoute(ifname, uid, add);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceTest, UpdateEnterpriseRouteTest003, TestSize.Level1)
 {
     uint32_t uid = 20000138;
@@ -1363,7 +1363,7 @@ HWTEST_F(NetsysNativeServiceTest, GetUdpNetPortStatesInfo001, TestSize.Level1)
     msg.idiag_family = AF_INET;
     NetLinkSocketDiag diag;
     bool result = diag.GetUdpNetPortStatesInfo(&msg, netPortStatesInfo, 0);
-    
+
     EXPECT_EQ(result, true);
 }
 
@@ -1375,7 +1375,7 @@ HWTEST_F(NetsysNativeServiceTest, GetTcpNetPortStatesInfo001, TestSize.Level1)
     msg.idiag_family = AF_INET;
     NetLinkSocketDiag diag;
     bool result = diag.GetTcpNetPortStatesInfo(&msg, netPortStatesInfo, 0);
-    
+
     EXPECT_EQ(result, true);
 }
 
@@ -1868,6 +1868,16 @@ HWTEST_F(NetsysNativeServiceTest, CmdSetNetworkWaterMarkServiceErrorTest001, Tes
     int32_t result = 0;
     ASSERT_TRUE(reply.ReadInt32(result));
     EXPECT_EQ(result, WATERMARK_NOT_READY_RESULT);
+}
+
+HWTEST_F(NetsysNativeServiceTest, SetPrivateDnsConfigTest001, TestSize.Level1)
+{
+    if (instance_->netsysService_ == nullptr) {
+        instance_->Init();
+    }
+    ASSERT_NE(instance_->netsysService_, nullptr);
+    int32_t ret = instance_->SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
 
 /**

@@ -312,6 +312,14 @@ public:
     int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                               const std::vector<std::string> &servers, const std::vector<std::string> &domains);
     /**
+     * Set private DNS config
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return Return the return value of the netsys interface call
+     */
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName);
+    /**
      * Get dns server param info
      *
      * @param netId

@@ -697,6 +697,17 @@ int32_t NetsysNativeClient::SetResolverConfig(uint16_t netId, uint16_t baseTimeo
     return proxy->SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
 }
 
+int32_t NetsysNativeClient::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETMGR_LOG_I("NetsysNativeClient Set private dns config: mode[%{public}d]", mode);
+    auto proxy = GetProxy();
+    if (proxy == nullptr) {
+        NETMGR_LOG_E("proxy is nullptr");
+        return NETMANAGER_ERR_GET_PROXY_FAIL;
+    }
+    return proxy->SetPrivateDnsConfig(mode, hostName);
+}
+
 int32_t NetsysNativeClient::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                               std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                               uint8_t &retryCount)

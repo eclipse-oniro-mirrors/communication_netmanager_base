@@ -18,6 +18,7 @@
 
 #include <vector>
 #include <map>
+#include <mutex>
 
 #include "dns_param_cache.h"
 #include "dns_proxy_listen.h"
@@ -46,6 +47,15 @@ public:
      */
     int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMillis, uint8_t retryCount,
                               const std::vector<std::string> &servers, const std::vector<std::string> &domains);
+
+    /**
+     * Set the private DNS config object
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return int32_t 0:success -1:failed
+     */
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName);
 
     /**
      * Get the Resolver Config object
@@ -83,13 +93,16 @@ public:
     void ShareDnsSet(uint16_t netId);
 
     /**
-     * Start Dns proxy for network share
+     * Start Dns proxy.
+     * loopbackOnly == true means the caller is private DNS, otherwise it is network share.
      *
+     * @param loopbackOnly true to bind the proxy to loopback only
+     * @return Returns 0 on success, otherwise fail.
      */
-    void StartDnsProxyListen();
+    int32_t StartDnsProxyListen(bool loopbackOnly = false);
 
     /**
-     * Stop Dns proxy for network share
+     * Stop Dns proxy for network share. Private DNS releases the proxy through SetPrivateDnsConfig.
      *
      */
     void StopDnsProxyListen();
@@ -183,7 +196,21 @@ public:
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid);
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains);
 private:
+    enum class DnsProxyOwner {
+        PRIVATE_DNS,
+        SHARE,
+    };
+
+    int32_t AcquireDnsProxyListen(DnsProxyOwner owner, bool &firstAcquire);
+    void ReleaseDnsProxyListen(DnsProxyOwner owner);
+    int32_t EnsureDnsProxyListening(bool loopbackOnly);
+    bool IsDnsProxyHeldBy(DnsProxyOwner owner) const;
+    bool IsPrivateDnsProxyHeld();
+
     std::shared_ptr<DnsProxyListen> dnsProxyListen_;
+    std::mutex proxyOwnerMutex_;
+    bool privateDnsProxyHeld_ = false;
+    bool shareProxyHeld_ = false;
     int32_t FillAddrInfo(std::vector<AddrInfo> &addrInfo, addrinfo *res);
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     void EeffectDomainRules(NetFirewallRuleType type, const std::vector<sptr<NetFirewallBaseRule>> &ruleList,

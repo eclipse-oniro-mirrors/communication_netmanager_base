@@ -76,6 +76,7 @@ private:
     void InitNfQueueInterfaceMap();
 #endif
     int32_t CmdSetResolverConfig(MessageParcel &data, MessageParcel &reply);
+    int32_t CmdSetPrivateDnsConfig(MessageParcel &data, MessageParcel &reply);
     int32_t CmdGetResolverConfig(MessageParcel &data, MessageParcel &reply);
     int32_t CmdCreateNetworkCache(MessageParcel &data, MessageParcel &reply);
     int32_t CmdDestroyNetworkCache(MessageParcel &data, MessageParcel &reply);

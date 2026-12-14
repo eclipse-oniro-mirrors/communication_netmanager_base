@@ -275,5 +275,204 @@ HWTEST_F(DnsManagerTest, EeffectDomainRules001, TestSize.Level1)
 }
 
 #endif
+
+/**
+ * @tc.name  : SetPrivateDnsConfigStrictAcquiresPrivateOwner
+ * @tc.number: DnsManagerTest_PrivateDns_001
+ * @tc.desc  : A non-OFF private DNS config must acquire the proxy for the PRIVATE_DNS owner only,
+ *             leaving the network-share owner untouched.
+ */
+HWTEST_F(DnsManagerTest, SetPrivateDnsConfigStrictAcquiresPrivateOwner, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    int32_t ret = dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub");
+    EXPECT_EQ(ret, 0);
+    EXPECT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    EXPECT_FALSE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    dnsManager.StopDnsProxyListen();
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigOffReleasesPrivateOwner
+ * @tc.number: DnsManagerTest_PrivateDns_002
+ * @tc.desc  : Switching back to OFF releases the PRIVATE_DNS owner acquired by an earlier STRICT config.
+ */
+HWTEST_F(DnsManagerTest, SetPrivateDnsConfigOffReleasesPrivateOwner, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    ASSERT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    int32_t ret = dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    EXPECT_EQ(ret, 0);
+    EXPECT_FALSE(dnsManager.IsPrivateDnsProxyHeld());
+    dnsManager.StopDnsProxyListen();
+}
+
+/**
+ * @tc.name  : ShareAndPrivateCoexistKeepsAllInterfaces
+ * @tc.number: DnsManagerTest_PrivateDns_003
+ * @tc.desc  : When network share already holds the proxy on all interfaces, adding private DNS must
+ *             keep both owners and must not rebind the proxy to loopback only.
+ */
+HWTEST_F(DnsManagerTest, ShareAndPrivateCoexistKeepsAllInterfaces, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(false), 0);
+    ASSERT_TRUE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+    ASSERT_EQ(dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    EXPECT_TRUE(dnsManager.shareProxyHeld_);
+    EXPECT_TRUE(dnsManager.privateDnsProxyHeld_);
+    EXPECT_FALSE(dnsManager.dnsProxyListen_->IsBindLoopbackOnly());
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    dnsManager.StopDnsProxyListen();
+}
+
+/**
+ * @tc.name  : ReleasePrivateWhileShareHeldKeepsListening
+ * @tc.number: DnsManagerTest_PrivateDns_004
+ * @tc.desc  : Releasing private DNS while network share still holds the proxy must keep the proxy
+ *             listening and leave the SHARE owner in place.
+ */
+HWTEST_F(DnsManagerTest, ReleasePrivateWhileShareHeldKeepsListening, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(false), 0);
+    ASSERT_EQ(dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    ASSERT_TRUE(dnsManager.privateDnsProxyHeld_);
+    ASSERT_TRUE(dnsManager.shareProxyHeld_);
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    EXPECT_TRUE(dnsManager.dnsProxyListen_->IsListening());
+    EXPECT_TRUE(dnsManager.shareProxyHeld_);
+    EXPECT_FALSE(dnsManager.privateDnsProxyHeld_);
+    dnsManager.StopDnsProxyListen();
+}
+
+/**
+ * @tc.name  : IsDnsProxyHeldByReportsOwnerStateIndependently
+ * @tc.number: DnsManagerTest_PrivateDns_005
+ * @tc.desc  : The two owners are tracked separately. Releasing the SHARE owner must not drop the
+ *             PRIVATE_DNS owner acquired earlier.
+ */
+HWTEST_F(DnsManagerTest, IsDnsProxyHeldByReportsOwnerStateIndependently, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    EXPECT_FALSE(dnsManager.IsPrivateDnsProxyHeld());
+    EXPECT_FALSE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::PRIVATE_DNS));
+    EXPECT_FALSE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(true), 0);
+    EXPECT_TRUE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::PRIVATE_DNS));
+    EXPECT_FALSE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+
+    dnsManager.StopDnsProxyListen();
+    EXPECT_TRUE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::PRIVATE_DNS));
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+    EXPECT_FALSE(dnsManager.IsPrivateDnsProxyHeld());
+}
+
+/**
+ * @tc.name  : AcquireDnsProxyListenIsIdempotentForSameOwner
+ * @tc.number: DnsManagerTest_PrivateDns_006
+ * @tc.desc  : Acquiring the proxy twice for PRIVATE_DNS succeeds without a second bind.
+ */
+HWTEST_F(DnsManagerTest, AcquireDnsProxyListenIsIdempotentForSameOwner, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(true), 0);
+    EXPECT_EQ(dnsManager.StartDnsProxyListen(true), 0);
+    EXPECT_TRUE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::PRIVATE_DNS));
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigInvalidHostRollsBackNewlyAcquiredOwner
+ * @tc.number: DnsManagerTest_PrivateDns_007
+ * @tc.desc  : When the cache rejects the config after the proxy was newly acquired, the owner must
+ *             be rolled back so the proxy is not left held without a valid config.
+ */
+HWTEST_F(DnsManagerTest, SetPrivateDnsConfigInvalidHostRollsBackNewlyAcquiredOwner, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    int32_t ret = dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, "bad host");
+    EXPECT_NE(ret, 0);
+    EXPECT_FALSE(dnsManager.IsPrivateDnsProxyHeld());
+    dnsManager.StopDnsProxyListen();
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigOffWithoutOwnerIsSafe
+ * @tc.number: DnsManagerTest_PrivateDns_008
+ * @tc.desc  : Switching to OFF with no owner held must succeed without starting or leaving the
+ *             proxy listening.
+ */
+HWTEST_F(DnsManagerTest, SetPrivateDnsConfigOffWithoutOwnerIsSafe, TestSize.Level1)
+{
+    DnsManager dnsManager;
+    EXPECT_EQ(dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, ""), 0);
+    EXPECT_FALSE(dnsManager.IsPrivateDnsProxyHeld());
+    EXPECT_FALSE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigInvalidHostKeepsOwnerWhenAlreadyHeld
+ * @tc.number: DnsManagerTest_PrivateDns_009
+ * @tc.desc  : When the proxy is already held and the cache rejects the new config, the owner must
+ *             not be released because this call did not acquire it.
+ */
+HWTEST_F(DnsManagerTest, SetPrivateDnsConfigInvalidHostKeepsOwnerWhenAlreadyHeld, TestSize.Level1)
+{
+    // Branch: AcquireDnsProxyListen returns success with firstAcquire=false (owner already held),
+    // then cache SetPrivateDnsConfig fails -> no rollback release.
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(true), 0);
+    ASSERT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    int32_t ret = dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, "bad host");
+    EXPECT_NE(ret, 0);
+    EXPECT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
+
+/**
+ * @tc.name  : SetPrivateDnsConfigOffInvalidHostKeepsOwner
+ * @tc.number: DnsManagerTest_PrivateDns_010
+ * @tc.desc  : In the OFF path a cache rejection returns the error before the release step, so an
+ *             owner acquired earlier stays in place.
+ */
+HWTEST_F(DnsManagerTest, SetPrivateDnsConfigOffInvalidHostKeepsOwner, TestSize.Level1)
+{
+    // Branch: mode==OFF skips acquire; cache SetPrivateDnsConfig fails -> return before release.
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(true), 0);
+    ASSERT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    int32_t ret = dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "bad host");
+    EXPECT_NE(ret, 0);
+    EXPECT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
+
+/**
+ * @tc.name  : ReleaseShareWhilePrivateHeldRebindsToLoopback
+ * @tc.number: DnsManagerTest_PrivateDns_011
+ * @tc.desc  : After private DNS acquired the proxy on loopback, adding and then releasing the
+ *             network-share owner must rebind the still-held private proxy back to loopback.
+ */
+HWTEST_F(DnsManagerTest, ReleaseShareWhilePrivateHeldRebindsToLoopback, TestSize.Level1)
+{
+    // Branch: ReleaseDnsProxyListen rebind path (IsBindLoopbackOnly != loopbackOnly) reached when
+    // the share owner is released while the private owner remains.
+    DnsManager dnsManager;
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(true), 0);
+    ASSERT_TRUE(dnsManager.IsPrivateDnsProxyHeld());
+    ASSERT_EQ(dnsManager.StartDnsProxyListen(false), 0);
+    ASSERT_TRUE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+    EXPECT_FALSE(dnsManager.dnsProxyListen_->IsBindLoopbackOnly());
+    dnsManager.StopDnsProxyListen();
+    EXPECT_TRUE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::PRIVATE_DNS));
+    EXPECT_FALSE(dnsManager.IsDnsProxyHeldBy(DnsManager::DnsProxyOwner::SHARE));
+    EXPECT_TRUE(dnsManager.dnsProxyListen_->IsListening());
+    EXPECT_TRUE(dnsManager.dnsProxyListen_->IsBindLoopbackOnly());
+    (void)dnsManager.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+}
 } // namespace nmd
 } // namespace OHOS

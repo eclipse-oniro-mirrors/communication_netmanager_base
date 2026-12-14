@@ -820,17 +820,17 @@ public:
     {
         return 0;
     }
-    
+
     int32_t CreateVlan(const std::string &ifName, uint32_t vlanId) override
     {
         return 0;
     }
-    
+
     int32_t DestroyVlan(const std::string &ifName, uint32_t vlanId) override
     {
         return 0;
     }
-    
+
     int32_t AddVlanIp(const std::string &ifName, uint32_t vlanId, const std::string &ip, uint32_t mask) override
     {
         return 0;
@@ -867,6 +867,11 @@ public:
     }
 
     int32_t TproxySocketCloseAll() override
+    {
+        return 0;
+    }
+
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) override
     {
         return 0;
     }
@@ -973,23 +978,23 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute001, TestSize.Leve
     uint32_t uid = 20000138;
     std::string ifname = "wlan0";
     bool add = true;
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteString(ifname), false);
- 
+
     if (!data.WriteUint32(uid)) {
         return;
     }
- 
+
     if (!data.WriteBool(add)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute002, TestSize.Level1)
 {
     MessageParcel data;
@@ -997,31 +1002,31 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute002, TestSize.Leve
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute003, TestSize.Level1)
 {
     std::string ifname = "wlan0";
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteString(ifname), false);
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute004, TestSize.Level1)
 {
     uint32_t uid = 20000138;
     std::string ifname = "wlan0";
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteString(ifname), false);
- 
+
     if (!data.WriteUint32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
@@ -1032,25 +1037,25 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList001, TestSize.Level1
 {
     uint32_t uid = 20000138;
     std::vector<int32_t> netIds = {1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     for (const int32_t& iter : netIds) {
         if (!data.WriteInt32(iter)) {
             return;
         }
     }
- 
+
     if (!data.WriteInt32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList002, TestSize.Level1)
 {
     MessageParcel data;
@@ -1058,37 +1063,37 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList002, TestSize.Level1
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList003, TestSize.Level1)
 {
     std::vector<int32_t> netIds = {1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList004, TestSize.Level1)
 {
     uint32_t uid = 20000138;
     std::vector<int32_t> netIds = {0, 1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     for (const int32_t& iter : netIds) {
         if (!data.WriteInt32(iter)) {
             return;
         }
     }
- 
+
     if (!data.WriteInt32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);

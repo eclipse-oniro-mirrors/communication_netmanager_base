@@ -501,6 +501,12 @@ int32_t NetManagerNative::DnsSetResolverConfig(uint16_t netId, uint16_t baseTime
     return dnsManager_->SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
 }
 
+int32_t NetManagerNative::DnsSetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETNATIVE_LOGI("NetManagerNative DnsSetPrivateDnsConfig");
+    return dnsManager_->SetPrivateDnsConfig(mode, hostName);
+}
+
 int32_t NetManagerNative::DnsGetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                                std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                                uint8_t &retryCount)
@@ -638,9 +644,9 @@ void NetManagerNative::ShareDnsSet(uint16_t netId)
     dnsManager_->ShareDnsSet(netId);
 }
 
-void NetManagerNative::StartDnsProxyListen()
+int32_t NetManagerNative::StartDnsProxyListen()
 {
-    dnsManager_->StartDnsProxyListen();
+    return dnsManager_->StartDnsProxyListen();
 }
 
 void NetManagerNative::StopDnsProxyListen()

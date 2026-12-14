@@ -16,12 +16,17 @@
 #ifndef NETSYS_DNS_PARAM_CACHE_H
 #define NETSYS_DNS_PARAM_CACHE_H
 
+#include <atomic>
 #include <iostream>
+#include <list>
 #include <map>
 #include <set>
 #include <vector>
+#include <mutex>
 #include <string>
 #include <arpa/inet.h>
+
+#include "net_manager_constants.h"
 
 #include "ffrt.h"
 #include "rwlock.h"
@@ -63,6 +68,10 @@ public:
     // for net_conn_service
     int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                               const std::vector<std::string> &servers, const std::vector<std::string> &domains);
+
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName);
+
+    int32_t GetPrivateDnsConfig(int32_t &mode, std::string &hostName) const;
 
     int32_t CreateCacheForNet(uint16_t netId, bool isVpnNet = false);
 
@@ -138,6 +147,8 @@ public:
     int32_t DelUidRange(uint32_t netId, const std::vector<NetManagerStandard::UidRange> &uidRanges);
 
     bool IsVpnOpen();
+
+    bool IsVpnUid(uint32_t uid);
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     int32_t SetFirewallCurrentUserId(int32_t userId);
@@ -216,6 +227,10 @@ private:
     bool IsIpFamilyEnable(uint16_t netId, uint32_t uid, IpFamily family);
 
     DnsParamCache();
+
+    mutable std::mutex privateDnsMutex_;
+    int32_t privateDnsMode_ = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string privateDnsServerName_;
 
     static std::string MakeCacheKey(uint32_t uid, const std::string &hostName)
     {

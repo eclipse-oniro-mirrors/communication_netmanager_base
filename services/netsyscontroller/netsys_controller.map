@@ -142,6 +142,7 @@
       "OHOS::NetManagerStandard::NetsysController::SetNicTrafficAllowed(std::__h::vector<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>, std::__h::allocator<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>>> const&, bool)";
       "OHOS::NetManagerStandard::NetsysController::SetResolverConfig(unsigned short, unsigned short, unsigned char, std::__h::vector<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>, std::__h::allocator<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>>> const&, std::__h::vector<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>, std::__h::allocator<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>>> const&)";
       "OHOS::NetManagerStandard::NetsysController::SetUserDefinedServerFlag(unsigned short, bool)";
+      "OHOS::NetManagerStandard::NetsysController::SetPrivateDnsConfig(int, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::SetTcpBufferSizes(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::StartClat(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, int, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysController::ShareDnsSet(unsigned short)";
@@ -185,6 +186,7 @@
       "OHOS::NetManagerStandard::NetsysNativeClient::SetResolverConfig(unsigned short, unsigned short, unsigned char, std::__h::vector<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>, std::__h::allocator<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>>> const&, std::__h::vector<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>, std::__h::allocator<std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>>>> const&)";
       "OHOS::NetManagerStandard::NetsysController::SetNetworkDnsFamilyCapability(unsigned short, bool, bool)";
       "OHOS::NetManagerStandard::NetsysController::SetNetworkWaterMark(int)";
+      "OHOS::NetManagerStandard::NetsysNativeClient::SetPrivateDnsConfig(int, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetsysNativeClient::ShareDnsSet(unsigned short)";
       "OHOS::NetManagerStandard::NetsysNativeClient::StartDnsProxyListen()";
       "OHOS::NetManagerStandard::NetsysNativeClient::UnregisterDnsResultCallback(OHOS::sptr<OHOS::NetManagerStandard::NetsysDnsReportCallback> const&)";

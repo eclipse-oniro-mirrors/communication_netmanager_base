@@ -35,6 +35,7 @@ enum NetDnsResultAddrType : uint32_t {
 enum NetDnsResultServerProtocol : uint8_t {
     SERVER_PROTOCOL_TCP = 1,
     SERVER_PROTOCOL_UDP = 2,
+    SERVER_PROTOCOL_DOT = 3,
 };
 
 #define NET_SYMBOL_VISIBLE __attribute__ ((visibility("default")))

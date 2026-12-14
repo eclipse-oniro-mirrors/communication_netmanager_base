@@ -379,6 +379,12 @@ int32_t NetsysNativeService::SetResolverConfig(uint16_t netId, uint16_t baseTime
     return netsysService_->DnsSetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
 }
 
+int32_t NetsysNativeService::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETNATIVE_LOGI("NetsysNativeService SetPrivateDnsConfig");
+    return netsysService_->DnsSetPrivateDnsConfig(mode, hostName);
+}
+
 int32_t NetsysNativeService::GetResolverConfig(uint16_t netid, std::vector<std::string> &servers,
                                                std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                                uint8_t &retryCount)
@@ -861,8 +867,7 @@ int32_t NetsysNativeService::StartDnsProxyListen()
         NETNATIVE_LOGE("netsysService_ is null");
         return -1;
     }
-    netsysService_->StartDnsProxyListen();
-    return ERR_NONE;
+    return netsysService_->StartDnsProxyListen();
 }
 
 int32_t NetsysNativeService::StopDnsProxyListen()
