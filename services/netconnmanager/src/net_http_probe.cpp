@@ -93,12 +93,14 @@ bool StartsWithIgnoreCase(const std::string &str, const std::string &prefix)
 
 std::string GetSchemeAndAuthority(const std::string &url)
 {
-    size_t schemeEnd = url.find(SCHEME_SEPARATOR);
+    size_t schemeEnd = url.find("://");
     if (schemeEnd == std::string::npos) {
         return "";
     }
-    size_t pathStart = url.find('/', schemeEnd + SCHEME_SEPARATOR.size());
-    return pathStart == std::string::npos ? url : url.substr(0, pathStart);
+    // The authority ends at the first '/', '?' or '#' after the scheme, so a
+    // query or fragment is never folded into the scheme and authority.
+    size_t authorityEnd = url.find_first_of("/?#", schemeEnd + 3); // 3: length of "://"
+    return authorityEnd == std::string::npos ? url : url.substr(0, authorityEnd);
 }
 } // namespace
 
@@ -510,21 +512,29 @@ std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const
             NETMGR_LOG_W("base url has no scheme and authority");
             return "";
         }
-        if (StartsWith(url, PROTOCOL_RELATIVE_PREFIX)) {
-            size_t schemeEnd = schemeAndAuthority.find(SCHEME_SEPARATOR);
-            url = schemeAndAuthority.substr(0, schemeEnd + SCHEME_SEPARATOR.size()) +
-                url.substr(PROTOCOL_RELATIVE_PREFIX.size());
+        if (StartsWith(url, "//")) {
+            size_t schemeEnd = schemeAndAuthority.find("://");
+            url = schemeAndAuthority.substr(0, schemeEnd + 3) + url.substr(2); // 2: length of "//"
         } else if (StartsWith(url, "/")) {
             url = schemeAndAuthority + url;
         } else {
-            size_t lastSlash = baseUrl.rfind('/');
-            size_t schemeEnd = baseUrl.find(SCHEME_SEPARATOR);
+            // Strip fragment then query so the relative path is resolved against
+            // the base path only, otherwise a '/' inside the query/fragment would
+            // be mistaken for the directory separator (RFC 3986 §5.2.2).
+            size_t fragmentPos = baseUrl.find('#');
+            std::string baseUrlWithoutFragment =
+                fragmentPos == std::string::npos ? baseUrl : baseUrl.substr(0, fragmentPos);
+            size_t queryPos = baseUrlWithoutFragment.find('?');
+            std::string basePath = queryPos == std::string::npos ?
+                baseUrlWithoutFragment : baseUrlWithoutFragment.substr(0, queryPos);
+            size_t lastSlash = basePath.rfind('/');
+            size_t schemeEnd = basePath.find("://");
             if (lastSlash == std::string::npos || schemeEnd == std::string::npos) {
                 NETMGR_LOG_W("base url is invalid for relative refresh url");
                 return "";
             }
-            size_t pathStart = schemeEnd + SCHEME_SEPARATOR.size();
-            std::string baseDir = lastSlash < pathStart ? baseUrl + "/" : baseUrl.substr(0, lastSlash + 1);
+            size_t pathStart = schemeEnd + 3; // 3: length of "://"
+            std::string baseDir = lastSlash < pathStart ? basePath + "/" : basePath.substr(0, lastSlash + 1);
             url = baseDir + url;
         }
     }
@@ -537,7 +547,7 @@ std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const
 
 bool NetHttpProbe::IsValidPortalUrl(const std::string &url)
 {
-    if (url.empty() || url.size() >= MAX_URL_LEN) {
+    if (url.empty() || url.size() > MAX_URL_LEN) {
         return false;
     }
     size_t schemeLen = 0;
@@ -551,8 +561,14 @@ bool NetHttpProbe::IsValidPortalUrl(const std::string &url)
     if (url.size() <= schemeLen || url[schemeLen] == '/') {
         return false;
     }
+    // Whitelist the RFC 3986 character set. Rejecting control characters also
+    // prevents an embedded '\0' from truncating the url when it is later passed
+    // to an API as a C string; '\', '|', '^' and '`' are rejected as well.
+    static const std::string allowedPunct = "-._~:/?#[]@!$&'()*+,;=%";
     for (char c : url) {
-        if (c == '\r' || c == '\n' || c == '\t' || c == ' ' || c == '"' || c == '<' || c == '>') {
+        unsigned char uc = static_cast<unsigned char>(c);
+        bool isAlphaNum = (uc >= '0' && uc <= '9') || (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z');
+        if (!isAlphaNum && allowedPunct.find(static_cast<char>(uc)) == std::string::npos) {
             return false;
         }
     }
