@@ -606,7 +606,8 @@ private:
     void OnNetSysRestart();
 
     bool IsSupplierMatchRequestAndNetwork(sptr<NetSupplier> ns);
-    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegex(const std::string &filePath = "");
+    bool GetPreferredRegex(std::tuple<std::vector<std::string>, std::vector<std::string>> &regexLists,
+                           const std::string &filePath = "");
     bool IsValidPreferredRegexPath(const std::string &canonicalPath) const;
     bool IsValidDecValue(const std::string &inputValue);
     int32_t GetDelayNotifyTime();
@@ -677,7 +678,7 @@ private:
     bool CopyCloudPushRegexFile();
     FILE *OpenCloudPushRegexSourceFile();
     bool PersistPreferredRegexCopy(FILE *srcFile, FILE *dstFile);
-    std::tuple<std::vector<std::string>, std::vector<std::string>> MergePreferredRegex();
+    bool MergePreferredRegex(std::tuple<std::vector<std::string>, std::vector<std::string>> &mergedLists);
 
 private:
     enum ServiceRunningState {

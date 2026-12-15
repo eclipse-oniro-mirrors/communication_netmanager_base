@@ -157,14 +157,14 @@ void RemoveTempFileOnFailure(const std::string &tmpPath)
 
 void CloseFdOnCleanUp(int fd)
 {
-    if (close(fd) != 0) {
+    if (fd >= 0 && close(fd) != 0) {
         NETMGR_LOG_W("close fd failure on cleanup path, errno:%{public}d", errno);
     }
 }
 
 void CloseFileOnCleanUp(FILE *file)
 {
-    if (fclose(file) != 0) {
+    if (file != nullptr && fclose(file) != 0) {
         NETMGR_LOG_W("close file stream failure on cleanup path, errno:%{public}d", errno);
     }
 }
@@ -4374,11 +4374,12 @@ std::shared_ptr<const NetConnService::PreferredRegexSnapshot> NetConnService::Ge
             return preferredRegexSnapshot_;
         }
     }
-    auto merged = MergePreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> mergedLists;
+    (void)MergePreferredRegex(mergedLists);
     {
         std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
         if (preferredRegexSnapshot_ == nullptr) {
-            preferredRegexSnapshot_ = BuildPreferredRegexSnapshot(merged);
+            preferredRegexSnapshot_ = BuildPreferredRegexSnapshot(mergedLists);
         }
         return preferredRegexSnapshot_;
     }
@@ -4393,9 +4394,13 @@ void NetConnService::HandlePreferCellularCfgUpdate(const std::string &type, cons
     }
     NETMGR_LOG_I("receive prefer cellular cfg update event, type:%{public}s, subtype:%{public}s", type.c_str(),
         subtype.c_str());
-    auto merged = MergePreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> mergedLists;
+    if (!MergePreferredRegex(mergedLists)) {
+        NETMGR_LOG_E("merge prefer cellular url file failed, keep previous snapshot");
+        return;
+    }
     std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
-    preferredRegexSnapshot_ = BuildPreferredRegexSnapshot(merged);
+    preferredRegexSnapshot_ = BuildPreferredRegexSnapshot(mergedLists);
 }
 
 FILE *NetConnService::OpenCloudPushRegexSourceFile()
@@ -4439,15 +4444,15 @@ bool NetConnService::PersistPreferredRegexCopy(FILE *srcFile, FILE *dstFile)
         }
     }
     int srcErr = ferror(srcFile);
-    CloseFileOnCleanUp(srcFile);
+    int srcCloseRet = fclose(srcFile);
     int flushRet = fflush(dstFile);
     int syncRet = fsync(fileno(dstFile));
     int closeRet = fclose(dstFile);
-    if (srcErr != 0 || flushRet != 0 || syncRet != 0 || closeRet != 0 || !copyOk) {
+    if (srcErr != 0 || srcCloseRet != 0 || flushRet != 0 || syncRet != 0 || closeRet != 0 || !copyOk) {
         NETMGR_LOG_E(
-            "copy cloud push prefer cellular url file failure, srcErr:%{public}d, flushRet:%{public}d, "
-            "syncRet:%{public}d, closeRet:%{public}d",
-            srcErr, flushRet, syncRet, closeRet);
+            "copy cloud push prefer cellular url file failure, srcErr:%{public}d, srcCloseRet:%{public}d, "
+            "flushRet:%{public}d, syncRet:%{public}d, closeRet:%{public}d",
+            srcErr, srcCloseRet, flushRet, syncRet, closeRet);
         return false;
     }
     return true;
@@ -4492,13 +4497,21 @@ bool NetConnService::CopyCloudPushRegexFile()
     return true;
 }
 
-std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::MergePreferredRegex()
+bool NetConnService::MergePreferredRegex(std::tuple<std::vector<std::string>, std::vector<std::string>> &mergedLists)
 {
-    auto localLists = GetPreferredRegex(PREFER_CELLULAR_REGEX_LOCAL_PATH);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> localLists;
+    if (!GetPreferredRegex(localLists, PREFER_CELLULAR_REGEX_LOCAL_PATH)) {
+        NETMGR_LOG_E("read local prefer cellular url file failed, keep previous snapshot");
+        return false;
+    }
     if (!CopyCloudPushRegexFile()) {
         NETMGR_LOG_W("copy cloud push prefer cellular url file failed");
     }
-    auto cloudLists = GetPreferredRegex(cloudPushRegexCopyPath_);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> cloudLists;
+    if (!GetPreferredRegex(cloudLists, cloudPushRegexCopyPath_)) {
+        NETMGR_LOG_E("read cloud push prefer cellular url copy file failed, keep previous snapshot");
+        return false;
+    }
     auto mergedLegacy = std::get<0>(localLists);
     auto mergedCurrent = std::get<1>(localLists);
     const auto &cloudLegacy = std::get<0>(cloudLists);
@@ -4513,7 +4526,8 @@ std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::M
     };
     dedupKeepOrder(mergedLegacy);
     dedupKeepOrder(mergedCurrent);
-    return {mergedLegacy, mergedCurrent};
+    mergedLists = std::make_tuple(std::move(mergedLegacy), std::move(mergedCurrent));
+    return true;
 }
 
 bool NetConnService::IsIfaceNameInUse(const std::string &ifaceName, int32_t netId)
@@ -4550,24 +4564,32 @@ bool NetConnService::IsValidPreferredRegexPath(const std::string &canonicalPath)
     return false;
 }
 
-std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::GetPreferredRegex(
-    const std::string &filePath)
+bool NetConnService::GetPreferredRegex(std::tuple<std::vector<std::string>, std::vector<std::string>> &regexLists,
+                                       const std::string &filePath)
 {
     std::vector<std::string> legacyCellularRegexList;
     std::vector<std::string> currentCellularRegexList;
+    auto makeResult = [&legacyCellularRegexList, &currentCellularRegexList]() {
+        return std::make_tuple(std::move(legacyCellularRegexList), std::move(currentCellularRegexList));
+    };
     const std::string preferCellularRegexPath =
         filePath.empty() ? PREFER_CELLULAR_REGEX_LOCAL_PATH : filePath;
     constexpr static std::string_view currentFormat = "#####";
     constexpr static size_t currentFormatLen = currentFormat.length();
     char canonicalPath[PATH_MAX] = {0};
     if (realpath(preferCellularRegexPath.c_str(), canonicalPath) == nullptr) {
+        if (errno == ENOENT) {
+            NETMGR_LOG_I("prefer cellular url file not exist, path:%{public}s", preferCellularRegexPath.c_str());
+            regexLists = makeResult();
+            return true;
+        }
         NETMGR_LOG_E("canonicalize prefer cellular url file path failure, errno=%{public}d", errno);
-        return {legacyCellularRegexList, currentCellularRegexList};
+        return false;
     }
     std::string canonicalPathStr(canonicalPath);
     if (!IsValidPreferredRegexPath(canonicalPathStr)) {
         NETMGR_LOG_E("prefer cellular url file path is not in expected directories.");
-        return {legacyCellularRegexList, currentCellularRegexList};
+        return false;
     }
     std::ifstream preferCellularFile(canonicalPathStr);
     if (preferCellularFile.is_open()) {
@@ -4588,7 +4610,8 @@ std::tuple<std::vector<std::string>, std::vector<std::string>> NetConnService::G
     } else {
         NETMGR_LOG_E("open prefer cellular url file failure.");
     }
-    return {legacyCellularRegexList, currentCellularRegexList};
+    regexLists = makeResult();
+    return true;
 }
 
 std::vector<sptr<NetSupplier>> NetConnService::FindSupplierWithInternetByBearerType(
