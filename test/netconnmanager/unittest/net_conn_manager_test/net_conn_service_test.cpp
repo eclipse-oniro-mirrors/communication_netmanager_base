@@ -4097,7 +4097,7 @@ public:
     }
 
 private:
-    static constexpr size_t MAX_HELD_FDS = 8192;
+    static constexpr size_t maxHeldFds = 8192;
     std::vector<int> heldFds_;
 };
 
