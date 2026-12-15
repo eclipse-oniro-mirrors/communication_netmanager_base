@@ -4080,7 +4080,7 @@ public:
     ExhaustedFdGuard()
     {
         int fd = -1;
-        while (heldFds_.size() < MAX_HELD_FDS && (fd = dup(STDERR_FILENO)) >= 0) {
+        while (heldFds_.size() < maxHeldFds && (fd = dup(STDERR_FILENO)) >= 0) {
             heldFds_.push_back(fd);
         }
     }
