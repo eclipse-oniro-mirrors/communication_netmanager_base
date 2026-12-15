@@ -4075,6 +4075,32 @@ EventFwk::CommonEventData MakeCfgUpdateEvent(const std::string &action)
     return MakeCfgUpdateEvent(action, "RcpCellular", "generic");
 }
 
+class ExhaustedFdGuard {
+public:
+    ExhaustedFdGuard()
+    {
+        int fd = -1;
+        while (heldFds_.size() < MAX_HELD_FDS && (fd = dup(STDERR_FILENO)) >= 0) {
+            heldFds_.push_back(fd);
+        }
+    }
+    ~ExhaustedFdGuard()
+    {
+        for (const int fd : heldFds_) {
+            close(fd);
+        }
+    }
+    bool Exhausted() const
+    {
+        errno = 0;
+        return dup(STDERR_FILENO) < 0 && errno == EMFILE;
+    }
+
+private:
+    static constexpr size_t MAX_HELD_FDS = 8192;
+    std::vector<int> heldFds_;
+};
+
 void BuildTestPreferSubscriber(const std::shared_ptr<NetConnService> &service)
 {
     EventFwk::MatchingSkills matchingSkills;
@@ -4177,7 +4203,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_FileNotExistReturn
     EXPECT_TRUE(std::get<1>(lists).empty());
 }
 
-HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_PathOutsideExpectedDirsReturnsEmpty, TestSize.Level1)
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_PathOutsideExpectedDirsRejected, TestSize.Level1)
 {
     if (!FileExists(TEST_OUTSIDE_DIR_REGEX_PATH)) {
         GTEST_SKIP() << "outside-dir sample file not available";
@@ -4214,6 +4240,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_SymlinkToAllowedFi
     RemoveTestPath(TEST_REGEX_SYMLINK_OK_PATH);
     if (!WriteFileToString(TEST_TEMP_REGEX_PATH, content) ||
         symlink(TEST_TEMP_REGEX_PATH, TEST_REGEX_SYMLINK_OK_PATH) != 0) {
+        (void)unlink(TEST_TEMP_REGEX_PATH);
         GTEST_SKIP() << "cannot prepare symlink test files under /data/local/tmp, errno=" << errno;
     }
     auto service = std::make_shared<NetConnService>();
@@ -4368,6 +4395,39 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSn
     ASSERT_NE(snapshot, nullptr);
     EXPECT_EQ(snapshot, sentinel);
     EXPECT_TRUE(service->IsInPreferredList("keepsnap1.example.com", snapshot->legacyRegex));
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSnapshotOnOpenFailure, TestSize.Level1)
+{
+    const std::string cloudContent = "^keepopen[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        GTEST_SKIP() << "regex test env unavailable";
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto sentinel = service->GetPreferredRegexFromCache();
+    ASSERT_NE(sentinel, nullptr);
+    ASSERT_TRUE(service->IsInPreferredList("keepopen1.example.com", sentinel->legacyRegex));
+    {
+        ExhaustedFdGuard fdGuard;
+        if (!fdGuard.Exhausted()) {
+            GTEST_SKIP() << "cannot exhaust process fds on this environment";
+        }
+        service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+        auto snapshot = service->GetPreferredRegexFromCache();
+        ASSERT_NE(snapshot, nullptr);
+        EXPECT_EQ(snapshot, sentinel);
+        EXPECT_TRUE(service->IsInPreferredList("keepopen1.example.com", snapshot->legacyRegex));
+    }
+    const std::string healedContent = "^keepopenhealed[0-9]+\\.example\\.com$\n";
+    ASSERT_TRUE(WriteFileToString(TEST_CLOUD_PUSH_REGEX_PATH, healedContent));
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto healed = service->GetPreferredRegexFromCache();
+    ASSERT_NE(healed, nullptr);
+    EXPECT_NE(healed, sentinel);
+    EXPECT_TRUE(service->IsInPreferredList("keepopenhealed1.example.com", healed->legacyRegex));
+    RemoveTestRegexFiles();
 }
 
 HWTEST_F(NetConnServiceTest, NetConnService_IsPreferCellularUrl_GroupsAndPriority, TestSize.Level1)

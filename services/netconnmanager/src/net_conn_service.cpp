@@ -28,6 +28,7 @@
 #include <utility>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <algorithm>
 #include <condition_variable>
@@ -4375,7 +4376,9 @@ std::shared_ptr<const NetConnService::PreferredRegexSnapshot> NetConnService::Ge
         }
     }
     std::tuple<std::vector<std::string>, std::vector<std::string>> mergedLists;
-    (void)MergePreferredRegex(mergedLists);
+    if (!MergePreferredRegex(mergedLists)) {
+        NETMGR_LOG_E("first load of prefer cellular url regex failed, snapshot degrades to empty");
+    }
     {
         std::lock_guard<ffrt::mutex> lock(preferredRegexMutex_);
         if (preferredRegexSnapshot_ == nullptr) {
@@ -4557,11 +4560,52 @@ bool NetConnService::IsIfaceNameInUse(const std::string &ifaceName, int32_t netI
 bool NetConnService::IsValidPreferredRegexPath(const std::string &canonicalPath) const
 {
     for (const auto &dir : preferredRegexAllowedDirs_) {
+        // strictly longer than dir: the dir itself is not a readable file and must be rejected.
         if (canonicalPath.size() > dir.size() && canonicalPath.compare(0, dir.size(), dir) == 0) {
             return true;
         }
     }
     return false;
+}
+
+bool NetConnService::ReadPreferredRegexFileContent(const std::string &canonicalPath, std::string &fileContent)
+{
+    fileContent = {};
+    int regexFd = open(canonicalPath.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (regexFd < 0) {
+        NETMGR_LOG_E("open prefer cellular url file failure, errno:%{public}d, path:%{public}s", errno,
+            canonicalPath.c_str());
+        return false;
+    }
+    struct stat regexStat = {};
+    if (fstat(regexFd, &regexStat) != 0) {
+        NETMGR_LOG_E("fstat prefer cellular url file failure, errno:%{public}d", errno);
+        CloseFdOnCleanup(regexFd);
+        return false;
+    }
+    if (!S_ISREG(regexStat.st_mode) || regexStat.st_size > PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE) {
+        NETMGR_LOG_E("prefer cellular url file invalid, size:%{public}lld",
+            static_cast<long long>(regexStat.st_size));
+        CloseFdOnCleanup(regexFd);
+        return false;
+    }
+    FILE *regexFile = fdopen(regexFd, "rb");
+    if (regexFile == nullptr) {
+        NETMGR_LOG_E("fdopen prefer cellular url file failure, errno:%{public}d", errno);
+        CloseFdOnCleanup(regexFd);
+        return false;
+    }
+    fileContent.resize(static_cast<size_t>(regexStat.st_size));
+    size_t bytesRead = fread(fileContent.data(), 1, fileContent.size(), regexFile);
+    bool readOk = (ferror(regexFile) == 0);
+    fclose(regexFile);
+    if (!readOk) {
+        NETMGR_LOG_E("read prefer cellular url file failure, errno:%{public}d", errno);
+        fileContent = {};
+        return false;
+    }
+    fileContent.resize(bytesRead);
+    return true;
 }
 
 bool NetConnService::GetPreferredRegex(std::tuple<std::vector<std::string>, std::vector<std::string>> &regexLists,
@@ -4588,27 +4632,27 @@ bool NetConnService::GetPreferredRegex(std::tuple<std::vector<std::string>, std:
     }
     std::string canonicalPathStr(canonicalPath);
     if (!IsValidPreferredRegexPath(canonicalPathStr)) {
-        NETMGR_LOG_E("prefer cellular url file path is not in expected directories.");
+        NETMGR_LOG_E("prefer cellular url file path is not in expected directories, path:%{public}s",
+            preferCellularRegexPath.c_str());
         return false;
     }
-    std::ifstream preferCellularFile(canonicalPathStr);
-    if (preferCellularFile.is_open()) {
-        std::string line;
-        while (getline(preferCellularFile, line)) {
-            line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
-            line.erase(std::remove(line.begin(), line.end(), '\t'), line.end());
-            if (line.length() > CURRENT_CELLULAR_FORMAT_LENGTH &&
-                line.compare(0, currentFormatLen, currentFormat) == 0 &&
-                line.compare(line.length() - currentFormatLen, currentFormatLen, currentFormat) == 0) {
-                currentCellularRegexList.emplace_back(
-                    line.substr(currentFormatLen, line.length() - CURRENT_CELLULAR_FORMAT_LENGTH));
-            } else {
-                legacyCellularRegexList.emplace_back(line);
-            }
+    std::string fileContent;
+    if (!ReadPreferredRegexFileContent(canonicalPathStr, fileContent)) {
+        return false;
+    }
+    std::istringstream preferContentStream(fileContent);
+    std::string line;
+    while (std::getline(preferContentStream, line)) {
+        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+        line.erase(std::remove(line.begin(), line.end(), '\t'), line.end());
+        if (line.length() > CURRENT_CELLULAR_FORMAT_LENGTH &&
+            line.compare(0, currentFormatLen, currentFormat) == 0 &&
+            line.compare(line.length() - currentFormatLen, currentFormatLen, currentFormat) == 0) {
+            currentCellularRegexList.emplace_back(
+                line.substr(currentFormatLen, line.length() - CURRENT_CELLULAR_FORMAT_LENGTH));
+        } else {
+            legacyCellularRegexList.emplace_back(line);
         }
-        preferCellularFile.close();
-    } else {
-        NETMGR_LOG_E("open prefer cellular url file failure.");
     }
     regexLists = makeResult();
     return true;

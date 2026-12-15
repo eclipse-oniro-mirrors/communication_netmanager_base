@@ -609,6 +609,7 @@ private:
     bool GetPreferredRegex(std::tuple<std::vector<std::string>, std::vector<std::string>> &regexLists,
                            const std::string &filePath = "");
     bool IsValidPreferredRegexPath(const std::string &canonicalPath) const;
+    bool ReadPreferredRegexFileContent(const std::string &canonicalPath, std::string &fileContent);
     bool IsValidDecValue(const std::string &inputValue);
     int32_t GetDelayNotifyTime();
     int32_t NetDetectionForDnsHealthSync(int32_t netId, bool dnsHealthSuccess);
@@ -845,6 +846,8 @@ private:
     std::shared_ptr<const PreferredRegexSnapshot> preferredRegexSnapshot_ = nullptr;
     std::string cloudPushRegexPath_;
     std::string cloudPushRegexCopyPath_;
+    // Copied from PREFERRED_REGEX_ALLOWED_DIRS at construction; production code treats it as
+    // read-only after construction, only unit tests append temp dirs via private access.
     std::vector<std::string> preferredRegexAllowedDirs_;
     bool isScreenOn_ = true;
     int32_t dualStackProbeTime_ = 0;
