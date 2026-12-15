@@ -57,10 +57,7 @@ const std::string CONNECTION_CLOSE_VALUE = "close";
 const std::string CONTENT_LENGTH_KEY = "content-length";
 const std::string CONNECTION_KEY = "connection";
 const std::string KEY_WORDS_REDIRECTION = "location.replace";
-const std::string SCHEME_SEPARATOR = "://";
 const std::string PROTOCOL_RELATIVE_PREFIX = "//";
-constexpr uint32_t MAX_PORT = 65535;
-constexpr uint32_t DECIMAL_BASE = 10;
 const std::string HTML_TITLE_HTTP_EN = "http://";
 const std::string HTML_TITLE_HTTPS_EN = "https://";
 const std::string PORTAL_IFACE_FALLBACK = "wlan0";
@@ -74,101 +71,6 @@ constexpr const char *TLS12_SECURITY_CIPHER_SUITE =
 constexpr const char *TLS13_SECURITY_CIPHER_SUITE = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256";
 
-bool StartsWith(const std::string &str, const std::string &prefix)
-{
-    return str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0;
-}
-
-bool StartsWithIgnoreCase(const std::string &str, const std::string &prefix)
-{
-    if (str.size() < prefix.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < prefix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(str[i])) !=
-            std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::string GetSchemeAndAuthority(const std::string &url)
-{
-    size_t schemeEnd = url.find(SCHEME_SEPARATOR);
-    if (schemeEnd == std::string::npos) {
-        return "";
-    }
-    // The authority ends at the first '/', '?' or '#' after the scheme, so a
-    // query or fragment is never folded into the scheme and authority.
-    size_t authorityEnd = url.find_first_of("/?#", schemeEnd + SCHEME_SEPARATOR.size());
-    return authorityEnd == std::string::npos ? url : url.substr(0, authorityEnd);
-}
-
-bool IsValidPort(const std::string &port)
-{
-    // A portal url port must be a non-empty decimal number not greater than 65535.
-    if (port.empty()) {
-        return false;
-    }
-    uint32_t portValue = 0;
-    for (char c : port) {
-        if (c < '0' || c > '9') {
-            return false;
-        }
-        uint32_t digit = static_cast<uint32_t>(c - '0');
-        if (portValue > (MAX_PORT - digit) / DECIMAL_BASE) {
-            return false;
-        }
-        portValue = portValue * DECIMAL_BASE + digit;
-    }
-    return true;
-}
-
-bool HasValidAuthorityPort(const std::string &url)
-{
-    std::string authority = GetSchemeAndAuthority(url);
-    size_t schemeEnd = authority.find(SCHEME_SEPARATOR);
-    if (schemeEnd == std::string::npos) {
-        return false;
-    }
-    std::string hostPort = authority.substr(schemeEnd + SCHEME_SEPARATOR.size());
-    size_t atPos = hostPort.rfind('@');
-    if (atPos != std::string::npos) {
-        hostPort = hostPort.substr(atPos + 1);
-    }
-    if (hostPort.empty()) {
-        return false;
-    }
-    std::string port;
-    if (hostPort.front() == '[') {
-        size_t bracketEnd = hostPort.find(']');
-        if (bracketEnd == std::string::npos || bracketEnd == 1) {
-            return false;
-        }
-        std::string rest = hostPort.substr(bracketEnd + 1);
-        if (rest.empty()) {
-            return true;
-        }
-        if (rest.front() != ':') {
-            return false;
-        }
-        port = rest.substr(1);
-    } else {
-        size_t colonPos = hostPort.find(':');
-        if (colonPos == 0) {
-            return false;
-        }
-        if (colonPos == std::string::npos) {
-            return true;
-        }
-        if (hostPort.find(':', colonPos + 1) != std::string::npos) {
-            return false;
-        }
-        port = hostPort.substr(colonPos + 1);
-    }
-    return IsValidPort(port);
-}
 } // namespace
 
 NetHttpProbe::NetHttpProbe(uint32_t netId, NetBearType bearType, const NetLinkInfo &netLinkInfo,
@@ -229,7 +131,7 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
     if (checkedCode == HTTP_OK_CODE) {
-        std::string refreshUrl = ResolvePortalRefreshUrl(response.body, response.effectiveUrl);
+        std::string refreshUrl = ResolvePortalRefreshUrl(response.body);
         if (!refreshUrl.empty()) {
             NETMGR_LOG_I("net[%{public}d] use portal refresh url", netId_);
             redirectUrl = refreshUrl;
@@ -566,84 +468,14 @@ int32_t NetHttpProbe::CheckClientErrorRespCode(const NetHttp::HttpResponse &resp
     return result;
 }
 
-std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body, const std::string &baseUrl)
+std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body)
 {
     std::string refreshUrl = CommonUtils::ExtractMetaRefreshUrl(body);
-    if (refreshUrl.empty()) {
+    if (refreshUrl.size() > MAX_URL_LEN) {
+        NETMGR_LOG_W("portal refresh url is too long");
         return "";
     }
-    std::string url = refreshUrl;
-    if (!StartsWithIgnoreCase(url, HTML_TITLE_HTTP_EN) && !StartsWithIgnoreCase(url, HTML_TITLE_HTTPS_EN)) {
-        std::string schemeAndAuthority = GetSchemeAndAuthority(baseUrl);
-        if (schemeAndAuthority.empty()) {
-            NETMGR_LOG_W("base url has no scheme and authority");
-            return "";
-        }
-        if (StartsWith(url, PROTOCOL_RELATIVE_PREFIX)) {
-            size_t schemeEnd = schemeAndAuthority.find(SCHEME_SEPARATOR);
-            url = schemeAndAuthority.substr(0, schemeEnd + SCHEME_SEPARATOR.size()) +
-                url.substr(PROTOCOL_RELATIVE_PREFIX.size());
-        } else if (StartsWith(url, "/")) {
-            url = schemeAndAuthority + url;
-        } else {
-            // Strip fragment then query so the relative path is resolved against
-            // the base path only, otherwise a '/' inside the query/fragment would
-            // be mistaken for the directory separator (RFC 3986 §5.2.2).
-            size_t fragmentPos = baseUrl.find('#');
-            std::string baseUrlWithoutFragment =
-                fragmentPos == std::string::npos ? baseUrl : baseUrl.substr(0, fragmentPos);
-            size_t queryPos = baseUrlWithoutFragment.find('?');
-            std::string basePath = queryPos == std::string::npos ?
-                baseUrlWithoutFragment : baseUrlWithoutFragment.substr(0, queryPos);
-            size_t lastSlash = basePath.rfind('/');
-            size_t schemeEnd = basePath.find(SCHEME_SEPARATOR);
-            if (lastSlash == std::string::npos || schemeEnd == std::string::npos) {
-                NETMGR_LOG_W("base url is invalid for relative refresh url");
-                return "";
-            }
-            size_t pathStart = schemeEnd + SCHEME_SEPARATOR.size();
-            std::string baseDir = lastSlash < pathStart ? basePath + "/" : basePath.substr(0, lastSlash + 1);
-            url = baseDir + url;
-        }
-    }
-    if (!IsValidPortalUrl(url)) {
-        NETMGR_LOG_W("portal refresh url is invalid");
-        return "";
-    }
-    return url;
-}
-
-bool NetHttpProbe::IsValidPortalUrl(const std::string &url)
-{
-    if (url.empty() || url.size() > MAX_URL_LEN) {
-        return false;
-    }
-    size_t schemeLen = 0;
-    if (StartsWithIgnoreCase(url, HTML_TITLE_HTTP_EN)) {
-        schemeLen = HTML_TITLE_HTTP_EN.size();
-    } else if (StartsWithIgnoreCase(url, HTML_TITLE_HTTPS_EN)) {
-        schemeLen = HTML_TITLE_HTTPS_EN.size();
-    } else {
-        return false;
-    }
-    if (url.size() <= schemeLen || url[schemeLen] == '/') {
-        return false;
-    }
-    if (!HasValidAuthorityPort(url)) {
-        return false;
-    }
-    // Whitelist the RFC 3986 character set. Rejecting control characters also
-    // prevents an embedded '\0' from truncating the url when it is later passed
-    // to an API as a C string; '\', '|', '^' and '`' are rejected as well.
-    static const std::string allowedPunct = "-._~:/?#[]@!$&'()*+,;=%";
-    for (char c : url) {
-        unsigned char uc = static_cast<unsigned char>(c);
-        bool isAlphaNum = (uc >= '0' && uc <= '9') || (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z');
-        if (!isAlphaNum && allowedPunct.find(static_cast<char>(uc)) == std::string::npos) {
-            return false;
-        }
-    }
-    return true;
+    return refreshUrl;
 }
 
 bool NetHttpProbe::NetDetection(const std::string& portalUrl, PortalResponse& resp)
