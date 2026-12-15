@@ -4515,7 +4515,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_SubscribeCallback_WeakPtrLifecycle, 
     BuildTestPreferSubscriber(aliveService);
     ASSERT_NE(aliveService->preferCellularSubscriberPtr_, nullptr);
     if (!EnsureCloudRegexTestEnvOrSkip()) {
-        rGTEST_SKIP() << "regex test dirs under /data/local/tmp unavailable";
+        GTEST_SKIP() << "regex test dirs under /data/local/tmp unavailable";
     }
     PointRegexPathsToTest(aliveService);
     auto sentinel = aliveService->BuildPreferredRegexSnapshot(
