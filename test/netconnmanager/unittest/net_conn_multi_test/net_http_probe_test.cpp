@@ -422,6 +422,109 @@ HWTEST_F(NetHttpProbeTest, ParsePortalCapabilityGarbageTest001, TestSize.Level1)
                                            std::string(1024 * 1024, 'a') + "\"}}" + tagClose,
                                        parsed));
 }
+
+/* Build a meta refresh body from a complete content value. attrQuote selects
+ * the quote character around the content attribute so that both the double and
+ * single quoted HTML forms can be exercised through the same entry point. */
+std::string BuildMetaRefreshBodyRaw(const std::string &content, char attrQuote = '"')
+{
+    const std::string quote(1, attrQuote);
+    return "<html><head><meta http-equiv=\"refresh\" content=" + quote + content + quote + "></head></html>";
+}
+
+std::string BuildMetaRefreshBody(const std::string &refreshUrl)
+{
+    return BuildMetaRefreshBodyRaw("0;url=" + refreshUrl);
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAbsoluteHttpReturnsSame, TestSize.Level1)
+{
+    /* An absolute http refresh url is used verbatim, ignoring the probe base url. */
+    const std::string body = BuildMetaRefreshBody("http://portal.example.com/login");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "http://portal.example.com/login");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAbsoluteHttpsReturnsSame, TestSize.Level1)
+{
+    /* An absolute https refresh url is used verbatim, ignoring the probe base url. */
+    const std::string body = BuildMetaRefreshBody("https://portal.example.com/login");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "https://portal.example.com/login");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlUpperCaseHttpReturnsSame, TestSize.Level1)
+{
+    /* Scheme matching is case-insensitive: an upper-case http url is still an
+     * absolute address and must be returned verbatim, not joined as relative. */
+    const std::string body = BuildMetaRefreshBody("HTTP://portal.example.com/login");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "HTTP://portal.example.com/login");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlUpperCaseHttpsReturnsSame, TestSize.Level1)
+{
+    /* Scheme matching is case-insensitive: an upper-case https url is still an
+     * absolute address and must be returned verbatim, not joined as relative. */
+    const std::string body = BuildMetaRefreshBody("HTTPS://portal.example.com/login");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "HTTPS://portal.example.com/login");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlNoRefreshReturnsEmpty, TestSize.Level1)
+{
+    /* No meta refresh means an empty result, which drives the caller fallback to
+     * the original redirect/effective url. */
+    const std::string body = "<html><head><title>ok</title></head><body>no refresh</body></html>";
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlSingleQuotedContentAttributeReturnsUrl, TestSize.Level1)
+{
+    /* The content attribute may be single quoted; the url is delimited by the
+     * closing single quote and must be extracted intact. */
+    const std::string body = BuildMetaRefreshBodyRaw("0;url=http://portal.example.com/login", '\'');
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "http://portal.example.com/login");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlUrlWrappedInSingleQuotesReturnsEmpty, TestSize.Level1)
+{
+    /* When the url itself is wrapped in single quotes inside the content value,
+     * the first quote is found right after "url=", yielding an empty url that
+     * cannot be resolved. */
+    const std::string body = BuildMetaRefreshBody("'http://portal.example.com/login'");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlAmpersandInQueryReturnsSame, TestSize.Level1)
+{
+    /* A raw '&' separating query parameters is a legal RFC 3986 character and
+     * must survive resolution unchanged. */
+    const std::string body = BuildMetaRefreshBody("http://portal.example.com/login?session=a&next=b");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "http://portal.example.com/login?session=a&next=b");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlHtmlEntityAmpersandReturnsLiteral, TestSize.Level1)
+{
+    /* HTML entities are not decoded: "&amp;" is returned literally rather than
+     * collapsed to '&'. */
+    const std::string body = BuildMetaRefreshBody("http://portal.example.com/login?a=1&amp;b=2");
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "http://portal.example.com/login?a=1&amp;b=2");
+}
+
+HWTEST_F(NetHttpProbeTest, ResolvePortalRefreshUrlOverlongUrlReturnsEmpty, TestSize.Level1)
+{
+    /* A refresh url longer than MAX_URL_LEN is rejected. */
+    const std::string body = BuildMetaRefreshBody("http://" + std::string(MAX_URL_LEN, 'a'));
+    std::string ret = instance_->ResolvePortalRefreshUrl(body);
+    EXPECT_EQ(ret, "");
+}
+
 } // namespace
 } // namespace NetManagerStandard
 } // namespace OHOS

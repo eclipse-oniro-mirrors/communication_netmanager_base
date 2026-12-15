@@ -56,6 +56,7 @@ const std::string CONNECTION_CLOSE_VALUE = "close";
 const std::string CONTENT_LENGTH_KEY = "content-length";
 const std::string CONNECTION_KEY = "connection";
 const std::string KEY_WORDS_REDIRECTION = "location.replace";
+const std::string PROTOCOL_RELATIVE_PREFIX = "//";
 const std::string HTML_TITLE_HTTP_EN = "http://";
 const std::string HTML_TITLE_HTTPS_EN = "https://";
 const std::string PORTAL_IFACE_FALLBACK = "wlan0";
@@ -68,6 +69,7 @@ constexpr const char *TLS12_SECURITY_CIPHER_SUITE =
         "ECDHE-ECDSA-AES128-CCM:ECDHE-ECDSA-AES256-CCM:ECDHE-ECDSA-CHACHA20-POLY1305";
 constexpr const char *TLS13_SECURITY_CIPHER_SUITE = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256";
+
 } // namespace
 
 NetHttpProbe::NetHttpProbe(uint32_t netId, NetBearType bearType, const NetLinkInfo &netLinkInfo,
@@ -127,6 +129,13 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
     ParsePortalCapability(response.body, capability);
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
+    if (checkedCode == HTTP_OK_CODE) {
+        std::string refreshUrl = ResolvePortalRefreshUrl(response.body);
+        if (!refreshUrl.empty()) {
+            NETMGR_LOG_I("net[%{public}d] use portal refresh url", netId_);
+            redirectUrl = refreshUrl;
+        }
+    }
     result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     NETMGR_LOG_I("Recv net[%{public}d] probe response, code:[%{public}d], raw code:[%{public}d], cost:[%{public}lld]",
                  netId_, result.GetCode(),
@@ -165,13 +174,13 @@ std::string NetHttpProbe::ExtractDomainFormUrl(const std::string &url)
         return std::string();
     }
 
-    size_t doubleSlashPos = url.find("//");
+    size_t doubleSlashPos = url.find(PROTOCOL_RELATIVE_PREFIX);
     if (doubleSlashPos == std::string::npos) {
         return url;
     }
 
     std::string domain;
-    size_t domainStartPos = doubleSlashPos + 2;
+    size_t domainStartPos = doubleSlashPos + PROTOCOL_RELATIVE_PREFIX.size();
     size_t domainEndPos = url.find('/', domainStartPos);
     if (domainEndPos != std::string::npos) {
         domain = url.substr(domainStartPos, domainEndPos - domainStartPos);
@@ -456,6 +465,16 @@ int32_t NetHttpProbe::CheckClientErrorRespCode(const NetHttp::HttpResponse &resp
         }
     }
     return result;
+}
+
+std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body)
+{
+    std::string refreshUrl = CommonUtils::ExtractMetaRefreshUrl(body);
+    if (refreshUrl.size() > MAX_URL_LEN) {
+        NETMGR_LOG_W("portal refresh url is too long");
+        return "";
+    }
+    return refreshUrl;
 }
 
 bool NetHttpProbe::NetDetection(const std::string& portalUrl, PortalResponse& resp)
