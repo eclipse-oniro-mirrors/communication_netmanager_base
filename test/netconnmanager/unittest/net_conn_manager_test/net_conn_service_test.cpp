@@ -4141,7 +4141,6 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_WithSpecifiedPath,
     ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
     auto service = std::make_shared<NetConnService>();
     AllowTempRegexDirForTest(service);
-    auto lists = service->GetPreferredRegex(TEST_TEMP_REGEX_PATH);
     std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
     EXPECT_TRUE(service->GetPreferredRegex(lists, TEST_TEMP_REGEX_PATH));
     const auto &legacy = std::get<0>(lists);
@@ -4199,6 +4198,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_SymlinkEscapeRejec
     RemoveTestPath(TEST_REGEX_SYMLINK_ESCAPE_PATH);
     if (symlink(TEST_OUTSIDE_DIR_REGEX_PATH, TEST_REGEX_SYMLINK_ESCAPE_PATH) != 0) {
         GTEST_SKIP() << "cannot prepare escaping symlink, errno=" << errno;
+    }
     auto service = std::make_shared<NetConnService>();
     AllowTempRegexDirForTest(service);
     std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
