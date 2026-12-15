@@ -4598,8 +4598,8 @@ bool NetConnService::ReadPreferredRegexFileContent(const std::string &canonicalP
     fileContent.resize(static_cast<size_t>(regexStat.st_size));
     size_t bytesRead = fread(fileContent.data(), 1, fileContent.size(), regexFile);
     bool readOk = (ferror(regexFile) == 0);
-    fclose(regexFile);
-    if (!readOk) {
+    int closeRet = fclose(regexFile);
+    if (!readOk || closeRet != 0) {
         NETMGR_LOG_E("read prefer cellular url file failure, errno:%{public}d", errno);
         fileContent = {};
         return false;
