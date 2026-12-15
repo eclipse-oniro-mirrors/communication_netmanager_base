@@ -37,6 +37,10 @@ config("netsys_native_manager_config") {
     defines += [ "FEATURE_NET_FIREWALL_ENABLE" ]
   }
 
+  if (netmanager_base_enable_feature_network_watermark) {
+    defines += [ "FEATURE_NETWORK_WATERMARK_ENABLE" ]
+  }
+
   if (netmanager_base_enable_feature_wearable_distributed_net) {
     defines += [ "FEATURE_WEARABLE_DISTRIBUTED_NET_ENABLE" ]
   }
@@ -48,6 +52,10 @@ config("netsys_native_manager_config") {
   if (netmanager_base_enable_public_dns_server && !is_emulator) {
     defines += [ "ENABLE_PUBLIC_DNS_SERVER" ]
   }
+
+  # Keep the define consistent with the openssl deps below: private DNS is enabled
+  # for this target regardless of the product default.
+  defines += [ "FEATURE_PRIVATE_DNS_ENABLE" ]
 
   if (netmanager_base_enable_feature_sysvpn) {
     defines += [ "SUPPORT_SYSVPN" ]
@@ -86,6 +94,7 @@ netsys_native_manager_sources = [
   "src/netsys/dnsresolv/dns_resolv_config.cpp",
   "src/netsys/dnsresolv/dns_resolv_listen.cpp",
   "src/netsys/dnsresolv/net_dns_result_callback_proxy.cpp",
+  "src/netsys/dnsresolv/private_dns_resolver.cpp",
   "src/netsys/fwmark_network.cpp",
   "src/netsys/iptables_wrapper.cpp",
   "src/netsys/local_network.cpp",
@@ -95,6 +104,7 @@ netsys_native_manager_sources = [
   "src/netsys/netlink_socket.cpp",
   "src/netsys/netlink_socket_diag.cpp",
   "src/netsys/netsys_network.cpp",
+  "src/netsys/tproxy_socket_manager.cpp",
   "src/netsys/netsys_udp_transfer.cpp",
   "src/netsys/physical_network.cpp",
   "src/netsys/virtual_network.cpp",
@@ -142,7 +152,8 @@ ohos_shared_library("netsys_native_manager") {
 
   branch_protector_ret = "pac_ret"
 
-  configs = [ ":netsys_native_manager_config" ]
+  # netsys_native_manager_config is applied via public_configs below (a
+  # public config also applies to the target itself).
 
   cflags = common_cflags + [
     "-fvisibility=hidden",
@@ -188,6 +199,8 @@ ohos_shared_library("netsys_native_manager") {
     "init:libbegetutil",
     "ipc:ipc_core",
     "iptables:iptables",
+    "openssl:libcrypto_shared",
+    "openssl:libssl_shared",
     "safwk:system_ability_fwk",
     "samgr:samgr_proxy",
   ]
@@ -201,7 +214,18 @@ ohos_shared_library("netsys_native_manager") {
     defines += [ "ENABLE_NETSYS_ACCESS_POLICY_DIAG_LISTEN" ]
   }
 
-  public_configs = [ "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config" ]
+  # netsys_native_manager_config is public so its layout-affecting feature
+  # defines (FEATURE_NET_FIREWALL_ENABLE / SUPPORT_SYSVPN / ... guard data
+  # members in netsys_native_service.h, dns_param_cache.h, dns_manager.h)
+  # reach every dependent TU. Test/fuzz targets that instantiate these
+  # classes in their own TU must compile with the same defines as this
+  # library, otherwise the allocated object is smaller than the layout the
+  # library constructor writes (ASan tail heap-buffer-overflow, see
+  # historical-failures.md #33).
+  public_configs = [
+    ":netsys_native_manager_config",
+    "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config",
+  ]
 
   if (enable_sys_func) {
     defines += [ "SYS_FUNC" ]
@@ -234,7 +258,8 @@ ohos_static_library("netsys_native_manager_static") {
 
   sources = netsys_native_manager_sources
 
-  configs = [ ":netsys_native_manager_config" ]
+  # netsys_native_manager_config is applied via public_configs below (a
+  # public config also applies to the target itself).
 
   deps = netsys_native_manager_deps
 
@@ -279,7 +304,18 @@ ohos_static_library("netsys_native_manager_static") {
     defines += [ "ENABLE_NETSYS_ACCESS_POLICY_DIAG_LISTEN" ]
   }
 
-  public_configs = [ "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config" ]
+  # netsys_native_manager_config is public so its layout-affecting feature
+  # defines (FEATURE_NET_FIREWALL_ENABLE / SUPPORT_SYSVPN / ... guard data
+  # members in netsys_native_service.h, dns_param_cache.h, dns_manager.h)
+  # reach every dependent TU. Test/fuzz targets that instantiate these
+  # classes in their own TU must compile with the same defines as this
+  # library, otherwise the allocated object is smaller than the layout the
+  # library constructor writes (ASan tail heap-buffer-overflow, see
+  # historical-failures.md #33).
+  public_configs = [
+    ":netsys_native_manager_config",
+    "$NETMANAGER_BASE_ROOT/utils:netmgr_common_config",
+  ]
 
   if (enable_sys_func) {
     defines += [ "SYS_FUNC" ]
@@ -292,6 +328,8 @@ ohos_static_library("netsys_native_manager_static") {
   external_deps += [
     "ffrt:libffrt",
     "hilog:libhilog",
+    "openssl:libcrypto_shared",
+    "openssl:libssl_shared",
   ]
 
   if (defined(global_parts_info) &&

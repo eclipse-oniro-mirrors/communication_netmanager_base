@@ -13,7 +13,9 @@
  * limitations under the License.
  */
 
+#include <array>
 #include <gtest/gtest.h>
+#include <cerrno>
 
 #ifdef GTEST_API_
 #define private public
@@ -69,6 +71,44 @@ HWTEST_F(NetlinkSocketTest, SendNetlinkMsgToKernelTest001, TestSize.Level1)
     uint32_t table = 0;
     auto ret = SendNetlinkMsgToKernel(nullptr, table);
     EXPECT_EQ(ret, -1);
+}
+
+HWTEST_F(NetlinkSocketTest, SendNetlinkMsgToKernelWithAckRejectsInvalidMessage001, TestSize.Level1)
+{
+    EXPECT_EQ(SendNetlinkMsgToKernelWithAck(nullptr), -EINVAL);
+    nlmsghdr message = {};
+    message.nlmsg_len = NLMSG_HDRLEN;
+    message.nlmsg_flags = NLM_F_REQUEST;
+    EXPECT_EQ(SendNetlinkMsgToKernelWithAck(&message), -EINVAL);
+}
+
+HWTEST_F(NetlinkSocketTest, ParseNetlinkAckTest002, TestSize.Level1)
+{
+    constexpr uint32_t expectedSeq = 42;
+    EXPECT_EQ(ParseNetlinkAckForTest(nullptr, 0, expectedSeq), -ENODATA);
+
+    std::array<char, NLMSG_SPACE(sizeof(nlmsgerr)) * 2> buffer = {};
+    auto *first = reinterpret_cast<nlmsghdr *>(buffer.data());
+    first->nlmsg_len = NLMSG_LENGTH(sizeof(nlmsgerr));
+    first->nlmsg_type = NLMSG_ERROR;
+    first->nlmsg_seq = expectedSeq + 1;
+    auto *second = reinterpret_cast<nlmsghdr *>(buffer.data() + NLMSG_ALIGN(first->nlmsg_len));
+    second->nlmsg_len = NLMSG_LENGTH(sizeof(nlmsgerr));
+    second->nlmsg_type = NLMSG_ERROR;
+    second->nlmsg_seq = expectedSeq;
+    reinterpret_cast<nlmsgerr *>(NLMSG_DATA(second))->error = -EPERM;
+    EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), buffer.size(), expectedSeq), -EPERM);
+
+    reinterpret_cast<nlmsgerr *>(NLMSG_DATA(second))->error = 0;
+    EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), buffer.size(), expectedSeq), 0);
+    EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), first->nlmsg_len, expectedSeq), -EPROTO);
+
+    first->nlmsg_seq = expectedSeq;
+    first->nlmsg_type = NLMSG_DONE;
+    EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), first->nlmsg_len, expectedSeq), -EPROTO);
+    first->nlmsg_type = NLMSG_ERROR;
+    first->nlmsg_len = NLMSG_HDRLEN;
+    EXPECT_EQ(ParseNetlinkAckForTest(buffer.data(), NLMSG_HDRLEN, expectedSeq), -EPROTO);
 }
 
 HWTEST_F(NetlinkSocketTest, ClearRouteInfoTest001, TestSize.Level1)

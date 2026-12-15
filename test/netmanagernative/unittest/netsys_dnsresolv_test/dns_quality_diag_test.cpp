@@ -14,6 +14,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 
@@ -28,6 +29,10 @@
 #include "net_conn_client.h"
 #include "common_notify_callback_test.h"
 #include "refbase.h"
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+#include "dns_param_cache.h"
+#include "net_manager_constants.h"
+#endif
 
 namespace OHOS {
 namespace nmd {
@@ -57,7 +62,14 @@ void DnsQualityDiagTest::TearDownTestCase() {}
 
 void DnsQualityDiagTest::SetUp() {}
 
-void DnsQualityDiagTest::TearDown() {}
+void DnsQualityDiagTest::TearDown()
+{
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    // Private DNS mode is process-wide state. Reset it here so a failing assertion in a private
+    // DNS case cannot leak a STRICT/AUTO config into the following suites.
+    (void)DnsParamCache::GetInstance().SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_OFF, "");
+#endif
+}
 
 HWTEST_F(DnsQualityDiagTest, DnsQualityDiag_ShouldReturnZero_WhenCalled, TestSize.Level0)
 {
@@ -111,7 +123,7 @@ HWTEST_F(DnsQualityDiagTest, ParseReportAddr_ShouldNotAddMoreThanMaxSize_WhenCal
     EXPECT_EQ(returnCode, 0);
 }
 
-HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldReturnZero_WhenCalled_01, TestSize.Level0)
+HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldReturnError_WhenHandlerIsNull_01, TestSize.Level0)
 {
     uint16_t netId = 1;
     uint16_t uid = 1;
@@ -120,14 +132,17 @@ HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldReturnZero_WhenCalled_01, Tes
     char name[] = "test";
     uint32_t size = 1;
     int32_t failreason = 0;
-    QueryParam queryParam;
+    QueryParam queryParam = {};
     AddrInfo addrinfo;
     DnsServerInfo serverinfo;
+    // Do not post an InnerEvent: the coverage image's CFI type hash does not match
+    // libeventhandler.z.so, so dropping the queued event at teardown aborts the target.
+    dnsQualityDiag.handler_ = nullptr;
     EXPECT_EQ(dnsQualityDiag.ReportDnsResult(netId, uid, pid, usedtime, name, size, failreason, queryParam, &addrinfo,
-        0, &serverinfo), 0);
+        0, &serverinfo), -1);
 }
 
-HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldReturnZero_WhenCalled_02, TestSize.Level0)
+HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldReturnError_WhenHandlerIsNull_02, TestSize.Level0)
 {
     uint16_t netId = 1;
     uint16_t uid = 1;
@@ -136,11 +151,13 @@ HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldReturnZero_WhenCalled_02, Tes
     char name[] = "test";
     uint32_t size = 1;
     int32_t failreason = 1;
-    QueryParam queryParam;
+    QueryParam queryParam = {};
     AddrInfo addrinfo;
     DnsServerInfo serverinfo;
+    // See _01: avoid creating/dropping an InnerEvent under the coverage image's CFI.
+    dnsQualityDiag.handler_ = nullptr;
     EXPECT_EQ(dnsQualityDiag.ReportDnsResult(netId, uid, pid, usedtime, name, size, failreason, queryParam, &addrinfo,
-        0, &serverinfo), 0);
+        0, &serverinfo), -1);
 }
 
 HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldIgnore_WhenQueryTypeIsOne, TestSize.Level0)
@@ -162,7 +179,7 @@ HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldIgnore_WhenQueryTypeIsOne, Te
     EXPECT_EQ(result, 0);
 }
 
-HWTEST_F(DnsQualityDiagTest, ReportDnsQueryResult_ShouldReturnZero_WhenCalled_01, TestSize.Level0)
+HWTEST_F(DnsQualityDiagTest, ReportDnsQueryResult_ShouldReturnError_WhenHandlerIsNull_01, TestSize.Level0)
 {
     struct PostDnsQueryParam queryParam;
     struct FamilyQueryInfoExt ipv4Info;
@@ -189,12 +206,15 @@ HWTEST_F(DnsQualityDiagTest, ReportDnsQueryResult_ShouldReturnZero_WhenCalled_01
     processInfo.ipv6QueryInfo = ipv6Info;
     AddrInfo addrinfo;
     queryParam.processInfo = processInfo;
+    // Avoid posting an InnerEvent: the target and libeventhandler.z.so have different
+    // cross-DSO CFI type hashes, and dropping the queued event at teardown aborts.
+    dnsQualityDiag.handler_ = nullptr;
     int32_t result =
         dnsQualityDiag.ReportDnsQueryResult(queryParam, &addrinfo, 0);
-    EXPECT_EQ(result, 0);
+    EXPECT_EQ(result, -1);
 }
 
-HWTEST_F(DnsQualityDiagTest, ReportDnsQueryAbnormal_ShouldReturnZero_WhenCalled_01, TestSize.Level0)
+HWTEST_F(DnsQualityDiagTest, ReportDnsQueryAbnormal_ShouldReturnError_WhenHandlerIsNull_01, TestSize.Level0)
 {
     struct PostDnsQueryParam queryParam;
     struct FamilyQueryInfoExt ipv4Info;
@@ -221,9 +241,11 @@ HWTEST_F(DnsQualityDiagTest, ReportDnsQueryAbnormal_ShouldReturnZero_WhenCalled_
     processInfo.ipv6QueryInfo = ipv6Info;
     AddrInfo addrinfo;
     queryParam.processInfo = processInfo;
+    // See ReportDnsQueryResult_ShouldReturnError_WhenHandlerIsNull_01.
+    dnsQualityDiag.handler_ = nullptr;
     int32_t result =
         dnsQualityDiag.ReportDnsQueryAbnormal(1, queryParam, &addrinfo);
-    EXPECT_EQ(result, 0);
+    EXPECT_EQ(result, -1);
 }
 
 HWTEST_F(DnsQualityDiagTest, Handle_dns_abnormal_AddIPv4AndIPv6_WhenCalledWithValidAddrInfo, TestSize.Level0)
@@ -414,11 +436,13 @@ HWTEST_F(DnsQualityDiagTest, add_dns_report_ShouldNotAddReport_WhenReportListIsF
     char name[] = "test";
     uint32_t size = 1;
     int32_t failreason = 1;
-    QueryParam queryParam;
+    QueryParam queryParam = {};
     AddrInfo addrinfo;
     DnsServerInfo serverinfo;
+    // See ReportDnsResult_ShouldReturnError_WhenHandlerIsNull_01: avoid InnerEvent under CFI.
+    dnsQualityDiag.handler_ = nullptr;
     EXPECT_EQ(dnsQualityDiag.ReportDnsResult(netId, uid, pid, usedtime, name, size, failreason, queryParam,
-        &addrinfo, 0, &serverinfo), 0);
+        &addrinfo, 0, &serverinfo), -1);
 }
 
 HWTEST_F(DnsQualityDiagTest, ReportDnsResult_ShouldIgnore_WhenFailCauseIsFirewallInterception, TestSize.Level0)
@@ -507,6 +531,138 @@ HWTEST_F(DnsQualityDiagTest, HandleEvent_ShouldReturnZero_WhenCalled_05, TestSiz
     dnsQualityDiag.handler_started = true;
     AppExecFwk::InnerEvent::Pointer event = AppExecFwk::InnerEvent::Get(DnsQualityEventHandler::MSG_DNS_NEW_REPORT);
     EXPECT_EQ(dnsQualityDiag.HandleEvent(event), 0);
+}
+
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+/**
+ * @tc.name  : ParseDnsSeverShouldReportDotWhenStrictMode
+ * @tc.number: DnsQualityDiagTest_PrivateDns_001
+ * @tc.desc  : Only STRICT mode guarantees DoT. A loopback server is reported as DOT, while a public
+ *             server keeps UDP. The mode is reset in TearDown.
+ */
+HWTEST_F(DnsQualityDiagTest, ParseDnsSeverShouldReportDotWhenStrictMode, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+
+    NetsysNative::NetDnsResultReport loopbackReport;
+    struct DnsServerInfo loopbackServer {};
+    loopbackServer.aiFamily = AF_INET;
+    loopbackServer.queryProtocol = 2;
+    (void)snprintf(loopbackServer.addr, sizeof(loopbackServer.addr), "%s", LOOP_BACK_ADDR1);
+    dnsQualityDiag.ParseDnsSever(1, &loopbackServer, loopbackReport);
+    ASSERT_EQ(loopbackReport.serverlist_.size(), 1u);
+    EXPECT_EQ(loopbackReport.serverlist_[0].protocol_, NetsysNative::SERVER_PROTOCOL_DOT);
+
+    NetsysNative::NetDnsResultReport publicReport;
+    struct DnsServerInfo publicServer {};
+    publicServer.aiFamily = AF_INET;
+    publicServer.queryProtocol = 2;
+    (void)snprintf(publicServer.addr, sizeof(publicServer.addr), "%s", "8.8.8.8");
+    dnsQualityDiag.ParseDnsSever(1, &publicServer, publicReport);
+    ASSERT_EQ(publicReport.serverlist_.size(), 1u);
+    EXPECT_EQ(publicReport.serverlist_[0].protocol_, NetsysNative::SERVER_PROTOCOL_UDP);
+}
+
+/**
+ * @tc.name  : ParseDnsSeverShouldReportUdpWhenAutoModeLoopback
+ * @tc.number: DnsQualityDiagTest_PrivateDns_002
+ * @tc.desc  : AUTO may fall back to UDP, so a loopback server must not be mislabeled as DOT.
+ */
+HWTEST_F(DnsQualityDiagTest, ParseDnsSeverShouldReportUdpWhenAutoModeLoopback, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_AUTO, ""), 0);
+
+    NetsysNative::NetDnsResultReport loopbackReport;
+    struct DnsServerInfo loopbackServer {};
+    loopbackServer.aiFamily = AF_INET;
+    loopbackServer.queryProtocol = 2;
+    (void)snprintf(loopbackServer.addr, sizeof(loopbackServer.addr), "%s", LOOP_BACK_ADDR1);
+    dnsQualityDiag.ParseDnsSever(1, &loopbackServer, loopbackReport);
+    ASSERT_EQ(loopbackReport.serverlist_.size(), 1u);
+    EXPECT_EQ(loopbackReport.serverlist_[0].protocol_, NetsysNative::SERVER_PROTOCOL_UDP);
+}
+
+/**
+ * @tc.name  : ParseDnsSeverShouldReportDotForAllLoopbackFormsInStrictMode
+ * @tc.number: DnsQualityDiagTest_PrivateDns_003
+ * @tc.desc  : In STRICT mode every loopback form (0.0.0.0 and ::1 as well as 127.0.0.1) is
+ *             reported as DOT.
+ */
+HWTEST_F(DnsQualityDiagTest, ParseDnsSeverShouldReportDotForAllLoopbackFormsInStrictMode, TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+
+    NetsysNative::NetDnsResultReport anyReport;
+    struct DnsServerInfo anyServer {};
+    anyServer.aiFamily = AF_INET;
+    anyServer.queryProtocol = 2;
+    (void)snprintf(anyServer.addr, sizeof(anyServer.addr), "%s", LOOP_BACK_ADDR2);
+    dnsQualityDiag.ParseDnsSever(1, &anyServer, anyReport);
+    ASSERT_EQ(anyReport.serverlist_.size(), 1u);
+    EXPECT_EQ(anyReport.serverlist_[0].protocol_, NetsysNative::SERVER_PROTOCOL_DOT);
+
+    NetsysNative::NetDnsResultReport v6Report;
+    struct DnsServerInfo v6Server {};
+    v6Server.aiFamily = AF_INET6;
+    v6Server.queryProtocol = 2;
+    (void)snprintf(v6Server.addr, sizeof(v6Server.addr), "%s", "::1");
+    dnsQualityDiag.ParseDnsSever(1, &v6Server, v6Report);
+    ASSERT_EQ(v6Report.serverlist_.size(), 1u);
+    EXPECT_EQ(v6Report.serverlist_[0].protocol_, NetsysNative::SERVER_PROTOCOL_DOT);
+}
+#endif
+
+/**
+ * @tc.name  : ParseDnsSeverShouldIgnoreNullServerInfo
+ * @tc.number: DnsQualityDiagTest_PrivateDns_004
+ * @tc.desc  : A null server array pointer is rejected before the loop, leaving the report empty.
+ */
+HWTEST_F(DnsQualityDiagTest, ParseDnsSeverShouldIgnoreNullServerInfo, TestSize.Level1)
+{
+    // Branch: ParseDnsSever serverInfo == nullptr -> early return.
+    NetsysNative::NetDnsResultReport nullReport;
+    dnsQualityDiag.ParseDnsSever(1, nullptr, nullReport);
+    EXPECT_TRUE(nullReport.serverlist_.empty());
+}
+
+/**
+ * @tc.name  : ParseDnsSeverShouldSkipUnsupportedFamily
+ * @tc.number: DnsQualityDiagTest_PrivateDns_005
+ * @tc.desc  : A server entry whose aiFamily is neither AF_INET nor AF_INET6 is skipped by the
+ *             default switch branch and never added to the report.
+ */
+HWTEST_F(DnsQualityDiagTest, ParseDnsSeverShouldSkipUnsupportedFamily, TestSize.Level1)
+{
+    // Branch: ParseDnsSever switch default -> continue.
+    NetsysNative::NetDnsResultReport unsupportedReport;
+    struct DnsServerInfo unsupportedServer {};
+    unsupportedServer.aiFamily = AF_UNSPEC;
+    unsupportedServer.queryProtocol = 2;
+    (void)snprintf(unsupportedServer.addr, sizeof(unsupportedServer.addr), "%s", "8.8.8.8");
+    dnsQualityDiag.ParseDnsSever(1, &unsupportedServer, unsupportedReport);
+    EXPECT_TRUE(unsupportedReport.serverlist_.empty());
+}
+
+/**
+ * @tc.name  : ParseDnsSeverShouldReportTcpWhenStreamProtocol
+ * @tc.number: DnsQualityDiagTest_PrivateDns_006
+ * @tc.desc  : A stream query protocol is mapped to TCP while a datagram protocol stays UDP.
+ */
+HWTEST_F(DnsQualityDiagTest, ParseDnsSeverShouldReportTcpWhenStreamProtocol, TestSize.Level1)
+{
+    // Branch: queryProtocol == SOCK_STREAM -> SERVER_PROTOCOL_TCP; AF_INET -> ADDR_TYPE_IPV4.
+    NetsysNative::NetDnsResultReport tcpReport;
+    struct DnsServerInfo tcpServer {};
+    tcpServer.aiFamily = AF_INET;
+    tcpServer.queryProtocol = SOCK_STREAM;
+    (void)snprintf(tcpServer.addr, sizeof(tcpServer.addr), "%s", "8.8.8.8");
+    dnsQualityDiag.ParseDnsSever(1, &tcpServer, tcpReport);
+    ASSERT_EQ(tcpReport.serverlist_.size(), 1u);
+    EXPECT_EQ(tcpReport.serverlist_[0].protocol_, NetsysNative::SERVER_PROTOCOL_TCP);
+    EXPECT_EQ(tcpReport.serverlist_[0].type_, static_cast<uint32_t>(NetsysNative::ADDR_TYPE_IPV4));
 }
 
 }  // namespace nmd

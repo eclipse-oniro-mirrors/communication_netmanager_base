@@ -61,6 +61,12 @@ ohos_fuzztest("EnableVnicNetworkFuzzTest") {
     "LOG_DOMAIN=0xD004100",
   ]
 
+  # Layout-affecting feature defines (e.g. SUPPORT_SYSVPN, which guards
+  # data members of net_conn_service.h) must not be set per-target. They
+  # propagate from net_conn_manager_config, a public_configs of
+  # net_conn_manager_static (a dep above), keeping every dependent TU on
+  # the same class layout as the library (see historical-failures.md #33).
+
   external_deps = [
     "ability_base:want",
     "ability_base:zuri",

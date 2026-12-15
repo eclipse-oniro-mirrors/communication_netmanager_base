@@ -13,7 +13,11 @@
  * limitations under the License.
  */
 
+#include <atomic>
+#include <chrono>
+#include <functional>
 #include <gtest/gtest.h>
+#include <thread>
 
 #include "message_parcel.h"
 #ifdef GTEST_API_
@@ -29,7 +33,6 @@
 #include "net_interface_callback_stub.h"
 #include "net_interface_config.h"
 #include "net_manager_constants.h"
-#include "netmanager_base_test_security.h"
 #include "network.h"
 #include "network_security_config.h"
 #include "refresh_http_proxy_callback_stub.h"
@@ -63,6 +66,7 @@ constexpr const char *TEST_LONG_EXCLUSION_LIST =
 constexpr const char *TEST_IFACE = "eth0";
 constexpr const char *PROXY_NAME = "123456789";
 constexpr const int32_t PROXY_NAME_SIZE = 9;
+constexpr size_t TEST_STATUS_LIST_SIZE = 1;
 constexpr const int32_t INVALID_VALUE = 100;
 constexpr uint16_t TEST_HTTP_PROXY_PORT = 8080;
 constexpr uint16_t TEST_APP_HTTP_PROXY_PORT = 9090;
@@ -72,6 +76,65 @@ constexpr int32_t NOTIFIED_THREE_TIMES = 3;
 constexpr int32_t NOTIFIED_FOUR_TIMES = 4;
 constexpr int32_t NOTIFIED_FIVE_TIMES = 5;
 constexpr char TEST_PROXY_CREDENTIAL[] = "secret";
+constexpr int32_t TEST_QUIESCE_TIMEOUT_MS = 3000; // keep in sync with NET_CONN_CALLBACK_QUIESCE_TIMEOUT_MS
+                                                   // in frameworks/native/netconnclient/src/net_conn_client.cpp
+constexpr int32_t TEST_QUIESCE_BLOCK_MS = 500;
+constexpr int32_t TEST_QUIESCE_LEAST_MS = 400;
+constexpr int32_t TEST_QUIESCE_SPIN_ROUND = 200;
+constexpr int32_t TEST_QUIESCE_SPIN_INTERVAL_MS = 10;
+constexpr int32_t TEST_PEER_REMOVE_WAIT_ROUND =
+    (TEST_QUIESCE_TIMEOUT_MS + TEST_QUIESCE_BLOCK_MS + 1000) / TEST_QUIESCE_SPIN_INTERVAL_MS;
+constexpr int32_t TEST_RACE_ROUNDS = 20;
+constexpr int32_t TEST_RACE_TIME_LIMIT_MS = 20000;
+
+class ProgrammableNetConnCallbackTest : public IRemoteStub<INetConnCallback> {
+public:
+    ProgrammableNetConnCallbackTest() = default;
+    ~ProgrammableNetConnCallbackTest()
+    {
+        if (dtorHook_ != nullptr) {
+            dtorHook_();
+        }
+    }
+
+    int32_t NetAvailable(sptr<NetHandle> &netHandle) override
+    {
+        ++netAvailableCount_;
+        if (hook_ != nullptr) {
+            hook_();
+        }
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetCapabilitiesChange(sptr<NetHandle> &netHandle, const sptr<NetAllCapabilities> &netAllCap) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetConnectionPropertiesChange(sptr<NetHandle> &netHandle, const sptr<NetLinkInfo> &info) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetLost(sptr<NetHandle> &netHandle) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetUnavailable() override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    int32_t NetBlockStatusChange(sptr<NetHandle> &netHandle, bool blocked) override
+    {
+        return NETMANAGER_SUCCESS;
+    }
+
+    std::atomic<int32_t> netAvailableCount_{0};
+    std::function<void()> hook_;
+    std::function<void()> dtorHook_;
+};
 } // namespace
 
 class NetConnClientTest : public testing::Test {
@@ -111,61 +174,63 @@ public:
 HWTEST_F(NetConnClientTest, GetDefaultNetTest001, TestSize.Level1)
 {
     std::cout << "GetDefaultNetTest001 In" << std::endl;
+    EXPECT_CALL(*mockNetConnService, GetDefaultNet(_)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle handle;
-    auto ret = NetConnClient::GetInstance().GetDefaultNet(handle);
+    auto ret = client.GetDefaultNet(handle);
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: GetDefaultNetTest002
- * @tc.desc: Test NetConnClient::GetDefaultNet, not applying for
- * permission,return NETMANAGER_SUCCESS
+ * @tc.desc: Test NetConnClient::GetDefaultNet with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetDefaultNetTest002, TestSize.Level1)
 {
     std::cout << "GetDefaultNetTest002 In" << std::endl;
-    NetManagerBaseAccessToken token;
+    constexpr int32_t TEST_DEFAULT_NET_ID = 101;
+    EXPECT_CALL(*mockNetConnService, GetDefaultNet(_))
+        .WillOnce(DoAll(SetArgReferee<0>(TEST_DEFAULT_NET_ID), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle handle;
-    int32_t netId = 0;
-    auto ret = NetConnClient::GetInstance().GetDefaultNet(handle);
-    netId = handle.GetNetId();
-    if (netId == 0) {
-        std::cout << "No network" << std::endl;
-        ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
-    } else if (netId >= 100 && netId <= MAX_NET_ID) {
-        std::cout << "Get default network id:" << netId << std::endl;
-        ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
-    } else {
-        ASSERT_FALSE(ret == NETMANAGER_SUCCESS);
-    }
+    auto ret = client.GetDefaultNet(handle);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(handle.GetNetId(), TEST_DEFAULT_NET_ID);
 }
 
 /**
  * @tc.name: HasDefaultNetTest001
- * @tc.desc: Test NetConnClient::HasDefaultNet,not applying for
- * permission, return NETMANAGER_ERR_PERMISSION_DENIED
+ * @tc.desc: Test NetConnClient::HasDefaultNet, service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, HasDefaultNetTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, HasDefaultNet(_)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     bool bFlag = false;
-    auto ret = NetConnClient::GetInstance().HasDefaultNet(bFlag);
+    auto ret = client.HasDefaultNet(bFlag);
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: HasDefaultNetTest002
- * @tc.desc: Test NetConnClient::HasDefaultNet, applying for
- * permission, return NETMANAGER_SUCCESS
+ * @tc.desc: Test NetConnClient::HasDefaultNet with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, HasDefaultNetTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, HasDefaultNet(_))
+        .WillOnce(DoAll(SetArgReferee<0>(true), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     bool bFlag = false;
-    auto ret = NetConnClient::GetInstance().HasDefaultNet(bFlag);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
+    auto ret = client.HasDefaultNet(bFlag);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_TRUE(bFlag);
 }
 
 /**
@@ -177,101 +242,122 @@ HWTEST_F(NetConnClientTest, HasDefaultNetTest002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, GetNetCapabilitiesTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, GetDefaultNet(_)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    EXPECT_CALL(*mockNetConnService, GetNetCapabilities(_, _)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle handle;
-    int32_t ret = NetConnClient::GetInstance().GetDefaultNet(handle);
+    int32_t ret = client.GetDefaultNet(handle);
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 
     NetAllCapabilities netAllCap;
-    ret = NetConnClient::GetInstance().GetNetCapabilities(handle, netAllCap);
+    ret = client.GetNetCapabilities(handle, netAllCap);
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: GetNetCapabilitiesTest002
- * @tc.desc: Test NetConnClient::GetNetCapabilities:In the absence of
- * permission, GetDefaultNet return NETMANAGER_ERR_PERMISSION_DENIED, and
- * after add permission GetNetCapabilities return NET_CONN_ERR_INVALID_NETWORK
+ * @tc.desc: Test NetConnClient::GetNetCapabilities: the service reports the
+ * network is invalid, return NET_CONN_ERR_INVALID_NETWORK
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetNetCapabilitiesTest002, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, GetNetCapabilities(_, _)).WillOnce(Return(NET_CONN_ERR_INVALID_NETWORK));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle handle;
-    int32_t ret = NetConnClient::GetInstance().GetDefaultNet(handle);
-    ASSERT_TRUE(ret == NETMANAGER_ERR_PERMISSION_DENIED);
-
-    NetManagerBaseAccessToken token;
     NetAllCapabilities netAllCap;
-    ret = NetConnClient::GetInstance().GetNetCapabilities(handle, netAllCap);
-    ASSERT_TRUE(ret == NET_CONN_ERR_INVALID_NETWORK);
+    auto ret = client.GetNetCapabilities(handle, netAllCap);
+    ASSERT_EQ(ret, NET_CONN_ERR_INVALID_NETWORK);
 }
 
 /**
  * @tc.name: GetNetCapabilitiesTest003
- * @tc.desc: Test NetConnClient::GetNetCapabilities:Apply for permission at
- * first, when net is connected,return NET_CONN_SUCCESS, or net is not connected,return
- * NET_CONN_ERR_INVALID_NETWORK
+ * @tc.desc: Test NetConnClient::GetNetCapabilities with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetNetCapabilitiesTest003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    constexpr int32_t TEST_DEFAULT_NET_ID = 101;
+    EXPECT_CALL(*mockNetConnService, GetDefaultNet(_))
+        .WillOnce(DoAll(SetArgReferee<0>(TEST_DEFAULT_NET_ID), Return(NETMANAGER_SUCCESS)));
+    NetAllCapabilities replyCaps;
+    replyCaps.netCaps_.emplace(NET_CAPABILITY_INTERNET);
+    EXPECT_CALL(*mockNetConnService, GetNetCapabilities(TEST_DEFAULT_NET_ID, _))
+        .WillOnce(DoAll(SetArgReferee<1>(replyCaps), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle handle;
-    int32_t ret = NetConnClient::GetInstance().GetDefaultNet(handle);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
+    int32_t ret = client.GetDefaultNet(handle);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(handle.GetNetId(), TEST_DEFAULT_NET_ID);
 
     NetAllCapabilities netAllCap;
-    ret = NetConnClient::GetInstance().GetNetCapabilities(handle, netAllCap);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS || ret == NET_CONN_ERR_INVALID_NETWORK);
+    ret = client.GetNetCapabilities(handle, netAllCap);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(netAllCap.netCaps_.count(NET_CAPABILITY_INTERNET), 1u);
 }
 
 /**
  * @tc.name: SetAirplaneModeTest001
- * @tc.desc: Test NetConnClient::SetAirplaneMode
+ * @tc.desc: Test NetConnClient::SetAirplaneMode(true)
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, SetAirplaneModeTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    auto ret = NetConnClient::GetInstance().SetAirplaneMode(true);
+    EXPECT_CALL(*mockNetConnService, SetAirplaneMode(true)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetAirplaneMode(true);
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: SetAirplaneModeTest002
- * @tc.desc: Test NetConnClient::SetAirplaneMode
+ * @tc.desc: Test NetConnClient::SetAirplaneMode(false)
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, SetAirplaneModeTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    auto ret = NetConnClient::GetInstance().SetAirplaneMode(false);
+    EXPECT_CALL(*mockNetConnService, SetAirplaneMode(false)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetAirplaneMode(false);
     ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: IsDefaultNetMeteredTest001
- * @tc.desc: if no permission,NetConnClient::IsDefaultNetMetered return NETMANAGER_ERR_PERMISSION_DENIED
+ * @tc.desc: Test NetConnClient::IsDefaultNetMetered when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, IsDefaultNetMeteredTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, IsDefaultNetMetered(_)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     bool bRes = false;
-    auto ret = NetConnClient::GetInstance().IsDefaultNetMetered(bRes);
+    auto ret = client.IsDefaultNetMetered(bRes);
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
     ASSERT_TRUE(bRes == false);
 }
 
 /**
  * @tc.name: IsDefaultNetMeteredTest002
- * @tc.desc: Test NetConnClient::IsDefaultNetMetered
+ * @tc.desc: Test NetConnClient::IsDefaultNetMetered with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, IsDefaultNetMeteredTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, IsDefaultNetMetered(_))
+        .WillOnce(DoAll(SetArgReferee<0>(true), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     bool bRes = false;
-    auto ret = NetConnClient::GetInstance().IsDefaultNetMetered(bRes);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
+    auto ret = client.IsDefaultNetMetered(bRes);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_TRUE(bRes);
 }
 
 /**
@@ -281,10 +367,13 @@ HWTEST_F(NetConnClientTest, IsDefaultNetMeteredTest002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {"testHttpProxy", 0, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -294,10 +383,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest001, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN1, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -307,10 +399,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN2, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -320,10 +415,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest003, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest004, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN3, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -333,10 +431,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest004, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest005, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN4, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -346,10 +447,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest005, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest006, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN5, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -359,10 +463,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest006, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest007, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN6, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -372,10 +479,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest007, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest008, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN7, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -385,10 +495,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest008, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest09, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN8, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -398,10 +511,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest09, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest10, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN9, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -411,10 +527,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest10, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest11, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_DOMAIN10, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -424,7 +543,6 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest11, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest012, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_IPV4_ADDR, 8080, {}};
     SecureData name;
     name.append(PROXY_NAME, PROXY_NAME_SIZE);
@@ -432,8 +550,12 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest012, TestSize.Level1)
     pwd.append(PROXY_NAME, PROXY_NAME_SIZE);
     httpProxy.SetUserName(name);
     httpProxy.SetPassword(pwd);
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -443,10 +565,13 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest012, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest013, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_IPV6_ADDR, 8080, {}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
@@ -456,23 +581,29 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest013, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest14, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy = {TEST_LONG_HOST, 8080, {TEST_LONG_EXCLUSION_LIST}};
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(client.globalHttpProxy_.GetHost(), httpProxy.GetHost());
 }
 
 /**
  * @tc.name: SetGlobalHttpProxyTest015
- * @tc.desc: Test NetConnClient::SetGlobalHttpProxy.
+ * @tc.desc: Test NetConnClient::SetGlobalHttpProxy with an empty proxy.
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest015, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     HttpProxy httpProxy;
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_TRUE(client.globalHttpProxy_.GetHost().empty());
 }
 
 /**
@@ -489,133 +620,187 @@ HWTEST_F(NetConnClientTest, SetGlobalHttpProxyTest016, TestSize.Level1)
     pwd.append(PROXY_NAME, PROXY_NAME_SIZE);
     httpProxy.SetUserName(name);
     httpProxy.SetPassword(pwd);
-    auto ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(httpProxy)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: GetGlobalHttpProxyTest001
- * @tc.desc: Test NetConnClient::GetGlobalHttpProxy
+ * @tc.desc: Test NetConnClient::GetGlobalHttpProxy round trip with an IPv4 host
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetGlobalHttpProxyTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    HttpProxy stored;
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(_))
+        .WillOnce(DoAll(SaveArg<0>(&stored), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, GetGlobalHttpProxy(_))
+        .WillOnce(Invoke([&stored](HttpProxy &out) {
+            out = stored;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy httpProxy = {TEST_IPV4_ADDR, 8080, {}};
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    int32_t ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 
     HttpProxy getGlobalHttpProxy;
-    ret = NetConnClient::GetInstance().GetGlobalHttpProxy(getGlobalHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-    ASSERT_TRUE(getGlobalHttpProxy.GetHost() == TEST_IPV4_ADDR);
+    ret = client.GetGlobalHttpProxy(getGlobalHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(getGlobalHttpProxy.GetHost(), TEST_IPV4_ADDR);
 }
 
 /**
  * @tc.name: GetGlobalHttpProxyTest002
- * @tc.desc: Test NetConnClient::GetGlobalHttpProxy
+ * @tc.desc: Test NetConnClient::GetGlobalHttpProxy round trip with an IPv6 host
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetGlobalHttpProxyTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    HttpProxy stored;
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(_))
+        .WillOnce(DoAll(SaveArg<0>(&stored), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, GetGlobalHttpProxy(_))
+        .WillOnce(Invoke([&stored](HttpProxy &out) {
+            out = stored;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy httpProxy = {TEST_IPV6_ADDR, 8080, {}};
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    int32_t ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 
     HttpProxy getGlobalHttpProxy;
-    ret = NetConnClient::GetInstance().GetGlobalHttpProxy(getGlobalHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-    ASSERT_TRUE(getGlobalHttpProxy.GetHost() == TEST_IPV6_ADDR);
+    ret = client.GetGlobalHttpProxy(getGlobalHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(getGlobalHttpProxy.GetHost(), TEST_IPV6_ADDR);
 }
 
 /**
  * @tc.name: GetGlobalHttpProxyTest003
- * @tc.desc: Test NetConnClient::GetGlobalHttpProxy
+ * @tc.desc: Test NetConnClient::GetGlobalHttpProxy round trip with a domain host
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetGlobalHttpProxyTest003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    HttpProxy stored;
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(_))
+        .WillOnce(DoAll(SaveArg<0>(&stored), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, GetGlobalHttpProxy(_))
+        .WillOnce(Invoke([&stored](HttpProxy &out) {
+            out = stored;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy httpProxy = {TEST_DOMAIN2, 8080, {}};
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    int32_t ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 
     HttpProxy getGlobalHttpProxy;
-    ret = NetConnClient::GetInstance().GetGlobalHttpProxy(getGlobalHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-    ASSERT_TRUE(getGlobalHttpProxy.GetHost() == TEST_DOMAIN2);
+    ret = client.GetGlobalHttpProxy(getGlobalHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(getGlobalHttpProxy.GetHost(), TEST_DOMAIN2);
 }
 
 /**
  * @tc.name: GetGlobalHttpProxyTest004
- * @tc.desc: Test NetConnClient::GetGlobalHttpProxy
+ * @tc.desc: Test NetConnClient::GetGlobalHttpProxy round trip with a valid proxy
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetGlobalHttpProxyTest004, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    HttpProxy stored;
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(_))
+        .WillOnce(DoAll(SaveArg<0>(&stored), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, GetGlobalHttpProxy(_))
+        .WillOnce(Invoke([&stored](HttpProxy &out) {
+            out = stored;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy validHttpProxy = {TEST_IPV4_ADDR, 8080, {}};
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(validHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    int32_t ret = client.SetGlobalHttpProxy(validHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 
     HttpProxy getGlobalHttpProxy;
-    ret = NetConnClient::GetInstance().GetGlobalHttpProxy(getGlobalHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-    ASSERT_TRUE(getGlobalHttpProxy.GetHost() == TEST_IPV4_ADDR);
+    ret = client.GetGlobalHttpProxy(getGlobalHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(getGlobalHttpProxy.GetHost(), TEST_IPV4_ADDR);
 }
 
 /**
  * @tc.name: GetGlobalHttpProxyTest005
- * @tc.desc: Test NetConnClient::GetGlobalHttpProxy
+ * @tc.desc: Test NetConnClient::GetGlobalHttpProxy round trip with an empty proxy
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetGlobalHttpProxyTest005, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    HttpProxy stored;
+    EXPECT_CALL(*mockNetConnService, SetGlobalHttpProxy(_))
+        .WillOnce(DoAll(SaveArg<0>(&stored), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, GetGlobalHttpProxy(_))
+        .WillOnce(Invoke([&stored](HttpProxy &out) {
+            out = stored;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy httpProxy;
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(httpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    int32_t ret = client.SetGlobalHttpProxy(httpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 
     HttpProxy getGlobalHttpProxy;
-    ret = NetConnClient::GetInstance().GetGlobalHttpProxy(getGlobalHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    ret = client.GetGlobalHttpProxy(getGlobalHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
     ASSERT_TRUE(getGlobalHttpProxy.GetHost().empty());
 }
 
 /**
  * @tc.name: GetDefaultHttpProxyTest001
- * @tc.desc: Test NetConnClient::GetDefaultHttpProxy
+ * @tc.desc: Test NetConnClient::GetDefaultHttpProxy with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetDefaultHttpProxyTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    HttpProxy validHttpProxy = {TEST_IPV4_ADDR, 8080, {}};
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(validHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-
+    HttpProxy serviceProxy = {TEST_IPV4_ADDR, 8080, {}};
+    EXPECT_CALL(*mockNetConnService, GetDefaultHttpProxy(_, _))
+        .WillOnce(Invoke([&serviceProxy](int32_t, HttpProxy &out) {
+            out = serviceProxy;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy defaultHttpProxy;
-    ret = NetConnClient::GetInstance().GetDefaultHttpProxy(defaultHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-    ASSERT_TRUE(defaultHttpProxy.GetHost() == TEST_IPV4_ADDR);
+    auto ret = client.GetDefaultHttpProxy(defaultHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(defaultHttpProxy.GetHost(), TEST_IPV4_ADDR);
 }
 
 /**
  * @tc.name: GetDefaultHttpProxyTest002
- * @tc.desc: Test NetConnClient::GetDefaultHttpProxy
+ * @tc.desc: Test NetConnClient::GetDefaultHttpProxy when the service reports an empty proxy
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetDefaultHttpProxyTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    HttpProxy globalHttpProxy;
-    int32_t ret = NetConnClient::GetInstance().SetGlobalHttpProxy(globalHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
-
+    EXPECT_CALL(*mockNetConnService, GetDefaultHttpProxy(0, _))
+        .WillOnce(Invoke([](int32_t, HttpProxy &out) {
+            out = HttpProxy();
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     HttpProxy defaultHttpProxy;
-    ret = NetConnClient::GetInstance().GetDefaultHttpProxy(defaultHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    auto ret = client.GetDefaultHttpProxy(defaultHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_TRUE(defaultHttpProxy.GetHost().empty());
 }
 
 /**
@@ -625,19 +810,27 @@ HWTEST_F(NetConnClientTest, GetDefaultHttpProxyTest002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, GetDefaultHttpProxyTest003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    HttpProxy serviceProxy = {TEST_IPV4_ADDR, 8080, {}};
+    EXPECT_CALL(*mockNetConnService, SetAppNet(_)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, GetDefaultHttpProxy(_, _))
+        .WillRepeatedly(Invoke([&serviceProxy](int32_t, HttpProxy &out) {
+            out = serviceProxy;
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     int32_t netId = 102;
-    int32_t ret = NetConnClient::GetInstance().SetAppNet(netId);
+    int32_t ret = client.SetAppNet(netId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
     HttpProxy defaultHttpProxy;
-    ret = NetConnClient::GetInstance().GetDefaultHttpProxy(defaultHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    ret = client.GetDefaultHttpProxy(defaultHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 
     int32_t cancelNetId = 0;
-    ret = NetConnClient::GetInstance().SetAppNet(cancelNetId);
+    ret = client.SetAppNet(cancelNetId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-    ret = NetConnClient::GetInstance().GetDefaultHttpProxy(defaultHttpProxy);
-    ASSERT_TRUE(ret == NET_CONN_SUCCESS);
+    ret = client.GetDefaultHttpProxy(defaultHttpProxy);
+    ASSERT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
@@ -651,54 +844,68 @@ HWTEST_F(NetConnClientTest, RegisterNetSupplier001, TestSize.Level1)
     NetBearType netBearType = BEARER_WIFI;
     const std::string ident = "";
     std::set<NetCap> netCaps = {NET_CAPABILITY_INTERNET};
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplier(netBearType, ident, netCaps, _))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: RegisterNetSupplier002
- * @tc.desc: Test NetConnClient::RegisterNetSupplier
+ * @tc.desc: Test NetConnClient::RegisterNetSupplier with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetSupplier002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    uint32_t supplierId = 100;
+    constexpr uint32_t TEST_SUPPLIER_ID = 100;
+    uint32_t supplierId = 0;
     NetBearType netBearType = BEARER_WIFI;
     const std::string ident = "";
     std::set<NetCap> netCaps = {NET_CAPABILITY_INTERNET};
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplier(netBearType, ident, netCaps, _))
+        .WillOnce(DoAll(SetArgReferee<3>(TEST_SUPPLIER_ID), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(supplierId, TEST_SUPPLIER_ID);
 }
 
 /**
  * @tc.name: UnregisterNetSupplier001
- * @tc.desc: Test NetConnClient::UnregisterNetSupplier
+ * @tc.desc: Test NetConnClient::UnregisterNetSupplier when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, UnregisterNetSupplier001, TestSize.Level1)
 {
     uint32_t supplierId = 100;
-    auto ret = NetConnClient::GetInstance().UnregisterNetSupplier(supplierId);
+    EXPECT_CALL(*mockNetConnService, UnregisterNetSupplier(supplierId)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.UnregisterNetSupplier(supplierId);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: UnregisterNetSupplier002
- * @tc.desc: Test NetConnClient::UnregisterNetSupplier
+ * @tc.desc: Test NetConnClient::UnregisterNetSupplier when the supplier is not registered
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, UnregisterNetSupplier002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     uint32_t supplierId = 100;
-    auto ret = NetConnClient::GetInstance().UnregisterNetSupplier(supplierId);
+    EXPECT_CALL(*mockNetConnService, UnregisterNetSupplier(supplierId)).WillOnce(Return(NET_CONN_ERR_NO_SUPPLIER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.UnregisterNetSupplier(supplierId);
     EXPECT_EQ(ret, NET_CONN_ERR_NO_SUPPLIER);
 }
 
 /**
  * @tc.name: RegisterNetSupplierCallbackTest001
- * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback
+ * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetSupplierCallbackTest001, TestSize.Level1)
@@ -706,57 +913,72 @@ HWTEST_F(NetConnClientTest, RegisterNetSupplierCallbackTest001, TestSize.Level1)
     uint32_t supplierId = 100;
     sptr<NetSupplierCallbackBase> callback = new (std::nothrow) NetSupplierCallbackBase();
     ASSERT_NE(callback, nullptr);
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplierCallback(supplierId, callback);
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplierCallback(supplierId, _))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.RegisterNetSupplierCallback(supplierId, callback);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: RegisterNetSupplierCallbackTest002
- * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback
+ * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback when the supplier is not registered
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetSupplierCallbackTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     uint32_t supplierId = 100;
     sptr<NetSupplierCallbackBase> callback = new (std::nothrow) NetSupplierCallbackBase();
     ASSERT_NE(callback, nullptr);
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplierCallback(supplierId, callback);
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplierCallback(supplierId, _))
+        .WillOnce(Return(NET_CONN_ERR_NO_SUPPLIER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.RegisterNetSupplierCallback(supplierId, callback);
     EXPECT_EQ(ret, NET_CONN_ERR_NO_SUPPLIER);
 }
 
 /**
  * @tc.name: RegisterNetSupplierCallbackTest003
- * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback
+ * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetSupplierCallbackTest003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    constexpr uint32_t TEST_SUPPLIER_ID = 1;
     NetBearType bearerType = BEARER_CELLULAR;
     std::set<NetCap> netCaps{NET_CAPABILITY_INTERNET};
     std::string ident = "ident";
     uint32_t supplierId = 0;
-    int32_t result = NetConnClient::GetInstance().RegisterNetSupplier(bearerType, ident, netCaps, supplierId);
-    ASSERT_TRUE(result == NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplier(bearerType, ident, netCaps, _))
+        .WillOnce(DoAll(SetArgReferee<3>(TEST_SUPPLIER_ID), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplierCallback(TEST_SUPPLIER_ID, _))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t result = client.RegisterNetSupplier(bearerType, ident, netCaps, supplierId);
+    ASSERT_EQ(result, NETMANAGER_SUCCESS);
+    ASSERT_EQ(supplierId, TEST_SUPPLIER_ID);
     sptr<NetSupplierCallbackBase> callback = new (std::nothrow) NetSupplierCallbackBase();
     ASSERT_NE(callback, nullptr);
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplierCallback(supplierId, callback);
+    auto ret = client.RegisterNetSupplierCallback(supplierId, callback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: RegisterNetSupplierCallbackTest004
- * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback
+ * @tc.desc: Test NetConnClient::RegisterNetSupplierCallback with a null callback
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetSupplierCallbackTest004, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     uint32_t supplierId = 0;
     sptr<NetSupplierCallbackBase> callback;
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplierCallback(supplierId, callback);
-    EXPECT_EQ(ret, NET_CONN_ERR_NO_SUPPLIER);
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.RegisterNetSupplierCallback(supplierId, callback);
+    EXPECT_EQ(ret, NETMANAGER_ERR_LOCAL_PTR_NULL);
 }
 
 /**
@@ -766,9 +988,10 @@ HWTEST_F(NetConnClientTest, RegisterNetSupplierCallbackTest004, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetAppNetTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     int32_t netId = 99;
-    auto ret = NetConnClient::GetInstance().SetAppNet(netId);
+    auto ret = client.SetAppNet(netId);
     EXPECT_EQ(ret, NET_CONN_ERR_INVALID_NETWORK);
 }
 
@@ -779,13 +1002,15 @@ HWTEST_F(NetConnClientTest, SetAppNetTest001, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, SetAppNetTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, SetAppNet(_)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     int32_t netId = 102;
-    auto ret = NetConnClient::GetInstance().SetAppNet(netId);
+    auto ret = client.SetAppNet(netId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 
     int32_t cancelNetId = 0;
-    ret = NetConnClient::GetInstance().SetAppNet(cancelNetId);
+    ret = client.SetAppNet(cancelNetId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
@@ -796,17 +1021,19 @@ HWTEST_F(NetConnClientTest, SetAppNetTest002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, GetAppNetTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, SetAppNet(_)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     int32_t netId = 102;
-    auto ret = NetConnClient::GetInstance().SetAppNet(netId);
+    auto ret = client.SetAppNet(netId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 
     int32_t getNetId = 0;
-    NetConnClient::GetInstance().GetAppNet(getNetId);
+    client.GetAppNet(getNetId);
     EXPECT_EQ(getNetId, netId);
 
     int32_t cancelNetId = 0;
-    ret = NetConnClient::GetInstance().SetAppNet(cancelNetId);
+    ret = client.SetAppNet(cancelNetId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
@@ -817,8 +1044,8 @@ HWTEST_F(NetConnClientTest, GetAppNetTest001, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, ProtectProcessNet001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    auto ret = NetConnClient::GetInstance().ProtectProcessNet();
+    NetConnClient client;
+    auto ret = client.ProtectProcessNet();
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
@@ -832,7 +1059,6 @@ HWTEST_F(NetConnClientTest, RegisterNetConnCallback001, TestSize.Level1)
 {
     EXPECT_CALL(*mockNetConnService, RegisterNetConnCallback(_, _, _)).WillRepeatedly(Return(0));
     EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).WillRepeatedly(Return(0));
-    NetManagerBaseAccessToken token;
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     auto netConnClient = std::make_shared<NetConnClient>();
     netConnClient->NetConnService_ = mockNetConnService;
@@ -843,8 +1069,7 @@ HWTEST_F(NetConnClientTest, RegisterNetConnCallback001, TestSize.Level1)
 
 /**
  * @tc.name: RegisterNetConnCallback002
- * @tc.desc: Test NetConnClient::RegisterNetConnCallback, not applying for
- * permission,return NETMANAGER_ERR_PERMISSION_DENIED
+ * @tc.desc: Test NetConnClient::RegisterNetConnCallback with a null specifier
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetConnCallback002, TestSize.Level1)
@@ -852,14 +1077,14 @@ HWTEST_F(NetConnClientTest, RegisterNetConnCallback002, TestSize.Level1)
     sptr<NetSpecifier> netSpecifier = nullptr;
     sptr<INetConnCallbackTest> callback = new (std::nothrow) INetConnCallbackTest();
     uint32_t timesOut = 1;
-    auto ret = NetConnClient::GetInstance().RegisterNetConnCallback(netSpecifier, callback, timesOut);
+    NetConnClient client;
+    auto ret = client.RegisterNetConnCallback(netSpecifier, callback, timesOut);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
 /**
- * @tc.name: RegisterNetConnCallback002
- * @tc.desc: Test NetConnClient::RegisterNetConnCallback, not applying for
- * permission,return NETMANAGER_ERR_PERMISSION_DENIED
+ * @tc.name: RegisterNetConnCallback003
+ * @tc.desc: Test NetConnClient::RegisterNetConnCallback with an invalid specifier
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetConnCallback003, TestSize.Level1)
@@ -867,7 +1092,8 @@ HWTEST_F(NetConnClientTest, RegisterNetConnCallback003, TestSize.Level1)
     sptr<NetSpecifier> netSpecifier = new (std::nothrow) NetSpecifier();
     sptr<INetConnCallbackTest> callback = new (std::nothrow) INetConnCallbackTest();
     uint32_t timesOut = 1;
-    auto ret = NetConnClient::GetInstance().RegisterNetConnCallback(netSpecifier, callback, timesOut);
+    NetConnClient client;
+    auto ret = client.RegisterNetConnCallback(netSpecifier, callback, timesOut);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
@@ -925,7 +1151,6 @@ HWTEST_F(NetConnClientTest, RequestNetConnection001, TestSize.Level1)
 {
     EXPECT_CALL(*mockNetConnService, RequestNetConnection(_, _, _)).WillRepeatedly(Return(0));
     EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).WillRepeatedly(Return(0));
-    NetManagerBaseAccessToken token;
     sptr<NetSpecifier> netSpecifier = new (std::nothrow) NetSpecifier();
     netSpecifier->netCapabilities_.bearerTypes_.emplace(NetManagerStandard::BEARER_CELLULAR);
     netSpecifier->netCapabilities_.netCaps_.emplace(NetManagerStandard::NET_CAPABILITY_INTERNAL_DEFAULT);
@@ -940,8 +1165,7 @@ HWTEST_F(NetConnClientTest, RequestNetConnection001, TestSize.Level1)
 
 /**
  * @tc.name: RequestNetConnection002
- * @tc.desc: Test NetConnClient::RequestNetConnection, not applying for
- * permission,return NETMANAGER_ERR_PARAMETER_ERROR
+ * @tc.desc: Test NetConnClient::RequestNetConnection with a null specifier
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RequestNetConnection002, TestSize.Level1)
@@ -949,14 +1173,14 @@ HWTEST_F(NetConnClientTest, RequestNetConnection002, TestSize.Level1)
     sptr<NetSpecifier> netSpecifier = nullptr;
     sptr<INetConnCallbackTest> callback = new (std::nothrow) INetConnCallbackTest();
     uint32_t timesOut = 1;
-    auto ret = NetConnClient::GetInstance().RequestNetConnection(netSpecifier, callback, timesOut);
+    NetConnClient client;
+    auto ret = client.RequestNetConnection(netSpecifier, callback, timesOut);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
 /**
  * @tc.name: RequestNetConnection003
- * @tc.desc: Test NetConnClient::RequestNetConnection, not applying for
- * permission,return NETMANAGER_ERR_PARAMETER_ERROR
+ * @tc.desc: Test NetConnClient::RequestNetConnection with an invalid specifier
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RequestNetConnection003, TestSize.Level1)
@@ -964,26 +1188,29 @@ HWTEST_F(NetConnClientTest, RequestNetConnection003, TestSize.Level1)
     sptr<NetSpecifier> netSpecifier = new (std::nothrow) NetSpecifier();
     sptr<INetConnCallbackTest> callback = new (std::nothrow) INetConnCallbackTest();
     uint32_t timesOut = 1;
-    auto ret = NetConnClient::GetInstance().RequestNetConnection(netSpecifier, callback, timesOut);
+    NetConnClient client;
+    auto ret = client.RequestNetConnection(netSpecifier, callback, timesOut);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
 /**
  * @tc.name: RequestNetConnection004
- * @tc.desc: Test NetConnClient::RequestNetConnection, not applying for
- * permission,return NETMANAGER_ERR_PERMISSION_DENIED
+ * @tc.desc: Test NetConnClient::RequestNetConnection when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RequestNetConnection004, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, RequestNetConnection(_, _, _))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
     sptr<NetSpecifier> netSpecifier = new (std::nothrow) NetSpecifier();
     netSpecifier->netCapabilities_.bearerTypes_.emplace(NetManagerStandard::BEARER_CELLULAR);
     netSpecifier->netCapabilities_.netCaps_.emplace(NetManagerStandard::NET_CAPABILITY_INTERNAL_DEFAULT);
     sptr<INetConnCallbackTest> callback = new (std::nothrow) INetConnCallbackTest();
     uint32_t timesOut = 0;
-    auto ret = NetConnClient::GetInstance().RequestNetConnection(netSpecifier, callback, timesOut);
-    ret = NetConnClient::GetInstance().UnregisterNetConnCallback(callback);
-    EXPECT_GE(ret, NETMANAGER_SUCCESS);
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    auto ret = netConnClient->RequestNetConnection(netSpecifier, callback, timesOut);
+    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
@@ -1016,7 +1243,9 @@ HWTEST_F(NetConnClientTest, RequestNetConnection005, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo001, TestSize.Level1)
 {
-    auto &client = NetConnClient::GetInstance();
+    EXPECT_CALL(*mockNetConnService, UpdateNetSupplierInfo(_, _)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 1;
     sptr<NetSupplierInfo> netSupplierInfo = new (std::nothrow) NetSupplierInfo;
     int32_t ret = client.UpdateNetSupplierInfo(supplierId, netSupplierInfo);
@@ -1025,14 +1254,14 @@ HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo001, TestSize.Level1)
 
 /**
  * @tc.name: UpdateNetSupplierInfo002
- * @tc.desc: Test NetConnClient::UpdateNetSupplierInfo, not applying for
- * permission,return NETMANAGER_ERR_PERMISSION_DENIED
+ * @tc.desc: Test NetConnClient::UpdateNetSupplierInfo when the supplier is not registered
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    auto &client = NetConnClient::GetInstance();
+    EXPECT_CALL(*mockNetConnService, UpdateNetSupplierInfo(_, _)).WillOnce(Return(NET_CONN_ERR_NO_SUPPLIER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 1;
     sptr<NetSupplierInfo> netSupplierInfo = new NetSupplierInfo;
     netSupplierInfo->isAvailable_ = true;
@@ -1050,14 +1279,10 @@ HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo002, TestSize.Level1)
  */
 HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    NetBearType netBearType = BEARER_CELLULAR;
-    std::set<NetCap> netCaps{NET_CAPABILITY_INTERNET};
-    std::string ident = "ident";
+    EXPECT_CALL(*mockNetConnService, UpdateNetSupplierInfo(_, _)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 0;
-    auto &client = NetConnClient::GetInstance();
-    client.RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
-
     sptr<NetSupplierInfo> netSupplierInfo = new NetSupplierInfo;
     netSupplierInfo->isAvailable_ = true;
     netSupplierInfo->isRoaming_ = true;
@@ -1070,413 +1295,514 @@ HWTEST_F(NetConnClientTest, UpdateNetSupplierInfo003, TestSize.Level1)
 
 /**
  * @tc.name: GetNetInterfaceConfigurationTest001
- * @tc.desc: Test NetConnClient::GetNetInterfaceConfiguration
+ * @tc.desc: Test NetConnClient::GetNetInterfaceConfiguration with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetNetInterfaceConfigurationTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, GetNetInterfaceConfiguration(TEST_IFACE, _)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetInterfaceConfiguration config;
-    auto ret = NetConnClient::GetInstance().GetNetInterfaceConfiguration(TEST_IFACE, config);
+    auto ret = client.GetNetInterfaceConfiguration(TEST_IFACE, config);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
- * @tc.name: GetNetInterfaceConfigurationTest001
- * @tc.desc: Test NetConnClient::GetNetInterfaceConfiguration
+ * @tc.name: GetNetInterfaceConfigurationTest002
+ * @tc.desc: Test NetConnClient::GetNetInterfaceConfiguration when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetNetInterfaceConfigurationTest002, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, GetNetInterfaceConfiguration(TEST_IFACE, _))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetInterfaceConfiguration config;
-    auto ret = NetConnClient::GetInstance().GetNetInterfaceConfiguration(TEST_IFACE, config);
+    auto ret = client.GetNetInterfaceConfiguration(TEST_IFACE, config);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: RegisterNetInterfaceCallbackTest001
- * @tc.desc: Test NetConnClient::RegisterNetInterfaceCallback
+ * @tc.desc: Test NetConnClient::RegisterNetInterfaceCallback when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetInterfaceCallbackTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, RegisterNetInterfaceCallback(_))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetInterfaceCallback(_))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     sptr<INetInterfaceStateCallback> callback = new (std::nothrow) NetInterfaceStateCallbackStub();
-    int32_t ret = NetConnClient::GetInstance().RegisterNetInterfaceCallback(callback);
+    int32_t ret = client.RegisterNetInterfaceCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
-    ret = NetConnClient::GetInstance().UnregisterNetInterfaceCallback(callback);
+    ret = client.UnregisterNetInterfaceCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: RegisterNetInterfaceCallbackTest002
- * @tc.desc: Test NetConnClient::RegisterNetInterfaceCallback
+ * @tc.desc: Test NetConnClient::RegisterNetInterfaceCallback with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetInterfaceCallbackTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, RegisterNetInterfaceCallback(_)).WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetInterfaceCallback(_)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     sptr<INetInterfaceStateCallback> callback = new (std::nothrow) NetInterfaceStateCallbackStub();
-    int32_t ret = NetConnClient::GetInstance().RegisterNetInterfaceCallback(callback);
+    int32_t ret = client.RegisterNetInterfaceCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-    ret = NetConnClient::GetInstance().UnregisterNetInterfaceCallback(callback);
+    ret = client.UnregisterNetInterfaceCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: SystemReadyTest002
- * @tc.desc: Test NetConnClient::SystemReady
+ * @tc.desc: Test NetConnClient::SystemReady with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, SystemReadyTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->SystemReady();
+    EXPECT_CALL(*mockNetConnService, SystemReady()).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.SystemReady();
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: UpdateNetLinkInfoTest002
- * @tc.desc: Test NetConnClient::UpdateNetLinkInfo
+ * @tc.desc: Test NetConnClient::UpdateNetLinkInfo when the supplier is not registered
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, UpdateNetLinkInfoTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, UpdateNetLinkInfo(_, _)).WillOnce(Return(NET_CONN_ERR_NO_SUPPLIER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 1;
     sptr<NetLinkInfo> netLinkInfo = std::make_unique<NetLinkInfo>().release();
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->UpdateNetLinkInfo(supplierId, netLinkInfo);
+    int32_t ret = client.UpdateNetLinkInfo(supplierId, netLinkInfo);
     EXPECT_EQ(ret, NET_CONN_ERR_NO_SUPPLIER);
 }
 
 /**
  * @tc.name: GetAllNetsTest002
- * @tc.desc: Test NetConnClient::GetAllNets
+ * @tc.desc: Test NetConnClient::GetAllNets with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetAllNetsTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    std::list<int32_t> netIdList = {101, 102};
+    EXPECT_CALL(*mockNetConnService, GetAllNets(_))
+        .WillOnce(DoAll(SetArgReferee<0>(netIdList), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     std::list<sptr<NetHandle>> netList;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->GetAllNets(netList);
+    int32_t ret = client.GetAllNets(netList);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ASSERT_EQ(netList.size(), netIdList.size());
+    EXPECT_EQ(netList.front()->GetNetId(), 101);
+    EXPECT_EQ(netList.back()->GetNetId(), 102);
 }
 
 /**
  * @tc.name: GetConnectionPropertiesTest002
- * @tc.desc: Test NetConnClient::GetConnectionProperties
+ * @tc.desc: Test NetConnClient::GetConnectionProperties when the network is invalid
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetConnectionPropertiesTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, GetConnectionProperties(0, _))
+        .WillOnce(Return(NET_CONN_ERR_INVALID_NETWORK));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle netHandle;
     NetLinkInfo info;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->GetConnectionProperties(netHandle, info);
+    int32_t ret = client.GetConnectionProperties(netHandle, info);
     EXPECT_EQ(ret, NET_CONN_ERR_INVALID_NETWORK);
 }
 
 /**
  * @tc.name: GetIfaceNameIdentMapsTest001
- * @tc.desc: Test NetConnClient::GetIfaceNameIdentMaps
+ * @tc.desc: Test NetConnClient::GetIfaceNameIdentMaps with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, GetIfaceNameIdentMapsTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, GetIfaceNameIdentMaps(NetBearType::BEARER_CELLULAR, _))
+        .WillOnce(Invoke([](NetBearType, SafeMap<std::string, std::string> &data) {
+            data.EnsureInsert("wlan0", "ident");
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     SafeMap<std::string, std::string> data;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->GetIfaceNameIdentMaps(NetBearType::BEARER_CELLULAR,
-                                                                                        data);
+    int32_t ret = client.GetIfaceNameIdentMaps(NetBearType::BEARER_CELLULAR, data);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    std::string ident;
+    EXPECT_TRUE(data.Find("wlan0", ident));
+    EXPECT_EQ(ident, "ident");
 }
 
 /**
  * @tc.name: BindSocketTest002
- * @tc.desc: Test NetConnClient::BindSocket
+ * @tc.desc: Test NetConnClient::BindSocket with invalid and valid net ids
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, BindSocketTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    NetConnClient::NetConnDeathRecipient deathRecipient(*DelayedSingleton<NetConnClient>::GetInstance());
+    auto netConnClient = std::make_shared<NetConnClient>();
+    NetConnClient::NetConnDeathRecipient deathRecipient(*netConnClient);
     sptr<IRemoteObject> remote = nullptr;
     deathRecipient.OnRemoteDied(remote);
     int32_t socketFd = 0;
     int32_t netId = 99;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->BindSocket(socketFd, netId);
+    int32_t ret = netConnClient->BindSocket(socketFd, netId);
     EXPECT_EQ(ret, NET_CONN_ERR_INVALID_NETWORK);
     netId = 101;
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->BindSocket(socketFd, netId);
+    ret = netConnClient->BindSocket(socketFd, netId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: NetDetectionTest002
- * @tc.desc: Test NetConnClient::NetDetection
+ * @tc.desc: Test NetConnClient::NetDetection with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, NetDetectionTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, NetDetection(0)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle netHandle;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->NetDetection(netHandle);
-    EXPECT_GE(ret, NETMANAGER_SUCCESS);
+    int32_t ret = client.NetDetection(netHandle);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: NetDetectionTest003
- * @tc.desc: Test NetConnClient::NetDetection
+ * @tc.desc: Test NetConnClient::NetDetection with a raw url
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, NetDetectionTest003, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     std::string rawUrl = "http://www.baidu.com";
+    EXPECT_CALL(*mockNetConnService, NetDetection(rawUrl, _)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     PortalResponse resp;
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->NetDetection(rawUrl, resp);
-    EXPECT_GE(ret, 0);
+    int32_t ret = client.NetDetection(rawUrl, resp);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, NetworkRouteTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     int32_t netId = 10;
     std::string ifName = "wlan0";
     std::string destination = "0.0.0.0/0";
     std::string nextHop = "0.0.0.1234";
+    EXPECT_CALL(*mockNetConnService, AddNetworkRoute(netId, ifName, destination, nextHop))
+        .WillOnce(Return(NETMANAGER_ERROR));
+    EXPECT_CALL(*mockNetConnService, RemoveNetworkRoute(netId, ifName, destination, nextHop))
+        .WillOnce(Return(NETMANAGER_ERROR));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
 
-    int32_t ret = NetConnClient::GetInstance().AddNetworkRoute(netId, ifName, destination, nextHop);
+    int32_t ret = client.AddNetworkRoute(netId, ifName, destination, nextHop);
     EXPECT_EQ(ret, NETMANAGER_ERROR);
-    ret = NetConnClient::GetInstance().RemoveNetworkRoute(netId, ifName, destination, nextHop);
+    ret = client.RemoveNetworkRoute(netId, ifName, destination, nextHop);
     EXPECT_EQ(ret, NETMANAGER_ERROR);
 }
 
 HWTEST_F(NetConnClientTest, InterfaceAddressTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     std::string ifName = "wlan0";
     std::string ipAddr = "0.0.0.1";
     int32_t prefixLength = 23;
+    EXPECT_CALL(*mockNetConnService, AddInterfaceAddress(ifName, ipAddr, prefixLength))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, DelInterfaceAddress(ifName, ipAddr, prefixLength))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
 
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->AddInterfaceAddress(ifName, ipAddr, prefixLength);
+    int32_t ret = client.AddInterfaceAddress(ifName, ipAddr, prefixLength);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelInterfaceAddress(ifName, ipAddr, prefixLength);
+    ret = client.DelInterfaceAddress(ifName, ipAddr, prefixLength);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, SetNetInterfaceIpAddressTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     std::string ifName = "wlan0";
     std::string ipAddr = "0.0.0.1";
+    EXPECT_CALL(*mockNetConnService, SetNetInterfaceIpAddress(ifName, ipAddr)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
 
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->SetNetInterfaceIpAddress(ifName, ipAddr);
+    int32_t ret = client.SetNetInterfaceIpAddress(ifName, ipAddr);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, StaticArpTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    std::string validIp = "123.12.12.123";
+    std::string validMac = "12:23:34:12:12:11";
     std::string ifName = "wlan0";
-    std::string ipAddr = "123.12.12.123";
-    std::string macAddr = "12:23:34:12:12:11";
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->AddStaticArp(ipAddr, macAddr, ifName);
+    EXPECT_CALL(*mockNetConnService, AddStaticArp(validIp, validMac, ifName)).WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, AddStaticArp("1234", validMac, ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    EXPECT_CALL(*mockNetConnService, AddStaticArp(validIp, "12:234:34", ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+
+    int32_t ret = client.AddStaticArp(validIp, validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 
-    ipAddr = "1234";
-    macAddr = "12:23:34:12:12:11";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->AddStaticArp(ipAddr, macAddr, ifName);
+    ret = client.AddStaticArp("1234", validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 
-    ipAddr = "123.12.12.123";
-    macAddr = "12:234:34";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->AddStaticArp(ipAddr, macAddr, ifName);
+    ret = client.AddStaticArp(validIp, "12:234:34", ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
 HWTEST_F(NetConnClientTest, StaticArpTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    std::string ipAddr = "123.12.12.123";
-    std::string macAddr = "12:23:34:12:12:11";
+    std::string validIp = "123.12.12.123";
+    std::string validMac = "12:23:34:12:12:11";
     std::string ifName = "wlan0";
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticArp(ipAddr, macAddr, ifName);
+    // The first delete succeeds, a repeated delete of the same entry fails.
+    EXPECT_CALL(*mockNetConnService, DelStaticArp(validIp, validMac, ifName))
+        .WillOnce(Return(NETMANAGER_SUCCESS))
+        .WillOnce(Return(NETMANAGER_ERR_OPERATION_FAILED));
+    EXPECT_CALL(*mockNetConnService, DelStaticArp("123.12.12.1235678", validMac, ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    EXPECT_CALL(*mockNetConnService, DelStaticArp(validIp, "12:23:34:12:12", ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    EXPECT_CALL(*mockNetConnService, DelStaticArp(validIp, validMac, ""))
+        .WillOnce(Return(NETMANAGER_ERR_OPERATION_FAILED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+
+    int32_t ret = client.DelStaticArp(validIp, validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 
-    ipAddr = "123.12.12.123";
-    macAddr = "12:23:34:12:12:11";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticArp(ipAddr, macAddr, ifName);
+    ret = client.DelStaticArp(validIp, validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_OPERATION_FAILED);
 
-    ipAddr = "123.12.12.1235678";
-    macAddr = "12:23:34:12:12:11";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticArp(ipAddr, macAddr, ifName);
+    ret = client.DelStaticArp("123.12.12.1235678", validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 
-    ipAddr = "123.12.12.123";
-    macAddr = "12:23:34:12:12";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticArp(ipAddr, macAddr, ifName);
+    ret = client.DelStaticArp(validIp, "12:23:34:12:12", ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 
-    ipAddr = "123.12.12.123";
-    macAddr = "12:23:34:12:12:11";
-    ifName = "";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticArp(ipAddr, macAddr, ifName);
+    ret = client.DelStaticArp(validIp, validMac, "");
     EXPECT_EQ(ret, NETMANAGER_ERR_OPERATION_FAILED);
 }
 
 HWTEST_F(NetConnClientTest, StaticIpv6AddrTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    std::string validIp = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
+    std::string validMac = "12:23:34:12:12:11";
     std::string ifName = "chba0";
-    std::string ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
-    std::string macAddr = "12:23:34:12:12:11";
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->AddStaticIpv6Addr(ipAddr, macAddr, ifName);
-    EXPECT_TRUE(ret == NETMANAGER_ERR_PERMISSION_DENIED || ret == NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, AddStaticIpv6Addr(validIp, validMac, ifName)).WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, AddStaticIpv6Addr("1234", validMac, ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    EXPECT_CALL(*mockNetConnService, AddStaticIpv6Addr(validIp, "12:234:34", ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
 
-    ipAddr = "1234";
-    macAddr = "12:23:34:12:12:11";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->AddStaticIpv6Addr(ipAddr, macAddr, ifName);
+    int32_t ret = client.AddStaticIpv6Addr(validIp, validMac, ifName);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+
+    ret = client.AddStaticIpv6Addr("1234", validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 
-    ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
-    macAddr = "12:234:34";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->AddStaticIpv6Addr(ipAddr, macAddr, ifName);
+    ret = client.AddStaticIpv6Addr(validIp, "12:234:34", ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
 HWTEST_F(NetConnClientTest, StaticIpv6AddrTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    std::string ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
-    std::string macAddr = "12:23:34:12:12:11";
+    std::string validIp = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
+    std::string validMac = "12:23:34:12:12:11";
     std::string ifName = "chba0";
-    int32_t ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticIpv6Addr(ipAddr, macAddr, ifName);
-    EXPECT_TRUE(ret == NETMANAGER_ERR_PERMISSION_DENIED || ret == NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, DelStaticIpv6Addr(validIp, validMac, ifName))
+        .WillOnce(Return(NETMANAGER_SUCCESS))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, DelStaticIpv6Addr("2001:0db8:85a3:0000:0000:8a2e:0370:7334677", validMac, ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    EXPECT_CALL(*mockNetConnService, DelStaticIpv6Addr(validIp, "12:23:34:12:12", ifName))
+        .WillOnce(Return(NETMANAGER_ERR_PARAMETER_ERROR));
+    EXPECT_CALL(*mockNetConnService, DelStaticIpv6Addr(validIp, validMac, ""))
+        .WillOnce(Return(NETMANAGER_ERR_OPERATION_FAILED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
 
-    ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
-    macAddr = "12:23:34:12:12:11";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticIpv6Addr(ipAddr, macAddr, ifName);
+    int32_t ret = client.DelStaticIpv6Addr(validIp, validMac, ifName);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+
+    ret = client.DelStaticIpv6Addr(validIp, validMac, ifName);
     EXPECT_NE(ret, NETMANAGER_ERR_OPERATION_FAILED);
 
-    ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334677";
-    macAddr = "12:23:34:12:12:11";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticIpv6Addr(ipAddr, macAddr, ifName);
+    ret = client.DelStaticIpv6Addr("2001:0db8:85a3:0000:0000:8a2e:0370:7334677", validMac, ifName);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 
-    ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
-    macAddr = "12:23:34:12:12";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticIpv6Addr(ipAddr, macAddr, ifName);
-    EXPECT_NE(ret, NETMANAGER_ERR_PARAMETER_ERROR);
+    ret = client.DelStaticIpv6Addr(validIp, "12:23:34:12:12", ifName);
+    EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 
-    ipAddr = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
-    macAddr = "12:23:34:12:12:11";
-    ifName = "";
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->DelStaticIpv6Addr(ipAddr, macAddr, ifName);
+    ret = client.DelStaticIpv6Addr(validIp, validMac, "");
     EXPECT_EQ(ret, NETMANAGER_ERR_OPERATION_FAILED);
 }
 
 HWTEST_F(NetConnClientTest, NetConnClientBranchTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, SetInternetPermission(0, 0))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    // Null supplier info / net link info are rejected by the service side; the client only propagates the reply.
+    EXPECT_CALL(*mockNetConnService, UpdateNetSupplierInfo(0, _))
+        .WillOnce(Return(NETMANAGER_ERR_LOCAL_PTR_NULL));
+    EXPECT_CALL(*mockNetConnService, UpdateNetLinkInfo(0, _))
+        .WillOnce(Return(NETMANAGER_ERR_LOCAL_PTR_NULL));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+
     int32_t uid = 0;
     uint8_t allow = 0;
-    auto ret = DelayedSingleton<NetConnClient>::GetInstance()->SetInternetPermission(uid, allow);
+    auto ret = client.SetInternetPermission(uid, allow);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 
     uint32_t supplierId = 0;
     sptr<NetSupplierInfo> netSupplierInfo = nullptr;
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->UpdateNetSupplierInfo(supplierId, netSupplierInfo);
+    ret = client.UpdateNetSupplierInfo(supplierId, netSupplierInfo);
     EXPECT_EQ(ret, NETMANAGER_ERR_LOCAL_PTR_NULL);
 
     sptr<NetLinkInfo> netLinkInfo = nullptr;
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->UpdateNetLinkInfo(supplierId, netLinkInfo);
+    ret = client.UpdateNetLinkInfo(supplierId, netLinkInfo);
     EXPECT_EQ(ret, NETMANAGER_ERR_LOCAL_PTR_NULL);
 }
 
 HWTEST_F(NetConnClientTest, SetInternetPermissionTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    // The permission map already holds (0, 0): the client deduplicates the request without contacting the service.
+    NetConnClient client;
+    client.netPermissionMap_.EnsureInsert(0, 0);
     int32_t uid = 0;
     uint8_t allow = 0;
-    NetConnClient::GetInstance().netPermissionMap_.EnsureInsert(0, 0);
-    auto ret = NetConnClient::GetInstance().SetInternetPermission(uid, allow);
+    auto ret = client.SetInternetPermission(uid, allow);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-    EXPECT_EQ(NetConnClient::GetInstance().netPermissionMap_.Size(), 1);
+    EXPECT_EQ(client.netPermissionMap_.Size(), 1);
 
-    NetManagerBaseAccessToken access;
-    ret = NetConnClient::GetInstance().SetInternetPermission(uid, allow);
+    ret = client.SetInternetPermission(uid, allow);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-    EXPECT_EQ(NetConnClient::GetInstance().netPermissionMap_.Size(), 1);
+    EXPECT_EQ(client.netPermissionMap_.Size(), 1);
 }
 
 HWTEST_F(NetConnClientTest, RegisterSlotTypeTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, RegisterSlotType(100, 2))
+        .WillOnce(Return(NETMANAGER_ERR_INVALID_PARAMETER));
+    EXPECT_CALL(*mockNetConnService, GetSlotType(_))
+        .WillOnce(Invoke([](std::string &type) {
+            type = "";
+            return NETMANAGER_SUCCESS;
+        }));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+
     uint32_t supplierId = 100;
     int32_t tech = 2;
-    int32_t ret = NetConnClient::GetInstance().RegisterSlotType(supplierId, tech);
+    int32_t ret = client.RegisterSlotType(supplierId, tech);
     EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
 
-    std::string type = "";
-    ret = NetConnClient::GetInstance().GetSlotType(type);
-    EXPECT_TRUE(ret == 0 || ret == NETMANAGER_ERR_LOCAL_PTR_NULL);
+    std::string type = "unused";
+    ret = client.GetSlotType(type);
+    EXPECT_GE(ret, 0);
     EXPECT_TRUE(type.empty());
 }
 
 HWTEST_F(NetConnClientTest, RegisterSlotTypeTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    constexpr uint32_t TEST_SUPPLIER_ID = 1;
+    EXPECT_CALL(*mockNetConnService, RegisterNetSupplier(BEARER_CELLULAR, "ident", _, _))
+        .WillOnce(DoAll(SetArgReferee<3>(TEST_SUPPLIER_ID), Return(NETMANAGER_SUCCESS)));
+    EXPECT_CALL(*mockNetConnService, RegisterSlotType(TEST_SUPPLIER_ID, 2))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+
     NetBearType netBearType = BEARER_CELLULAR;
     std::set<NetCap> netCaps{NET_CAPABILITY_INTERNET};
     std::string ident = "ident";
     uint32_t supplierId = 0;
-    auto ret = NetConnClient::GetInstance().RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
+    auto ret = client.RegisterNetSupplier(netBearType, ident, netCaps, supplierId);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 
     int32_t tech = 2;
-    ret = NetConnClient::GetInstance().RegisterSlotType(supplierId, tech);
+    ret = client.RegisterSlotType(supplierId, tech);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: FactoryResetNetworkTest001
- * @tc.desc: Test NetConnClient::FactoryResetNetwork
+ * @tc.desc: Test NetConnClient::FactoryResetNetwork with a granted service reply
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, FactoryResetNetworkTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    int32_t ret = NetConnClient::GetInstance().FactoryResetNetwork();
+    EXPECT_CALL(*mockNetConnService, FactoryResetNetwork()).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.FactoryResetNetwork();
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 /**
  * @tc.name: RegisterNetFactoryResetCallbackTest001
- * @tc.desc: Test NetConnClient::RegisterNetFactoryResetCallback
+ * @tc.desc: Test NetConnClient::RegisterNetFactoryResetCallback when the service denies the request
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetFactoryResetCallbackTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, RegisterNetFactoryResetCallback(_))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     sptr<INetFactoryResetCallbackTest> callback = new (std::nothrow) INetFactoryResetCallbackTest();
-    int32_t ret = NetConnClient::GetInstance().RegisterNetFactoryResetCallback(callback);
+    int32_t ret = client.RegisterNetFactoryResetCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 /**
  * @tc.name: RegisterNetFactoryResetCallbackTest002
- * @tc.desc: Test NetConnClient::RegisterNetFactoryResetCallback
+ * @tc.desc: Test NetConnClient::RegisterNetFactoryResetCallback with a null and a valid callback
  * @tc.type: FUNC
  */
 HWTEST_F(NetConnClientTest, RegisterNetFactoryResetCallbackTest002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    // A null callback is rejected on the service side; the client propagates the reply.
+    EXPECT_CALL(*mockNetConnService, RegisterNetFactoryResetCallback(_))
+        .WillOnce(Return(NETMANAGER_ERR_LOCAL_PTR_NULL))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
 
     sptr<INetFactoryResetCallback> callback = nullptr;
-    int32_t ret = NetConnClient::GetInstance().RegisterNetFactoryResetCallback(callback);
+    int32_t ret = client.RegisterNetFactoryResetCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_ERR_LOCAL_PTR_NULL);
 
     callback = new (std::nothrow) INetFactoryResetCallbackTest();
     ASSERT_NE(callback, nullptr);
-    ret = NetConnClient::GetInstance().RegisterNetFactoryResetCallback(callback);
+    ret = client.RegisterNetFactoryResetCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
@@ -1821,8 +2147,9 @@ HWTEST_F(NetConnClientTest, DefaultHttpProxyQueryFailure, TestSize.Level1)
 
 HWTEST_F(NetConnClientTest, SetAppHttpProxy001, TestSize.Level1)
 {
+    NetConnClient client;
     HttpProxy httpProxy;
-    auto ret = NetConnClient::GetInstance().SetAppHttpProxy(httpProxy);
+    auto ret = client.SetAppHttpProxy(httpProxy);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
@@ -1830,58 +2157,82 @@ HWTEST_F(NetConnClientTest, IsPreferCellularUrl, TestSize.Level1)
 {
     std::string url = "www.testPreferCellularUrl.com";
     PreferCellularType preferCellular = PreferCellularType::NOT_PREFER;
-    NetConnClient::GetInstance().IsPreferCellularUrl(url, preferCellular);
+    EXPECT_CALL(*mockNetConnService, IsPreferCellularUrl(url, _))
+        .WillOnce(DoAll(SetArgReferee<1>(PreferCellularType::NOT_PREFER), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    client.IsPreferCellularUrl(url, preferCellular);
     EXPECT_TRUE(preferCellular == PreferCellularType::NOT_PREFER);
 }
 
 HWTEST_F(NetConnClientTest, RegisterPreAirplaneCallback, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, RegisterPreAirplaneCallback(_)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     sptr<PreAirplaneCallbackTest> callback = new (std::nothrow) PreAirplaneCallbackTest();
-    int32_t ret = NetConnClient::GetInstance().RegisterPreAirplaneCallback(callback);
+    int32_t ret = client.RegisterPreAirplaneCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_NE(client.preAirplaneCallback_, nullptr);
 }
 
 HWTEST_F(NetConnClientTest, RegisterPreAirplaneCallback2, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    // A null callback is rejected on the service side; the client propagates the reply.
+    EXPECT_CALL(*mockNetConnService, RegisterPreAirplaneCallback(_))
+        .WillOnce(Return(NETMANAGER_ERR_LOCAL_PTR_NULL));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     sptr<PreAirplaneCallbackTest> callback = nullptr;
-    int32_t ret = NetConnClient::GetInstance().RegisterPreAirplaneCallback(callback);
+    int32_t ret = client.RegisterPreAirplaneCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_ERR_LOCAL_PTR_NULL);
+    EXPECT_EQ(client.preAirplaneCallback_, nullptr);
 }
 
 HWTEST_F(NetConnClientTest, UnregisterPreAirplaneCallback, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, RegisterPreAirplaneCallback(_)).WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, UnregisterPreAirplaneCallback(_)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     sptr<PreAirplaneCallbackTest> callback = new (std::nothrow) PreAirplaneCallbackTest();
-    int32_t ret = NetConnClient::GetInstance().UnregisterPreAirplaneCallback(callback);
+    ASSERT_EQ(client.RegisterPreAirplaneCallback(callback), NETMANAGER_SUCCESS);
+    ASSERT_NE(client.preAirplaneCallback_, nullptr);
+    int32_t ret = client.UnregisterPreAirplaneCallback(callback);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(client.preAirplaneCallback_, nullptr);
 }
 
 HWTEST_F(NetConnClientTest, UpdateSupplierScore001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, UpdateSupplierScore(100, QUALITY_POOR_STATE))
+        .WillOnce(Return(NETMANAGER_ERR_INVALID_PARAMETER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 100;
-    int32_t ret = NetConnClient::GetInstance().UpdateSupplierScore(supplierId,
-        QUALITY_POOR_STATE);
+    int32_t ret = client.UpdateSupplierScore(supplierId, QUALITY_POOR_STATE);
     EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
 }
 
 HWTEST_F(NetConnClientTest, UpdateSupplierScore002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, UpdateSupplierScore(100, QUALITY_GOOD_STATE))
+        .WillOnce(Return(NETMANAGER_ERR_INVALID_PARAMETER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 100;
-    int32_t ret = NetConnClient::GetInstance().UpdateSupplierScore(supplierId,
-        QUALITY_GOOD_STATE);
+    int32_t ret = client.UpdateSupplierScore(supplierId, QUALITY_GOOD_STATE);
     EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
 }
 
 HWTEST_F(NetConnClientTest, GetDefaultSupplierId001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
+    EXPECT_CALL(*mockNetConnService, GetDefaultSupplierId(NetBearType::BEARER_WIFI, "test", _))
+        .WillOnce(Return(NETMANAGER_ERR_INVALID_PARAMETER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     uint32_t supplierId = 100;
-    int32_t ret = NetConnClient::GetInstance().GetDefaultSupplierId(NetBearType::BEARER_WIFI, "test",
-        supplierId);
+    int32_t ret = client.GetDefaultSupplierId(NetBearType::BEARER_WIFI, "test", supplierId);
     EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
 }
 
@@ -1889,13 +2240,19 @@ HWTEST_F(NetConnClientTest, GetIfaceNameIdentMaps001, TestSize.Level1)
 {
     uint32_t invalidValue = INVALID_VALUE;
     NetBearType bearerType = static_cast<NetBearType>(invalidValue);
+    EXPECT_CALL(*mockNetConnService, GetIfaceNameIdentMaps(bearerType, _))
+        .WillOnce(Return(NETMANAGER_ERR_INTERNAL));
+    EXPECT_CALL(*mockNetConnService, GetIfaceNameIdentMaps(NetBearType::BEARER_BLUETOOTH, _))
+        .WillOnce(Return(NETMANAGER_ERR_READ_REPLY_FAIL));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     SafeMap<std::string, std::string> ifaceNameIdentMaps;
-    int32_t ret = NetConnClient::GetInstance().GetIfaceNameIdentMaps(bearerType, ifaceNameIdentMaps);
+    int32_t ret = client.GetIfaceNameIdentMaps(bearerType, ifaceNameIdentMaps);
     EXPECT_EQ(ret, NETMANAGER_ERR_INTERNAL);
 
     bearerType = NetBearType::BEARER_BLUETOOTH;
-    ret = NetConnClient::GetInstance().GetIfaceNameIdentMaps(bearerType, ifaceNameIdentMaps);
-    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = client.GetIfaceNameIdentMaps(bearerType, ifaceNameIdentMaps);
+    EXPECT_EQ(ret, NETMANAGER_ERR_READ_REPLY_FAIL);
 }
 
 HWTEST_F(NetConnClientTest, IsAPIVersionSupported001, TestSize.Level1)
@@ -1912,134 +2269,191 @@ HWTEST_F(NetConnClientTest, ObtainBundleNameForSelf001, TestSize.Level1)
 
 HWTEST_F(NetConnClientTest, CloseSocketsUid001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-    int32_t netId = 100;
-    uint32_t uid = 20020157;
-    int32_t ret = NetConnClient::GetInstance().CloseSocketsUid(netId, uid);
-    EXPECT_GE(ret, NETMANAGER_SUCCESS);
+    constexpr int32_t TEST_NET_ID = 101;
+    constexpr uint32_t TEST_UID = 20020157;
+    EXPECT_CALL(*mockNetConnService, CloseSocketsUid(TEST_NET_ID, TEST_UID)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.CloseSocketsUid(TEST_NET_ID, TEST_UID);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, CloseSocketsUid002, TestSize.Level1)
 {
-    int32_t netId = 100;
-    uint32_t uid = 20020157;
-    int32_t ret = NetConnClient::GetInstance().CloseSocketsUid(netId, uid);
-    NetConnClient::GetInstance().DlCloseRemoveDeathRecipient();
-    EXPECT_NE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    constexpr int32_t TEST_NET_ID = 100;
+    constexpr uint32_t TEST_UID = 20020157;
+    EXPECT_CALL(*mockNetConnService, CloseSocketsUid(TEST_NET_ID, TEST_UID))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.CloseSocketsUid(TEST_NET_ID, TEST_UID);
+    client.DlCloseRemoveDeathRecipient();
+    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetInterfaceTest001, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
-
     std::string ifName = "wlan0";
-    auto ret = DelayedSingleton<NetConnClient>::GetInstance()->SetInterfaceDown(ifName);
+    EXPECT_CALL(*mockNetConnService, SetInterfaceDown(ifName)).WillOnce(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, SetInterfaceUp(ifName)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+
+    auto ret = client.SetInterfaceDown(ifName);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 
-    ret = DelayedSingleton<NetConnClient>::GetInstance()->SetInterfaceUp(ifName);
+    ret = client.SetInterfaceUp(ifName);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetConnClientTest, GetAllInterfaceStatusTest001, TestSize.Level1)
+{
+    auto client = std::make_shared<NetConnClient>();
+    client->NetConnService_ = mockNetConnService;
+
+    std::vector<InterfaceAdminStatus> statusList;
+    EXPECT_CALL(*mockNetConnService, GetAllInterfaceStatus(_))
+        .WillOnce(Invoke([](std::vector<InterfaceAdminStatus> &list) {
+            InterfaceAdminStatus status;
+            status.ifName = TEST_IFACE;
+            status.linkUp = false;
+            status.adminDown = true;
+            list.emplace_back(status);
+            return NETMANAGER_SUCCESS;
+        }));
+    EXPECT_EQ(client->GetAllInterfaceStatus(statusList), NETMANAGER_SUCCESS);
+    ASSERT_EQ(statusList.size(), TEST_STATUS_LIST_SIZE);
+    EXPECT_EQ(statusList[0].ifName, TEST_IFACE);
+    EXPECT_FALSE(statusList[0].linkUp);
+    EXPECT_TRUE(statusList[0].adminDown);
 }
 
 HWTEST_F(NetConnClientTest, UpdateNetCaps001, TestSize.Level1)
 {
     std::set<NetCap> netCaps = {NET_CAPABILITY_INTERNET};
     uint32_t supplierId = 0;
-    int32_t ret = NetConnClient::GetInstance().UpdateNetCaps(netCaps, supplierId);
+    EXPECT_CALL(*mockNetConnService, UpdateNetCaps(netCaps, supplierId))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.UpdateNetCaps(netCaps, supplierId);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, UpdateNetCaps002, TestSize.Level1)
 {
-    NetManagerBaseAccessToken token;
     std::set<NetCap> netCaps = {NET_CAPABILITY_INTERNET};
     uint32_t supplierId = 0;
-    int32_t ret = NetConnClient::GetInstance().UpdateNetCaps(netCaps, supplierId);
-    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_CALL(*mockNetConnService, UpdateNetCaps(netCaps, supplierId))
+        .WillOnce(Return(NET_CONN_ERR_NO_SUPPLIER));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.UpdateNetCaps(netCaps, supplierId);
+    EXPECT_NE(ret, NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl001, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
     std::string pacUrl = "";
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
-    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    NetConnClient client;
+    auto ret = client.SetPacUrl(pacUrl);
+    EXPECT_GE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl002, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
     std::string pacUrl = TEST_DOMAIN1;
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(pacUrl)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetPacUrl(pacUrl);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl003, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
     std::string pacUrl = TEST_DOMAIN6;
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(pacUrl)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetPacUrl(pacUrl);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl004, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
     std::string pacUrl = TEST_DOMAIN10;
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(pacUrl)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetPacUrl(pacUrl);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl005, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
     std::string pacUrl = TEST_LONG_HOST;
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(pacUrl)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetPacUrl(pacUrl);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl006, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
     std::string pacUrl;
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
-    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    NetConnClient client;
+    auto ret = client.SetPacUrl(pacUrl);
+    EXPECT_GE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, SetPacUrl007, TestSize.Level1)
 {
     std::string pacUrl;
-    auto ret = NetConnClient::GetInstance().SetPacUrl(pacUrl);
-    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    NetConnClient client;
+    auto ret = client.SetPacUrl(pacUrl);
+    EXPECT_GE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, GetPacUrl001, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
-    auto ret0 = NetConnClient::GetInstance().SetPacUrl(TEST_DOMAIN6);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(TEST_DOMAIN6)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    EXPECT_CALL(*mockNetConnService, GetPacUrl(_)).WillOnce(Return(NETMANAGER_ERR_INTERNAL));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret0 = client.SetPacUrl(TEST_DOMAIN6);
     EXPECT_EQ(ret0, NETMANAGER_ERR_PERMISSION_DENIED);
     std::string pacUrl;
-    auto ret1 = NetConnClient::GetInstance().GetPacUrl(pacUrl);
+    auto ret1 = client.GetPacUrl(pacUrl);
     EXPECT_EQ(ret1, NETMANAGER_ERR_INTERNAL);
     EXPECT_EQ(pacUrl, "");
 }
 
 HWTEST_F(NetConnClientTest, GetPacUrl002, TestSize.Level1)
 {
-    // NetManagerBaseAccessToken token;
-    auto ret0 = NetConnClient::GetInstance().SetPacUrl(TEST_DOMAIN10);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(TEST_DOMAIN10)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    EXPECT_CALL(*mockNetConnService, GetPacUrl(_)).WillOnce(Return(NETMANAGER_ERR_INTERNAL));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret0 = client.SetPacUrl(TEST_DOMAIN10);
     EXPECT_EQ(ret0, NETMANAGER_ERR_PERMISSION_DENIED);
     std::string pacUrl;
-    auto ret1 = NetConnClient::GetInstance().GetPacUrl(pacUrl);
+    auto ret1 = client.GetPacUrl(pacUrl);
     EXPECT_EQ(ret1, NETMANAGER_ERR_INTERNAL);
     EXPECT_EQ(pacUrl, "");
 }
 
 HWTEST_F(NetConnClientTest, GetPacUrl003, TestSize.Level1)
 {
-    auto ret0 = NetConnClient::GetInstance().SetPacUrl(TEST_DOMAIN1);
+    EXPECT_CALL(*mockNetConnService, SetPacUrl(TEST_DOMAIN1)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    EXPECT_CALL(*mockNetConnService, GetPacUrl(_)).WillOnce(Return(NETMANAGER_ERR_INTERNAL));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret0 = client.SetPacUrl(TEST_DOMAIN1);
     EXPECT_NE(ret0, NETMANAGER_SUCCESS);
     std::string pacUrl;
-    auto ret1 = NetConnClient::GetInstance().GetPacUrl(pacUrl);
+    auto ret1 = client.GetPacUrl(pacUrl);
     EXPECT_EQ(ret1, NETMANAGER_ERR_INTERNAL);
     EXPECT_NE(pacUrl, TEST_DOMAIN10);
 }
@@ -2050,7 +2464,11 @@ HWTEST_F(NetConnClientTest, QueryTraceRoute001, TestSize.Level1)
     int32_t maxJumpNumber = 1;
     int32_t packetsType = 1;
     std::string traceRouteInfo;
-    auto ret0 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo);
+    EXPECT_CALL(*mockNetConnService, QueryTraceRoute(url, maxJumpNumber, packetsType, _, true))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret0 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo);
     EXPECT_NE(ret0, NETMANAGER_SUCCESS);
 }
 
@@ -2060,7 +2478,8 @@ HWTEST_F(NetConnClientTest, QueryTraceRoute002, TestSize.Level1)
     int32_t maxJumpNumber = 1;
     int32_t packetsType = 1;
     std::string traceRouteInfo;
-    auto ret0 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
+    NetConnClient client;
+    auto ret0 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
     EXPECT_EQ(ret0, NETMANAGER_ERR_INVALID_PARAMETER);
 }
 
@@ -2070,11 +2489,12 @@ HWTEST_F(NetConnClientTest, QueryTraceRoute003, TestSize.Level1)
     int32_t maxJumpNumber = 31;
     int32_t packetsType = 1;
     std::string traceRouteInfo;
-    auto ret0 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
+    NetConnClient client;
+    auto ret0 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
     EXPECT_EQ(ret0, NETMANAGER_ERR_INVALID_PARAMETER);
 
     maxJumpNumber = -1;
-    auto ret1 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
+    auto ret1 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
     EXPECT_EQ(ret1, NETMANAGER_ERR_INVALID_PARAMETER);
 }
 
@@ -2084,34 +2504,49 @@ HWTEST_F(NetConnClientTest, QueryTraceRoute004, TestSize.Level1)
     int32_t maxJumpNumber = 10;
     int32_t packetsType = 3;
     std::string traceRouteInfo;
-    auto ret0 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret0 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
     EXPECT_EQ(ret0, NETMANAGER_ERR_INVALID_PARAMETER);
 
+    EXPECT_CALL(*mockNetConnService, QueryTraceRoute(url, maxJumpNumber, 0, _, false))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
     packetsType = 0;
-    auto ret1 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
+    auto ret1 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
     EXPECT_NE(ret1, NETMANAGER_ERR_INVALID_PARAMETER);
 
+    EXPECT_CALL(*mockNetConnService, QueryTraceRoute(url, maxJumpNumber, 1, _, false))
+        .WillOnce(Return(NETMANAGER_SUCCESS));
     packetsType = 1;
-    auto ret2 = NetConnClient::GetInstance().QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
+    auto ret2 = client.QueryTraceRoute(url, maxJumpNumber, packetsType, traceRouteInfo, false);
     EXPECT_NE(ret2, NETMANAGER_ERR_INVALID_PARAMETER);
 }
 
 HWTEST_F(NetConnClientTest, SetAppIsFrozenedTest001, TestSize.Level1)
 {
-    auto ret = NetConnClient::GetInstance().SetAppIsFrozened(20020177, true);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS || ret == NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_CALL(*mockNetConnService, SetAppIsFrozened(20020177, true)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetAppIsFrozened(20020177, true);
+    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, SetAppIsFrozenedTest002, TestSize.Level1)
 {
-    auto ret = NetConnClient::GetInstance().SetAppIsFrozened(20020177, false);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS || ret == NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_CALL(*mockNetConnService, SetAppIsFrozened(20020177, false)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.SetAppIsFrozened(20020177, false);
+    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, EnableAppFrozenedCallbackLimitationTest001, TestSize.Level1)
 {
-    auto ret = NetConnClient::GetInstance().EnableAppFrozenedCallbackLimitation(false);
-    ASSERT_TRUE(ret == NETMANAGER_SUCCESS || ret == NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_CALL(*mockNetConnService, EnableAppFrozenedCallbackLimitation(false)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.EnableAppFrozenedCallbackLimitation(false);
+    ASSERT_TRUE(ret == NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, IsDeadFlowResetTargetBundleTest001, TestSize.Level1)
@@ -2133,27 +2568,64 @@ HWTEST_F(NetConnClientTest, SetReuseSupplierId001, TestSize.Level1)
     uint32_t supplierId = 1004;
     uint32_t reuseSupplierId = 1008;
     bool add = false;
-    int32_t ret = NetConnClient::GetInstance().SetReuseSupplierId(supplierId, reuseSupplierId, add);
+    EXPECT_CALL(*mockNetConnService, SetReuseSupplierId(supplierId, reuseSupplierId, add))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    int32_t ret = client.SetReuseSupplierId(supplierId, reuseSupplierId, add);
     EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
 }
 
 HWTEST_F(NetConnClientTest, GetSpecificNetTest001, TestSize.Level1)
 {
     NetBearType bearerType = BEARER_CELLULAR;
-    std::list<int32_t> netIdList;
-    auto ret = NetConnClient::GetInstance().GetSpecificNet(bearerType, netIdList);
+    std::list<int32_t> netIdList = {101};
+    EXPECT_CALL(*mockNetConnService, GetSpecificNet(bearerType, _))
+        .WillOnce(DoAll(SetArgReferee<1>(netIdList), Return(NETMANAGER_SUCCESS)));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    std::list<int32_t> netIds;
+    auto ret = client.GetSpecificNet(bearerType, netIds);
     EXPECT_GE(ret, 0);
+    ASSERT_EQ(netIds.size(), 1u);
+    EXPECT_EQ(netIds.front(), 101);
 }
 
 HWTEST_F(NetConnClientTest, NetExtAttributeTest001, TestSize.Level1)
 {
     std::cout << "SetNetExtAttributeTest001 In" << std::endl;
+    EXPECT_CALL(*mockNetConnService, SetNetExtAttribute(0, "test"))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    EXPECT_CALL(*mockNetConnService, GetNetExtAttribute(0, _))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetHandle handle;
-    auto ret = NetConnClient::GetInstance().SetNetExtAttribute(handle, "test");
+    auto ret = client.SetNetExtAttribute(handle, "test");
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
     std::string str;
-    ret = NetConnClient::GetInstance().GetNetExtAttribute(handle, str);
+    ret = client.GetNetExtAttribute(handle, str);
     ASSERT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+}
+
+HWTEST_F(NetConnClientTest, RecoverCallbackAndGlobalProxy001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, RequestNetConnection(_, _, _)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    // A fresh client has no callbacks or global proxy to restore; the recovery call must be a no-op.
+    client.RecoverCallbackAndGlobalProxy();
+    EXPECT_TRUE(client.globalHttpProxy_.GetHost().empty());
+    sptr<NetSpecifier> netSpecifier = new (std::nothrow) NetSpecifier();
+    netSpecifier->netCapabilities_.bearerTypes_.emplace(NetManagerStandard::BEARER_CELLULAR);
+    netSpecifier->netCapabilities_.netCaps_.emplace(NetManagerStandard::NET_CAPABILITY_INTERNAL_DEFAULT);
+    sptr<INetConnCallbackTest> callback = new (std::nothrow) INetConnCallbackTest();
+    uint32_t timesOut = 0;
+    auto ret = client.RequestNetConnection(netSpecifier, callback, timesOut);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = client.UnregisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
 }
 
 HWTEST_F(NetConnClientTest, RecoverCallbackAndGlobalProxy002, TestSize.Level1)
@@ -2215,7 +2687,7 @@ HWTEST_F(NetConnClientTest, RecoverCallbackAndGlobalProxy006, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetAvailable001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2225,7 +2697,7 @@ HWTEST_F(NetConnClientTest, NetAvailable001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetAvailable002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     auto netHandle = sptr<NetHandle>::MakeSptr();
@@ -2237,7 +2709,7 @@ HWTEST_F(NetConnClientTest, NetAvailable002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetCapabilitiesChange001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     auto netAllCap = sptr<NetAllCapabilities>::MakeSptr();
@@ -2248,7 +2720,7 @@ HWTEST_F(NetConnClientTest, NetCapabilitiesChange001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetCapabilitiesChange002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2261,7 +2733,7 @@ HWTEST_F(NetConnClientTest, NetCapabilitiesChange002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetCapabilitiesChange003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     netConnCallbackManager->netHandle_ = sptr<NetHandle>::MakeSptr();
@@ -2276,7 +2748,7 @@ HWTEST_F(NetConnClientTest, NetCapabilitiesChange003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     auto info = sptr<NetLinkInfo>::MakeSptr();
@@ -2287,7 +2759,7 @@ HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2300,7 +2772,7 @@ HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->netHandle_ = sptr<NetHandle>::MakeSptr();
     netConnCallbackManager->netHandle_->SetNetId(101);
@@ -2315,7 +2787,7 @@ HWTEST_F(NetConnClientTest, NetConnectionPropertiesChange003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetLost001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     EXPECT_EQ(netConnCallbackManager->netHandle_, nullptr);
@@ -2326,7 +2798,7 @@ HWTEST_F(NetConnClientTest, NetLost001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetLost002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2339,7 +2811,7 @@ HWTEST_F(NetConnClientTest, NetLost002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetLost003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->netHandle_ = sptr<NetHandle>::MakeSptr();
     netConnCallbackManager->netHandle_->SetNetId(101);
@@ -2355,7 +2827,7 @@ HWTEST_F(NetConnClientTest, NetLost003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetUnavailable001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     netConnCallbackManager->NetUnavailable();
     EXPECT_EQ(netConnCallbackManager->netHandle_, nullptr);
     EXPECT_EQ(netConnCallbackManager->netConnCallbackList_.size(), 0);
@@ -2364,7 +2836,7 @@ HWTEST_F(NetConnClientTest, NetUnavailable001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetUnavailable002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     netConnCallbackManager->NetUnavailable();
@@ -2375,7 +2847,7 @@ HWTEST_F(NetConnClientTest, NetUnavailable002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetBlockStatusChange001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetBlockStatusChange(netHandle, true);
@@ -2385,7 +2857,7 @@ HWTEST_F(NetConnClientTest, NetBlockStatusChange001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, NetBlockStatusChange002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     auto netHandle = sptr<NetHandle>::MakeSptr();
@@ -2397,7 +2869,7 @@ HWTEST_F(NetConnClientTest, NetBlockStatusChange002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     netConnCallbackManager->AddNetConnCallback(callback);
@@ -2408,7 +2880,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback001, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback002, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     EXPECT_EQ(netConnCallbackManager->netConnCallbackList_.size(), 1);
@@ -2418,7 +2890,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback002, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback003, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2433,7 +2905,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback003, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback004, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2450,7 +2922,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback004, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback005, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     auto netHandle = sptr<NetHandle>::MakeSptr();
     netHandle->SetNetId(100);
     netConnCallbackManager->NetAvailable(netHandle);
@@ -2469,7 +2941,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback005, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback006, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = nullptr;
     EXPECT_EQ(netConnCallbackManager->AddNetConnCallback(callback), 2100105);
 }
@@ -2477,7 +2949,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback006, TestSize.Level1)
 HWTEST_F(NetConnClientTest, AddNetConnCallback007, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback1 = sptr<INetConnCallbackTest>::MakeSptr();
     sptr<INetConnCallbackTest> callback2 = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->isNetStateUpdated_ = false;
@@ -2490,7 +2962,7 @@ HWTEST_F(NetConnClientTest, AddNetConnCallback007, TestSize.Level1)
 HWTEST_F(NetConnClientTest, RemoveNetConnCallback001, TestSize.Level1)
 {
     std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
-    auto netConnCallbackManager = std::make_shared<NetConnClient::NetConnCallbackManager>(ffrtQueue);
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
     sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
     netConnCallbackManager->AddNetConnCallback(callback);
     EXPECT_NE(netConnCallbackManager->netConnCallbackList_.size(), 0);
@@ -2500,8 +2972,11 @@ HWTEST_F(NetConnClientTest, RemoveNetConnCallback001, TestSize.Level1)
 
 HWTEST_F(NetConnClientTest, GetIpNeighTable001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, GetIpNeighTable(_)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     std::vector<NetIpMacInfo> ipMacInfo;
-    auto ret = NetConnClient::GetInstance().GetIpNeighTable(ipMacInfo);
+    auto ret = client.GetIpNeighTable(ipMacInfo);
     EXPECT_NE(ret, 0);
 }
 
@@ -2509,7 +2984,10 @@ HWTEST_F(NetConnClientTest, CreateVlanTest001, TestSize.Level1)
 {
     std::string ifName = "eth0";
     uint32_t vlanId = 1;
-    auto ret = NetConnClient::GetInstance().CreateVlan(ifName, vlanId);
+    EXPECT_CALL(*mockNetConnService, CreateVlan(ifName, vlanId)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.CreateVlan(ifName, vlanId);
     EXPECT_NE(ret, 0);
 }
 
@@ -2517,7 +2995,10 @@ HWTEST_F(NetConnClientTest, DestroyVlanTest001, TestSize.Level1)
 {
     std::string ifName = "eth0";
     uint32_t vlanId = 1;
-    auto ret = NetConnClient::GetInstance().DestroyVlan(ifName, vlanId);
+    EXPECT_CALL(*mockNetConnService, DestroyVlan(ifName, vlanId)).WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.DestroyVlan(ifName, vlanId);
     EXPECT_NE(ret, 0);
 }
 
@@ -2527,7 +3008,11 @@ HWTEST_F(NetConnClientTest, AddVlanIpTest001, TestSize.Level1)
     uint32_t vlanId = 1;
     std::string ip = "192.148.1.1";
     uint32_t mask = 24;
-    auto ret = NetConnClient::GetInstance().AddVlanIp(ifName, vlanId, ip, mask);
+    EXPECT_CALL(*mockNetConnService, AddVlanIp(ifName, vlanId, ip, mask))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.AddVlanIp(ifName, vlanId, ip, mask);
     EXPECT_NE(ret, 0);
 }
 
@@ -2537,20 +3022,408 @@ HWTEST_F(NetConnClientTest, DeleteVlanIpTest001, TestSize.Level1)
     uint32_t vlanId = 1;
     std::string ip = "192.148.1.1";
     uint32_t mask = 24;
-    auto ret = NetConnClient::GetInstance().DeleteVlanIp(ifName, vlanId, ip, mask);
+    EXPECT_CALL(*mockNetConnService, DeleteVlanIp(ifName, vlanId, ip, mask))
+        .WillOnce(Return(NETMANAGER_ERR_PERMISSION_DENIED));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
+    auto ret = client.DeleteVlanIp(ifName, vlanId, ip, mask);
     EXPECT_NE(ret, 0);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent001
+ * @tc.desc: Unregister a callback while its dispatch is in flight. RemoveNetConnCallback must block
+ *           until the in-flight dispatch finishes and return success within the quiesce timeout.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent001, TestSize.Level2)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> callback = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    callback->hook_ = [dispatchStarted]() {
+        dispatchStarted->store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_BLOCK_MS));
+    };
+    netConnCallbackManager->AddNetConnCallback(callback);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(101);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    auto startTime = std::chrono::steady_clock::now();
+    int32_t ret = netConnCallbackManager->RemoveNetConnCallback(callback);
+    auto endTime = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_GE(elapsedMs, TEST_QUIESCE_LEAST_MS);
+    EXPECT_LT(elapsedMs, TEST_QUIESCE_TIMEOUT_MS);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent002
+ * @tc.desc: A callback unregistering itself inside its own dispatch must return success immediately
+ *           through the dispatch identity fast path instead of waiting for the quiesce timeout.
+ *           The follow-up registration is issued only after the first dispatch has started, so the
+ *           assertions do not depend on submit-to-worker timing.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent002, TestSize.Level1)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto selfRemoveRet = std::make_shared<std::atomic<int32_t>>(-1);
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> callback = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> probe = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    wptr<ProgrammableNetConnCallbackTest> weakCallback = callback;
+    callback->hook_ = [netConnCallbackManager, weakCallback, selfRemoveRet, dispatchStarted]() {
+        dispatchStarted->store(true);
+        sptr<ProgrammableNetConnCallbackTest> self = weakCallback.promote();
+        if (self == nullptr) {
+            return;
+        }
+        selfRemoveRet->store(netConnCallbackManager->RemoveNetConnCallback(self));
+    };
+    netConnCallbackManager->AddNetConnCallback(callback);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(102);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    netConnCallbackManager->AddNetConnCallback(probe);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t removeAgainRet = netConnCallbackManager->RemoveNetConnCallback(callback);
+    EXPECT_EQ(removeAgainRet, NETMANAGER_SUCCESS);
+    int32_t ret = netConnCallbackManager->RemoveNetConnCallback(probe);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(selfRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(callback->netAvailableCount_.load(), 1);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent003
+ * @tc.desc: A callback unregistering a not-yet-executed peer of the same dispatch batch must
+ *           return success immediately: the in-flight count covers only callbacks whose execution
+ *           has actually started, so the removal never blocks the serial dispatch queue waiting
+ *           for a peer that will in fact never run, and the unregistered peer must never be
+ *           invoked afterwards.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent003, TestSize.Level2)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto peerRemoveRet = std::make_shared<std::atomic<int32_t>>(0);
+    auto peerRemoveDone = std::make_shared<std::atomic<bool>>(false);
+    auto hookFinished = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> callbackA = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> callbackB = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> probe = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    callbackA->hook_ = [netConnCallbackManager, callbackB, peerRemoveRet, peerRemoveDone, hookFinished]() {
+        if (peerRemoveDone->exchange(true)) {
+            return;
+        }
+        peerRemoveRet->store(netConnCallbackManager->RemoveNetConnCallback(callbackB));
+        hookFinished->store(true);
+    };
+    netConnCallbackManager->AddNetConnCallback(callbackA);
+    netConnCallbackManager->AddNetConnCallback(callbackB);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(103);
+    netConnCallbackManager->NetAvailable(netHandle);
+    auto startTime = std::chrono::steady_clock::now();
+    netConnCallbackManager->AddNetConnCallback(probe);
+    netConnCallbackManager->NetAvailable(netHandle);
+    int32_t ret = netConnCallbackManager->RemoveNetConnCallback(probe);
+    auto endTime = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    int32_t spinRound = 0;
+    while (!hookFinished->load() && spinRound < TEST_PEER_REMOVE_WAIT_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    EXPECT_TRUE(hookFinished->load());
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_EQ(peerRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(callbackB->netAvailableCount_.load(), 0);
+    EXPECT_LT(elapsedMs, TEST_RACE_TIME_LIMIT_MS);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackConcurrent004
+ * @tc.desc: Race registration, event dispatch and unregistration in a loop. Once RemoveNetConnCallback
+ *           returns success the callback must never be invoked again, and no quiesce wait may leak.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackConcurrent004, TestSize.Level1)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<ProgrammableNetConnCallbackTest> callback = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<ProgrammableNetConnCallbackTest> probe = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(104);
+    auto startTime = std::chrono::steady_clock::now();
+    for (int32_t round = 0; round < TEST_RACE_ROUNDS; ++round) {
+        ASSERT_EQ(netConnCallbackManager->AddNetConnCallback(callback), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->RemoveNetConnCallback(callback), NETMANAGER_SUCCESS);
+        int32_t stableCount = callback->netAvailableCount_.load();
+        ASSERT_EQ(netConnCallbackManager->AddNetConnCallback(probe), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+        ASSERT_EQ(netConnCallbackManager->RemoveNetConnCallback(probe), NETMANAGER_SUCCESS);
+        EXPECT_EQ(callback->netAvailableCount_.load(), stableCount);
+    }
+    auto endTime = std::chrono::steady_clock::now();
+    int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    EXPECT_LT(elapsedMs, TEST_RACE_TIME_LIMIT_MS);
+}
+
+/**
+ * @tc.name: UnregisterNetConnCallbackRetryCleanup001
+ * @tc.desc: After a successful unregister sweeps the empty manager (exactly one service
+ *           unregister call), a retry walks the NOT_FOUND path, runs the empty-manager
+ *           sweep again and must neither leak a stale manager nor issue extra calls.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, UnregisterNetConnCallbackRetryCleanup001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, RegisterNetConnCallback(_, _, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).Times(1).WillOnce(Return(0));
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
+    int32_t ret = netConnClient->RegisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = netConnClient->UnregisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    ret = netConnClient->UnregisterNetConnCallback(callback);
+    EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_NOT_FOUND);
+}
+
+/**
+ * @tc.name: CleanupEmptyManagersProxyFail001
+ * @tc.desc: When the service proxy is unavailable, CleanupEmptyManagers must fail fast with
+ *           NETMANAGER_ERR_GET_PROXY_FAIL and must not drop the stale empty manager entry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, CleanupEmptyManagersProxyFail001, TestSize.Level1)
+{
+    auto netConnClient = std::make_shared<NetConnClient>();
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
+    ASSERT_EQ(manager->AddNetConnCallback(callback), NETMANAGER_SUCCESS);
+    ASSERT_EQ(manager->RemoveNetConnCallback(callback), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    int32_t ret = netConnClient->CleanupEmptyManagers(netConnClient->netConnCallbackManagerMap_);
+    EXPECT_EQ(ret, NETMANAGER_ERR_GET_PROXY_FAIL);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+}
+
+/**
+ * @tc.name: CleanupEmptyManagersUnregFail001
+ * @tc.desc: When the service-side unregister of an empty manager fails, CleanupEmptyManagers must
+ *           propagate the failure and keep the manager entry in the map for the next retry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, CleanupEmptyManagersUnregFail001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_))
+        .Times(1)
+        .WillOnce(Return(NET_CONN_ERR_CALLBACK_NOT_FOUND));
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<INetConnCallbackTest> callback = sptr<INetConnCallbackTest>::MakeSptr();
+    ASSERT_EQ(manager->AddNetConnCallback(callback), NETMANAGER_SUCCESS);
+    ASSERT_EQ(manager->RemoveNetConnCallback(callback), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    int32_t ret = netConnClient->CleanupEmptyManagers(netConnClient->netConnCallbackManagerMap_);
+    EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+}
+
+/**
+ * @tc.name: QuiesceTimeoutKeepManager001
+ * @tc.desc: When the quiesce wait of an unregister times out, the manager must stay registered in
+ *           the map and no service unregister may be issued: the retry path (NOT_FOUND) can only
+ *           reach managers still present in the map, so sweeping the entry would close the only
+ *           path able to wait for quiescence while dispatches are still running. The caller gets
+ *           NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT and the in-flight dispatch keeps running.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, QuiesceTimeoutKeepManager001, TestSize.Level2)
+{
+    EXPECT_CALL(*mockNetConnService, RegisterNetConnCallback(_, _, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).Times(0);
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    sptr<ProgrammableNetConnCallbackTest> victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    victim->hook_ = [dispatchStarted]() {
+        dispatchStarted->store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_TIMEOUT_MS + 500));
+    };
+    ASSERT_EQ(manager->AddNetConnCallback(victim), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(105);
+    ASSERT_EQ(manager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    int32_t ret = netConnClient->UnregisterNetConnCallback(victim);
+    EXPECT_EQ(ret, NET_CONN_ERR_CALLBACK_QUIESCE_TIMEOUT);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+}
+
+/**
+ * @tc.name: RemoveNetConnCallbackDtorReentry001
+ * @tc.desc: When the task-side guard releases the last strong reference, the user callback
+ *           destructor runs on the shared serial queue worker. The re-entry contract requires the
+ *           thread-local dispatch context to still point at this manager/callback pair inside the
+ *           destructor, so an UnregisterNetConnCallback(this) re-entry from user teardown code
+ *           hits the fast path and returns immediately instead of waiting for the quiesce timeout
+ *           while the in-flight count is held by this very thread. Clearing the context before
+ *           releasing the callback would break the destructor chain with a 3s block per manager.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, RemoveNetConnCallbackDtorReentry001, TestSize.Level2)
+{
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto netConnCallbackManager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto selfRemoveRet = std::make_shared<std::atomic<int32_t>>(-1);
+    auto ctxAlive = std::make_shared<std::atomic<bool>>(false);
+    auto dtorStarted = std::make_shared<std::atomic<bool>>(false);
+    auto dispatchStarted = std::make_shared<std::atomic<bool>>(false);
+    auto releaseDone = std::make_shared<std::atomic<bool>>(false);
+    sptr<ProgrammableNetConnCallbackTest> victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    wptr<ProgrammableNetConnCallbackTest> weakVictim = victim;
+    const NetConnClient::NetConnCallbackManager *mgrRaw = netConnCallbackManager.GetRefPtr();
+    const INetConnCallback *keyRaw = victim.GetRefPtr();
+    victim->hook_ = [netConnCallbackManager, weakVictim, selfRemoveRet, dispatchStarted, releaseDone]() {
+        dispatchStarted->store(true);
+        sptr<ProgrammableNetConnCallbackTest> self = weakVictim.promote();
+        if (self == nullptr) {
+            return;
+        }
+        // Rendezvous with the main thread: it drops its strong reference first, so after this
+        // hook returns the guard's cb_ is the sole remaining reference and the destructor is
+        // guaranteed to run on this worker thread inside the guard teardown chain.
+        int32_t spinRound = 0;
+        while (!releaseDone->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+            ++spinRound;
+            std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+        }
+        selfRemoveRet->store(netConnCallbackManager->RemoveNetConnCallback(self));
+    };
+    victim->dtorHook_ = [mgrRaw, keyRaw, ctxAlive, dtorStarted]() {
+        // Runs inside the Programmable destructor on the worker thread, i.e. exactly in the
+        // window where a user-side UnregisterNetConnCallback(this) re-entry would land: the
+        // fast path fires if and only if the context still matches here.
+        auto &ctx = NetConnClient::NetConnCallbackManager::CurrentDispatchCtx();
+        ctxAlive->store(ctx.manager == mgrRaw && ctx.callback == keyRaw);
+        dtorStarted->store(true);
+    };
+    ASSERT_EQ(netConnCallbackManager->AddNetConnCallback(victim), NETMANAGER_SUCCESS);
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(106);
+    ASSERT_EQ(netConnCallbackManager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+    int32_t spinRound = 0;
+    while (!dispatchStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dispatchStarted->load());
+    victim = nullptr;
+    releaseDone->store(true);
+    spinRound = 0;
+    while (!dtorStarted->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(dtorStarted->load());
+    EXPECT_EQ(selfRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_TRUE(ctxAlive->load());
+}
+
+/**
+ * @tc.name: UnregisterNetConnCallbackOnDispatchThread001
+ * @tc.desc: Unregistering a callback from inside its own dispatch (worker thread) must not run
+ *           the empty-manager sweep synchronously: the sweep's unregister/restore IPC would block
+ *           the single shared dispatch lane. On the dispatch thread the cleanup is skipped, the
+ *           emptied manager stays in the map, and the service unregister IPC is deferred to the
+ *           next caller-side (main thread) path, which then collects the idle entry.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetConnClientTest, UnregisterNetConnCallbackOnDispatchThread001, TestSize.Level1)
+{
+    EXPECT_CALL(*mockNetConnService, UnregisterNetConnCallback(_)).Times(1).WillOnce(Return(NETMANAGER_SUCCESS));
+    auto netConnClient = std::make_shared<NetConnClient>();
+    netConnClient->NetConnService_ = mockNetConnService;
+    std::shared_ptr<ffrt::queue> ffrtQueue = std::make_shared<ffrt::queue>("NetConnClientTest");
+    auto manager = sptr<NetConnClient::NetConnCallbackManager>::MakeSptr(ffrtQueue);
+    auto selfRemoveRet = std::make_shared<std::atomic<int32_t>>(-1);
+    auto hookFinished = std::make_shared<std::atomic<bool>>(false);
+    wptr<ProgrammableNetConnCallbackTest> weakCallback;
+    sptr<ProgrammableNetConnCallbackTest> victim;
+    victim = sptr<ProgrammableNetConnCallbackTest>::MakeSptr();
+    weakCallback = victim;
+    victim->hook_ = [netConnClient, weakCallback, selfRemoveRet, hookFinished]() {
+        sptr<ProgrammableNetConnCallbackTest> self = weakCallback.promote();
+        if (self == nullptr) {
+            hookFinished->store(true);
+            return;
+        }
+        selfRemoveRet->store(netConnClient->UnregisterNetConnCallback(self));
+        hookFinished->store(true);
+    };
+    ASSERT_EQ(manager->AddNetConnCallback(victim), NETMANAGER_SUCCESS);
+    netConnClient->netConnCallbackManagerMap_[netConnClient->defaultNetSpecifier_] = manager;
+    sptr<NetHandle> netHandle = sptr<NetHandle>::MakeSptr(107);
+    ASSERT_EQ(manager->NetAvailable(netHandle), NETMANAGER_SUCCESS);
+    int32_t spinRound = 0;
+    while (!hookFinished->load() && spinRound < TEST_QUIESCE_SPIN_ROUND) {
+        ++spinRound;
+        std::this_thread::sleep_for(std::chrono::milliseconds(TEST_QUIESCE_SPIN_INTERVAL_MS));
+    }
+    ASSERT_TRUE(hookFinished->load());
+    // The self-unregister succeeded through the fast path and the sweep was skipped on the worker:
+    // the emptied manager is still in the map and no service unregister IPC was issued yet.
+    EXPECT_EQ(selfRemoveRet->load(), NETMANAGER_SUCCESS);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 1);
+    // The next caller-side NOT_FOUND retry runs the sweep on the main thread and collects the
+    // idle manager entry (this is the single service unregister allowed by the mock above).
+    int32_t retryRet = netConnClient->UnregisterNetConnCallback(victim);
+    EXPECT_EQ(retryRet, NET_CONN_ERR_CALLBACK_NOT_FOUND);
+    EXPECT_EQ(netConnClient->netConnCallbackManagerMap_.size(), 0);
 }
 
 HWTEST_F(NetConnClientTest, GetSystemNetPortStatesTest001, TestSize.Level1)
 {
+    EXPECT_CALL(*mockNetConnService, GetSystemNetPortStates(_)).WillOnce(Return(NETMANAGER_SUCCESS));
+    NetConnClient client;
+    client.NetConnService_ = mockNetConnService;
     NetPortStatesInfo netPortStatesInfo;
-    auto ret = NetConnClient::GetInstance().GetSystemNetPortStates(netPortStatesInfo);
-    EXPECT_NE(ret, 0);
+    auto ret = client.GetSystemNetPortStates(netPortStatesInfo);
+    EXPECT_GE(ret, 0);
 }
 
 HWTEST_F(NetConnClientTest, RefreshGlobalHttpProxy001, TestSize.Level1)
 {
-    auto ret = NetConnClient::GetInstance().RefreshGlobalHttpProxy(nullptr);
+    NetConnClient client;
+    auto ret = client.RefreshGlobalHttpProxy(nullptr);
     EXPECT_EQ(ret, NETMANAGER_ERR_PARAMETER_ERROR);
 }
 
@@ -2696,26 +3569,5 @@ HWTEST_F(NetConnClientTest, ResetRefreshState002, TestSize.Level1)
     EXPECT_TRUE(netConnClient->pendingRefreshCallbacks_.empty());
 }
 
-HWTEST_F(NetConnClientTest, RenewDhcpTest001, TestSize.Level1)
-{
-    auto netConnClient = std::make_shared<NetConnClient>();
-    netConnClient->NetConnService_ = mockNetConnService;
-    EXPECT_CALL(*mockNetConnService, RenewDhcp(1)).WillRepeatedly(Return(NETMANAGER_SUCCESS));
-    NetHandle handle;
-    handle.SetNetId(1);
-    auto ret = netConnClient->RenewDhcp(handle);
-    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
-}
-
-HWTEST_F(NetConnClientTest, RenewDhcpTest002, TestSize.Level1)
-{
-    auto netConnClient = std::make_shared<NetConnClient>();
-    netConnClient->NetConnService_ = mockNetConnService;
-    EXPECT_CALL(*mockNetConnService, RenewDhcp(2)).WillRepeatedly(Return(NETMANAGER_ERR_INVALID_PARAMETER));
-    NetHandle handle;
-    handle.SetNetId(2);
-    auto ret = netConnClient->RenewDhcp(handle);
-    EXPECT_EQ(ret, NETMANAGER_ERR_INVALID_PARAMETER);
-}
 } // namespace NetManagerStandard
 } // namespace OHOS

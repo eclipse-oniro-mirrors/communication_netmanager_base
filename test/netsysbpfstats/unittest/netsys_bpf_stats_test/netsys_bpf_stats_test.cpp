@@ -34,6 +34,7 @@
 #include "bpf_stats.h"
 
 #include "net_stats_constants.h"
+#include "net_all_capabilities.h"
 #include "common_test_env_check.h"
 
 namespace OHOS {
@@ -52,6 +53,10 @@ static constexpr const char *TEST_IFACE_NAME_LO = "lo";
 static constexpr const char *TEST_IFACE_NAME_DUMMY0 = "dummy0";
 static constexpr const char *BFP_NAME_NETSYS_PATH = "/system/etc/bpf/netsys.o";
 static constexpr const char *TEST_BFP_NAME_NETSYS_PATH = "/data/netsys.o";
+static constexpr const char *TEST_IFACE_NAME_RMNET0 = "rmnet0";
+static constexpr const char *TEST_IFACE_NAME_RMNET1 = "rmnet1";
+static constexpr const char *TEST_IFACE_NAME_RMNET2 = "rmnet2";
+static constexpr const char *TEST_IFACE_NAME_RMNET3 = "rmnet3";
 
 using namespace testing::ext;
 
@@ -633,6 +638,129 @@ HWTEST_F(NetsysBpfStatsTest, DeleteIncreaseTrafficMapTest001, TestSize.Level1)
     std::unique_ptr<NetsysBpfStats> bpfStats = std::make_unique<NetsysBpfStats>();
 
     EXPECT_EQ(bpfStats->DeleteIncreaseTrafficMap(10), -1);
+}
+
+HWTEST_F(NetsysBpfStatsTest, GetUidStatsByBearTypeTest001, TestSize.Level1)
+{
+    std::unique_ptr<NetsysBpfStats> bpfStats = std::make_unique<NetsysBpfStats>();
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_RX_BYTES, TEST_UID1);
+    // 预置返回键保证 JS 契约：无论 BPF map 是否可访问，蜂窝/Wi-Fi 两键恒存在
+    EXPECT_EQ(stats.count(NetBearType::BEARER_CELLULAR), 1u);
+    EXPECT_EQ(stats.count(NetBearType::BEARER_WIFI), 1u);
+    if (ret != NETSYS_SUCCESS) {
+        // 单测环境(非 root/无 pinned map) map 打开失败走无效分支
+        EXPECT_EQ(ret, NetStatsResultCode::STATS_ERR_INVALID_GET_BPF_MAP);
+    }
+
+    bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_RX_PACKETS, TEST_UID1);
+    bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_TX_BYTES, TEST_UID1);
+    bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_TX_PACKETS, TEST_UID1);
+    EXPECT_EQ(stats.count(NetBearType::BEARER_CELLULAR), 1u);
+    EXPECT_EQ(stats.count(NetBearType::BEARER_WIFI), 1u);
+}
+
+HWTEST_F(NetsysBpfStatsTest, LoadAndGetUidStatsByBearType, TestSize.Level1)
+{
+    if (!TestEnvCheck::IsRoot() || !TestEnvCheck::FileExists(APP_UID_IF_STATS_MAP_PATH)) {
+        GTEST_SKIP() << "uid stats by bear type test requires root and the pinned netsys BPF maps";
+    }
+    stats_key key = {};
+    key.uId = TEST_UID1;
+    key.ifIndex = if_nametoindex(TEST_IFACE_NAME_WLAN0);
+    ASSERT_NE(key.ifIndex, 0U);
+    char ifname[IFNAMSIZ] = {0};
+    ASSERT_NE(if_indextoname(key.ifIndex, ifname), nullptr);
+    ASSERT_STREQ(ifname, TEST_IFACE_NAME_WLAN0);
+
+    BpfMapper<stats_key, stats_value> uidIfaceStatsMap(APP_UID_IF_STATS_MAP_PATH, BPF_ANY);
+    EXPECT_TRUE(uidIfaceStatsMap.IsValid());
+    stats_value value = {};
+    value.rxBytes = TEST_BYTES0;
+    value.txBytes = TEST_BYTES0;
+    value.rxPackets = 1;
+    value.txPackets = 1;
+    // 无效 ifIndex：读侧 if_indextoname 失败后 continue，不参与统计
+    stats_key invalidKey = key;
+    invalidKey.ifIndex = 0;
+    EXPECT_EQ(uidIfaceStatsMap.Write(invalidKey, value, BPF_ANY), NETSYS_SUCCESS);
+    // 其他 uid 的键：验证按 uid 过滤
+    stats_key otherUidKey = key;
+    otherUidKey.uId = TEST_UID1 + 1;
+    EXPECT_EQ(uidIfaceStatsMap.Write(otherUidKey, value, BPF_ANY), NETSYS_SUCCESS);
+    EXPECT_EQ(uidIfaceStatsMap.Write(key, value, BPF_ANY), NETSYS_SUCCESS);
+
+    std::unique_ptr<NetsysBpfStats> bpfStats = std::make_unique<NetsysBpfStats>();
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t ret = bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_RX_BYTES, TEST_UID1);
+    EXPECT_EQ(ret, NETSYS_SUCCESS);
+    EXPECT_GE(stats[NetBearType::BEARER_WIFI], TEST_BYTES0);
+
+    // 非法 StatsType：读到匹配键后由 GetNumberFromStatsValue 提前返回 STATS_ERR_READ_BPF_FAIL
+    ret = bpfStats->GetUidStatsByBearType(stats, static_cast<StatsType>(1000), TEST_UID1);
+    EXPECT_EQ(ret, NetManagerStandard::NetStatsResultCode::STATS_ERR_READ_BPF_FAIL);
+
+    EXPECT_EQ(uidIfaceStatsMap.Delete(key), NETSYS_SUCCESS);
+    EXPECT_EQ(uidIfaceStatsMap.Delete(invalidKey), NETSYS_SUCCESS);
+    EXPECT_EQ(uidIfaceStatsMap.Delete(otherUidKey), NETSYS_SUCCESS);
+}
+// 蜂窝 iface 键累加分支 + 非蜂窝非 Wi-Fi iface（lo）不累加分支
+HWTEST_F(NetsysBpfStatsTest, LoadAndGetUidStatsByBearTypeCellular, TestSize.Level1)
+{
+    if (!TestEnvCheck::IsRoot() || !TestEnvCheck::FileExists(APP_UID_IF_STATS_MAP_PATH)) {
+        GTEST_SKIP() << "cellular bear type stats test requires root and the pinned netsys BPF maps";
+    }
+
+    std::unique_ptr<NetsysBpfStats> bpfStats = std::make_unique<NetsysBpfStats>();
+    std::unordered_map<uint32_t, uint64_t> stats;
+    // 基线读取，容忍历史遗留键
+    ASSERT_EQ(bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_RX_BYTES, TEST_UID1), NETSYS_SUCCESS);
+    uint64_t cellularBefore = stats[NetBearType::BEARER_CELLULAR];
+    uint64_t wifiBefore = stats[NetBearType::BEARER_WIFI];
+
+    BpfMapper<stats_key, stats_value> uidIfaceStatsMap(APP_UID_IF_STATS_MAP_PATH, BPF_ANY);
+    ASSERT_TRUE(uidIfaceStatsMap.IsValid());
+    stats_value value = {};
+    value.rxBytes = TEST_BYTES0;
+    value.txBytes = TEST_BYTES0;
+    value.rxPackets = 1;
+    value.txPackets = 1;
+
+    // lo 恒存在：覆盖既非蜂窝也非 Wi-Fi 的不累加分支
+    stats_key loKey = {};
+    loKey.uId = TEST_UID1;
+    loKey.ifIndex = if_nametoindex(TEST_IFACE_NAME_LO);
+    ASSERT_NE(loKey.ifIndex, 0U);
+    EXPECT_EQ(uidIfaceStatsMap.Write(loKey, value, BPF_ANY), NETSYS_SUCCESS);
+
+    // rmnet0~rmnet3 取首个存在者：覆盖蜂窝累加分支
+    stats_key cellKey = loKey;
+    bool hasCellularIface = false;
+    for (const char *name : {TEST_IFACE_NAME_RMNET0, TEST_IFACE_NAME_RMNET1, TEST_IFACE_NAME_RMNET2,
+                             TEST_IFACE_NAME_RMNET3}) {
+        if (if_nametoindex(name) == 0) {
+            continue;
+        }
+        cellKey.ifIndex = if_nametoindex(name);
+        hasCellularIface = true;
+        break;
+    }
+    if (hasCellularIface) {
+        EXPECT_EQ(uidIfaceStatsMap.Write(cellKey, value, BPF_ANY), NETSYS_SUCCESS);
+    }
+
+    int32_t ret = bpfStats->GetUidStatsByBearType(stats, StatsType::STATS_TYPE_RX_BYTES, TEST_UID1);
+    EXPECT_EQ(ret, NETSYS_SUCCESS);
+    if (hasCellularIface) {
+        EXPECT_EQ(stats[NetBearType::BEARER_CELLULAR], cellularBefore + TEST_BYTES0);
+    }
+    // lo 键不落入任何承载数：Wi-Fi 保持基线
+    EXPECT_EQ(stats[NetBearType::BEARER_WIFI], wifiBefore);
+
+    EXPECT_EQ(uidIfaceStatsMap.Delete(loKey), NETSYS_SUCCESS);
+    if (hasCellularIface) {
+        EXPECT_EQ(uidIfaceStatsMap.Delete(cellKey), NETSYS_SUCCESS);
+    }
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

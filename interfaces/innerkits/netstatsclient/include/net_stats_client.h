@@ -18,6 +18,7 @@
 
 #include <string>
 #include <shared_mutex>
+#include <unordered_map>
 
 #include "parcel.h"
 #include "singleton.h"
@@ -146,6 +147,28 @@ public:
      * @systemapi Hide this for inner system use.
      */
     int32_t GetUidTxBytes(uint64_t &stats, uint32_t uid);
+
+    /**
+     * Get the received traffic for the specified UID of application by bearer type
+     *
+     * @param uid The specified UID of application.
+     * @param statsByBearType Traffic (bytes) indexed by bearer type
+     * @return Returns 0 success. Otherwise fail.
+     * @permission ohos.permission.CONNECTIVITY_INTERNAL
+     * @systemapi Hide this for inner system use.
+     */
+    int32_t GetUidRxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType);
+
+    /**
+     * Get the send traffic for the specified UID of application by bearer type
+     *
+     * @param uid The specified UID of application.
+     * @param statsByBearType Traffic (bytes) indexed by bearer type
+     * @return Returns 0 success. Otherwise fail.
+     * @permission ohos.permission.CONNECTIVITY_INTERNAL
+     * @systemapi Hide this for inner system use.
+     */
+    int32_t GetUidTxBytesByBearType(uint32_t uid, std::unordered_map<uint32_t, uint64_t> &statsByBearType);
 
     /**
      * Get traffic details for all network cards

@@ -16,7 +16,12 @@
 #ifndef NETMANAGER_CONSTANTS_H
 #define NETMANAGER_CONSTANTS_H
 
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <stdint.h>
+#include <string>
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -24,6 +29,63 @@ constexpr int NETMANAGER_ERROR = -1;
 constexpr int NETSYS_SUCCESS = 0;
 constexpr const char* CREATE_TABLE_IF_NOT_EXISTS = "CREATE TABLE IF NOT EXISTS ";
 constexpr int32_t DEFAULT_GATEWAY_MASK_MAX_LENGTH = 24;
+
+// Network watermark protocol values shared by the base bpf program, the netsysnative service, the
+// ext firewall service and the NAPI layer: NETWORK_WATER_MARK_MIN..NETWORK_WATER_MARK_MAX select the
+// tag carried in the TCP reserved bits, NETWORK_WATER_MARK_DISABLED turns the watermark off.
+// Never redefine these values locally, reference this header instead.
+constexpr int32_t NETWORK_WATER_MARK_MIN = 0;
+constexpr int32_t NETWORK_WATER_MARK_MAX = 7;
+constexpr int32_t NETWORK_WATER_MARK_DISABLED = 8;
+
+enum {
+    PRIVATE_DNS_MODE_OFF = 1,
+    PRIVATE_DNS_MODE_AUTO = 2,
+    PRIVATE_DNS_MODE_STRICT = 3,
+};
+
+constexpr size_t PRIVATE_DNS_MAX_HOST_NAME_LEN = 253;
+constexpr size_t PRIVATE_DNS_MAX_HOST_NAME_LABEL_LEN = 63;
+
+inline bool IsValidHostNameChar(char c)
+{
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ':';
+}
+
+inline size_t FindHostNameLabelEnd(const std::string &hostName, size_t start)
+{
+    size_t end = hostName.find('.', start);
+    return (end == std::string::npos) ? hostName.size() : end;
+}
+
+inline bool IsValidHostNameLabel(const std::string &label)
+{
+    if (label.empty() || label.size() > PRIVATE_DNS_MAX_HOST_NAME_LABEL_LEN) {
+        return false;
+    }
+    return std::all_of(label.begin(), label.end(), IsValidHostNameChar);
+}
+
+inline bool IsValidHostNameBody(const std::string &hostName)
+{
+    size_t start = 0;
+    while (start <= hostName.size()) {
+        size_t end = FindHostNameLabelEnd(hostName, start);
+        if (!IsValidHostNameLabel(hostName.substr(start, end - start))) {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
+inline bool IsValidPrivateDnsHostName(const std::string &hostName)
+{
+    if (hostName.empty() || hostName.size() > PRIVATE_DNS_MAX_HOST_NAME_LEN) {
+        return false;
+    }
+    return IsValidHostNameBody(hostName);
+}
 
 enum {
     NETMANAGER_COMMON = 0x00,
@@ -63,6 +125,12 @@ enum {
     NETMANAGER_ERR_INCORRECT_USAGE = 2100301,
     NETMANAGER_ERR_UNSUPPORTED_IFNAME = 2100400,
     NETMANAGER_ERR_ADDR_NOT_FOUND = 2100401,
+    NETMANAGER_ERR_INTERFACE_ADMIN_DOWN = 2100402,
+    NETMANAGER_ERR_INVALID_INTERFACE = 2100403,
+    NETMANAGER_ERR_TPROXY_SOCKET_CREATE = 2100500,
+    NETMANAGER_ERR_TPROXY_PORT_BIND = 2100501,
+    NETMANAGER_ERR_TPROXY_RESOURCE_EXHAUSTED = 2100502,
+    NETMANAGER_ERR_TPROXY_FD_TRANSFER = 2100503,
 };
 
 enum {

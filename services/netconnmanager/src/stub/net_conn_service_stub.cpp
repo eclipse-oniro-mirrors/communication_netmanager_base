@@ -15,6 +15,7 @@
 
 #include "net_conn_service_stub.h"
 #include "ipc_skeleton.h"
+#include "netsys_controller.h"
 #include "net_conn_constants.h"
 #include "net_conn_types.h"
 #include "net_manager_constants.h"
@@ -221,6 +222,17 @@ void NetConnServiceStub::InitQueryFuncToInterfaceMap()
         &NetConnServiceStub::OnUnregisterHttpProxyCallback, {Permission::GET_NETWORK_INFO}};
     memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_NET_ID_BY_IDENTIFIER)] = {
         &NetConnServiceStub::OnGetNetIdByIdentifier, {Permission::GET_NETWORK_INFO}};
+    InitAdminInternalFuncToInterfaceMap();
+    memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_SLOT_TYPE)] = {
+        &NetConnServiceStub::OnGetSlotType, {Permission::GET_NETWORK_INFO}};
+    memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_SYSTEM_NET_PORT_STATES)] = {
+        &NetConnServiceStub::OnGetSystemNetPortStates, {Permission::GET_IP_MAC_INFO}};
+    InitProxyFuncToInterfaceMap();
+}
+
+void NetConnServiceStub::InitAdminInternalFuncToInterfaceMap()
+{
+    // Admin/internal interface commands guarded by CONNECTIVITY_INTERNAL permission.
     memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_INTERFACE_CONFIGURATION)] = {
         &NetConnServiceStub::OnGetNetInterfaceConfiguration, {Permission::CONNECTIVITY_INTERNAL}};
     memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_SET_INTERFACE_IP_ADDRESS)] = {
@@ -229,13 +241,10 @@ void NetConnServiceStub::InitQueryFuncToInterfaceMap()
         &NetConnServiceStub::OnSetInterfaceUp, {Permission::CONNECTIVITY_INTERNAL}};
     memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_SET_INTERFACE_DOWN)] = {
         &NetConnServiceStub::OnSetInterfaceDown, {Permission::CONNECTIVITY_INTERNAL}};
+    memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_ALL_INTERFACE_STATUS)] = {
+        &NetConnServiceStub::OnGetAllInterfaceStatus, {Permission::CONNECTIVITY_INTERNAL}};
     memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_REGISTER_SLOT_TYPE)] = {
         &NetConnServiceStub::OnRegisterSlotType, {Permission::CONNECTIVITY_INTERNAL}};
-    memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_SLOT_TYPE)] = {
-        &NetConnServiceStub::OnGetSlotType, {Permission::GET_NETWORK_INFO}};
-    memberFuncMap_[static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_SYSTEM_NET_PORT_STATES)] = {
-        &NetConnServiceStub::OnGetSystemNetPortStates, {Permission::GET_IP_MAC_INFO}};
-    InitProxyFuncToInterfaceMap();
 }
 
 void NetConnServiceStub::InitQueryFuncToInterfaceMapExt()
@@ -1672,6 +1681,11 @@ int32_t NetConnServiceStub::OnSetNetInterfaceIpAddress(MessageParcel &data, Mess
     return NETMANAGER_SUCCESS;
 }
 
+int32_t NetConnServiceStub::ForceSetInterfaceUp(const std::string &iface)
+{
+    return NetsysController::GetInstance().ForceSetUp(iface);
+}
+
 int32_t NetConnServiceStub::OnSetInterfaceUp(MessageParcel &data, MessageParcel &reply)
 {
     std::string iface;
@@ -1679,7 +1693,14 @@ int32_t NetConnServiceStub::OnSetInterfaceUp(MessageParcel &data, MessageParcel 
         return NETMANAGER_ERR_READ_DATA_FAIL;
     }
 
-    int32_t ret = SetInterfaceUp(iface);
+    const bool isEdm = NetManagerPermission::CheckPermission(Permission::MANAGE_EDM_POLICY);
+    int32_t ret = isEdm ? ForceSetInterfaceUp(iface) : SetInterfaceUp(iface);
+    if (isEdm && ret == NETMANAGER_SUCCESS) {
+        int32_t clearRet = NetsysController::GetInstance().ClearAdminDown(iface);
+        if (clearRet != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("ClearAdminDown failed: iface[%{public}s], ret[%{public}d]", iface.c_str(), clearRet);
+        }
+    }
     if (!reply.WriteInt32(ret)) {
         return NETMANAGER_ERR_WRITE_REPLY_FAIL;
     }
@@ -1694,11 +1715,39 @@ int32_t NetConnServiceStub::OnSetInterfaceDown(MessageParcel &data, MessageParce
         return NETMANAGER_ERR_READ_DATA_FAIL;
     }
 
+    const bool isEdm = NetManagerPermission::CheckPermission(Permission::MANAGE_EDM_POLICY);
     int32_t ret = SetInterfaceDown(iface);
+    if (isEdm && ret == NETMANAGER_SUCCESS) {
+        int32_t markRet = NetsysController::GetInstance().MarkAdminDown(iface);
+        if (markRet != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_E("MarkAdminDown failed: iface[%{public}s], ret[%{public}d]", iface.c_str(), markRet);
+        }
+    }
     if (!reply.WriteInt32(ret)) {
         return NETMANAGER_ERR_WRITE_REPLY_FAIL;
     }
 
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetConnServiceStub::OnGetAllInterfaceStatus(MessageParcel &data, MessageParcel &reply)
+{
+    std::vector<InterfaceAdminStatus> statusList;
+    int32_t ret = GetAllInterfaceStatus(statusList);
+    if (!reply.WriteInt32(ret)) {
+        return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+    }
+    if (ret == NETMANAGER_SUCCESS) {
+        if (!reply.WriteInt32(static_cast<int32_t>(statusList.size()))) {
+            return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+        }
+        for (const auto &status : statusList) {
+            if (!reply.WriteString(status.ifName) || !reply.WriteBool(status.linkUp) ||
+                !reply.WriteBool(status.adminDown)) {
+                return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+            }
+        }
+    }
     return NETMANAGER_SUCCESS;
 }
 

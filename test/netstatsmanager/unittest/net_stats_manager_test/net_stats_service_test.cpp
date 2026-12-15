@@ -15,9 +15,11 @@
 
 #include <ctime>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <ipc_skeleton.h>
 
 #ifdef GTEST_API_
 #define private public
@@ -30,6 +32,7 @@
 #include "net_stats_constants.h"
 #include "net_stats_database_defines.h"
 #include "net_stats_service.h"
+#include "netmanager_base_test_security.h"
 #include "system_ability_definition.h"
 
 namespace OHOS {
@@ -234,6 +237,102 @@ HWTEST_F(NetStatsServiceTest, GetUidTxBytesTest001, TestSize.Level1)
     int32_t ret = NetStatsService::GetInstance()->GetUidTxBytes(stats, TEST_UID);
     EXPECT_GE(stats, static_cast<uint64_t>(0));
     DTEST_LOG << "Ret" << ret << std::endl;
+}
+
+/**
+ * @tc.name: GetUidRxBytesByBearTypeTest001
+ * @tc.desc: Test NetStatsService GetUidRxBytesByBearType, self-uid query skips the permission gate.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetStatsServiceTest, GetUidRxBytesByBearTypeTest001, TestSize.Level1)
+{
+    NetManagerBaseNoPermissionToken token;
+    uint32_t selfUid = static_cast<uint32_t>(IPCSkeleton::GetCallingUid());
+    std::unordered_map<uint32_t, uint64_t> statsByBearType;
+    int32_t ret = NetStatsService::GetInstance()->GetUidRxBytesByBearType(selfUid, statsByBearType);
+    EXPECT_NE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+}
+
+/**
+ * @tc.name: GetUidRxBytesByBearTypeTest002
+ * @tc.desc: Test NetStatsService GetUidRxBytesByBearType, other-uid query is denied without permission.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetStatsServiceTest, GetUidRxBytesByBearTypeTest002, TestSize.Level1)
+{
+    NetManagerBaseNoPermissionToken token;
+    std::unordered_map<uint32_t, uint64_t> statsByBearType;
+    statsByBearType[0] = static_cast<uint64_t>(TEST_UID);
+    int32_t ret = NetStatsService::GetInstance()->GetUidRxBytesByBearType(TEST_UID, statsByBearType);
+    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(statsByBearType.size(), 1u);
+    EXPECT_EQ(statsByBearType[0], static_cast<uint64_t>(TEST_UID));
+}
+
+/**
+ * @tc.name: GetUidRxBytesByBearTypeTest003
+ * @tc.desc: Test NetStatsService GetUidRxBytesByBearType, other-uid query passes the gate with permission.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetStatsServiceTest, GetUidRxBytesByBearTypeTest003, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    std::unordered_map<uint32_t, uint64_t> statsByBearType;
+    int32_t ret = NetStatsService::GetInstance()->GetUidRxBytesByBearType(TEST_UID, statsByBearType);
+    EXPECT_NE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    if (ret == NETMANAGER_SUCCESS) {
+        EXPECT_EQ(statsByBearType.size(), 2u);
+        EXPECT_NE(statsByBearType.count(BEARER_CELLULAR), 0u);
+        EXPECT_NE(statsByBearType.count(BEARER_WIFI), 0u);
+    }
+}
+
+/**
+ * @tc.name: GetUidTxBytesByBearTypeTest001
+ * @tc.desc: Test NetStatsService GetUidTxBytesByBearType, self-uid query skips the permission gate.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetStatsServiceTest, GetUidTxBytesByBearTypeTest001, TestSize.Level1)
+{
+    NetManagerBaseNoPermissionToken token;
+    uint32_t selfUid = static_cast<uint32_t>(IPCSkeleton::GetCallingUid());
+    std::unordered_map<uint32_t, uint64_t> statsByBearType;
+    int32_t ret = NetStatsService::GetInstance()->GetUidTxBytesByBearType(selfUid, statsByBearType);
+    EXPECT_NE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+}
+
+/**
+ * @tc.name: GetUidTxBytesByBearTypeTest002
+ * @tc.desc: Test NetStatsService GetUidTxBytesByBearType, other-uid query is denied without permission.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetStatsServiceTest, GetUidTxBytesByBearTypeTest002, TestSize.Level1)
+{
+    NetManagerBaseNoPermissionToken token;
+    std::unordered_map<uint32_t, uint64_t> statsByBearType;
+    statsByBearType[0] = static_cast<uint64_t>(TEST_UID);
+    int32_t ret = NetStatsService::GetInstance()->GetUidTxBytesByBearType(TEST_UID, statsByBearType);
+    EXPECT_EQ(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(statsByBearType.size(), 1u);
+    EXPECT_EQ(statsByBearType[0], static_cast<uint64_t>(TEST_UID));
+}
+
+/**
+ * @tc.name: GetUidTxBytesByBearTypeTest003
+ * @tc.desc: Test NetStatsService GetUidTxBytesByBearType, other-uid query passes the gate with permission.
+ * @tc.type: FUNC
+ */
+HWTEST_F(NetStatsServiceTest, GetUidTxBytesByBearTypeTest003, TestSize.Level1)
+{
+    NetManagerBaseAccessToken token;
+    std::unordered_map<uint32_t, uint64_t> statsByBearType;
+    int32_t ret = NetStatsService::GetInstance()->GetUidTxBytesByBearType(TEST_UID, statsByBearType);
+    EXPECT_NE(ret, NETMANAGER_ERR_PERMISSION_DENIED);
+    if (ret == NETMANAGER_SUCCESS) {
+        EXPECT_EQ(statsByBearType.size(), 2u);
+        EXPECT_NE(statsByBearType.count(BEARER_CELLULAR), 0u);
+        EXPECT_NE(statsByBearType.count(BEARER_WIFI), 0u);
+    }
 }
 
 /**

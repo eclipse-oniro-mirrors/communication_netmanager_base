@@ -102,6 +102,7 @@ int32_t ReadPresetDomainsFromParcel(MessageParcel &data, std::map<uint32_t, std:
 NetsysNativeServiceStub::NetsysNativeServiceStub()
 {
     InitNetInfoOpToInterfaceMap();
+    InitStatsQueryOpToInterfaceMap();
     InitBandwidthOpToInterfaceMap();
     InitBandwidthOpToInterfaceMapExt();
     InitFirewallOpToInterfaceMap();
@@ -115,6 +116,7 @@ NetsysNativeServiceStub::NetsysNativeServiceStub()
     InitNetVirnicInterfaceMap();
     InitNetStatsInterfaceMap();
     InitStaticIpv6ToInterfaceMap();
+    InitTproxyInterfaceMap();
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     InitNfQueueInterfaceMap();
 #endif
@@ -133,6 +135,8 @@ void NetsysNativeServiceStub::InitNetInfoOpToInterfaceMap()
 {
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_RESOLVER_CONFIG)] =
         &NetsysNativeServiceStub::CmdSetResolverConfig;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_PRIVATE_DNS_CONFIG)] =
+        &NetsysNativeServiceStub::CmdSetPrivateDnsConfig;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_RESOLVER_CONFIG)] =
         &NetsysNativeServiceStub::CmdGetResolverConfig;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_CREATE_NETWORK_CACHE)] =
@@ -201,7 +205,7 @@ void NetsysNativeServiceStub::InitNetInfoOpToInterfaceMap()
         &NetsysNativeServiceStub::CmdSetPresetDomains;
 }
 
-void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
+void NetsysNativeServiceStub::InitStatsQueryOpToInterfaceMap()
 {
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_SHARING_NETWORK_TRAFFIC)] =
         &NetsysNativeServiceStub::CmdGetNetworkSharingTraffic;
@@ -211,6 +215,8 @@ void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
         &NetsysNativeServiceStub::CmdGetTotalStats;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_UID_STATS)] =
         &NetsysNativeServiceStub::CmdGetUidStats;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_UID_STATS_BY_BEAR_TYPE)] =
+        &NetsysNativeServiceStub::CmdGetUidStatsByBearType;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_IFACE_STATS)] =
         &NetsysNativeServiceStub::CmdGetIfaceStats;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_ALL_SIM_STATS_INFO)] =
@@ -223,6 +229,10 @@ void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
         &NetsysNativeServiceStub::CmdDeleteStatsInfo;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_COOKIE_STATS)] =
         &NetsysNativeServiceStub::CmdGetCookieStats;
+}
+
+void NetsysNativeServiceStub::InitBandwidthOpToInterfaceMap()
+{
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_NETWORK_CREATE_VIRTUAL)] =
         &NetsysNativeServiceStub::CmdNetworkCreateVirtual;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_NETWORK_ADD_UIDS)] =
@@ -471,6 +481,8 @@ void NetsysNativeServiceStub::InitNetStatsInterfaceMap()
         &NetsysNativeServiceStub::CmdGetIpNeighTable;
     opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_GET_SYSTEM_NET_PORT_STATES)] =
         &NetsysNativeServiceStub::CmdGetSystemNetPortStates;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_SET_NETWORK_WATER_MARK)] =
+        &NetsysNativeServiceStub::CmdSetNetworkWaterMark;
 }
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
@@ -498,6 +510,16 @@ void NetsysNativeServiceStub::InitNfQueueInterfaceMap()
         &NetsysNativeServiceStub::CmdNfqPktVerdictMark;
 }
 #endif
+
+void NetsysNativeServiceStub::InitTproxyInterfaceMap()
+{
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_OPEN)] =
+        &NetsysNativeServiceStub::CmdTproxySocketOpen;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE)] =
+        &NetsysNativeServiceStub::CmdTproxySocketClose;
+    opToInterfaceMap_[static_cast<uint32_t>(NetsysInterfaceCode::NETSYS_TPROXY_SOCKET_CLOSE_ALL)] =
+        &NetsysNativeServiceStub::CmdTproxySocketCloseAll;
+}
 
 #ifdef FEATURE_ENTERPRISE_ROUTE_CUSTOM
 void NetsysNativeServiceStub::InitEnterpriseMap()
@@ -654,6 +676,27 @@ int32_t NetsysNativeServiceStub::CmdSetResolverConfig(MessageParcel &data, Messa
     int32_t result = SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
     reply.WriteInt32(result);
     NETNATIVE_LOG_D("SetResolverConfig has received result %{public}d", result);
+
+    return ERR_NONE;
+}
+
+int32_t NetsysNativeServiceStub::CmdSetPrivateDnsConfig(MessageParcel &data, MessageParcel &reply)
+{
+    NETNATIVE_LOGI("SetPrivateDnsConfig ENTER");
+    int32_t mode = 0;
+    if (!data.ReadInt32(mode)) {
+        NETNATIVE_LOGI("SetPrivateDnsConfig ENTER 1");
+        return ERR_FLATTEN_OBJECT;
+    }
+    std::string hostName;
+    if (!data.ReadString(hostName)) {
+        NETNATIVE_LOGI("SetPrivateDnsConfig ENTER 2");
+        return ERR_FLATTEN_OBJECT;
+    }
+
+    int32_t result = SetPrivateDnsConfig(mode, hostName);
+    reply.WriteInt32(result);
+    NETNATIVE_LOGI("SetPrivateDnsConfig has received result %{public}d", result);
 
     return ERR_NONE;
 }
@@ -1684,9 +1727,9 @@ int32_t NetsysNativeServiceStub::CmdGetTotalStats(MessageParcel &data, MessagePa
 int32_t NetsysNativeServiceStub::CmdGetUidStats(MessageParcel &data, MessageParcel &reply)
 {
     uint32_t type = data.ReadUint32();
-    uint32_t uId = data.ReadUint32();
+    uint32_t uid = data.ReadUint32();
     uint64_t stats = 0;
-    int32_t result = GetUidStats(stats, type, uId);
+    int32_t result = GetUidStats(stats, type, uid);
     if (!reply.WriteInt32(result)) {
         NETNATIVE_LOGE("Write parcel failed");
         return ERR_FLATTEN_OBJECT;
@@ -1694,6 +1737,36 @@ int32_t NetsysNativeServiceStub::CmdGetUidStats(MessageParcel &data, MessageParc
     if (!reply.WriteUint64(stats)) {
         NETNATIVE_LOGE("Write parcel failed");
         return ERR_FLATTEN_OBJECT;
+    }
+    return result;
+}
+
+int32_t NetsysNativeServiceStub::CmdGetUidStatsByBearType(MessageParcel &data, MessageParcel &reply)
+{
+    uint32_t type = 0;
+    uint32_t uid = 0;
+    if (!data.ReadUint32(type) || !data.ReadUint32(uid)) {
+        NETNATIVE_LOGE("read parcel failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    std::unordered_map<uint32_t, uint64_t> stats;
+    int32_t result = GetUidStatsByBearType(stats, type, uid);
+    if (!reply.WriteInt32(result)) {
+        NETNATIVE_LOGE("Write parcel failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (result != ERR_NONE) {
+        return result;
+    }
+    if (!reply.WriteUint32(static_cast<uint32_t>(stats.size()))) {
+        NETNATIVE_LOGE("Write parcel failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    for (const auto &item : stats) {
+        if (!reply.WriteUint32(item.first) || !reply.WriteUint64(item.second)) {
+            NETNATIVE_LOGE("Write parcel failed");
+            return ERR_FLATTEN_OBJECT;
+        }
     }
     return result;
 }
@@ -2331,6 +2404,27 @@ int32_t NetsysNativeServiceStub::CmdGetSystemNetPortStates(MessageParcel &data, 
         }
     }
     // LCOV_EXCL_STOP
+    return result;
+}
+
+int32_t NetsysNativeServiceStub::CmdSetNetworkWaterMark(MessageParcel &data, MessageParcel &reply)
+{
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdSetNetworkWaterMark CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
+
+    int32_t mark = 0;
+    if (!data.ReadInt32(mark)) {
+        NETNATIVE_LOGE("CmdSetNetworkWaterMark read mark failed");
+        return NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    int32_t result = SetNetworkWaterMark(mark);
+    if (!reply.WriteInt32(result)) {
+        NETNATIVE_LOGE("CmdSetNetworkWaterMark write result failed");
+        return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+    }
     return result;
 }
 
@@ -3343,8 +3437,8 @@ int32_t NetsysNativeServiceStub::CmdNfqPktVerdictMark(MessageParcel &data, Messa
     if (!data.ReadUint32(packetId)) {
         return ERR_FLATTEN_OBJECT;
     }
-    int32_t verdict = 0;
-    if (!data.ReadInt32(verdict)) {
+    uint32_t verdict = 0;
+    if (!data.ReadUint32(verdict)) {
         return ERR_FLATTEN_OBJECT;
     }
     uint32_t mark = 0;
@@ -3361,5 +3455,83 @@ int32_t NetsysNativeServiceStub::CmdNfqPktVerdictMark(MessageParcel &data, Messa
     return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 #endif
+
+int32_t NetsysNativeServiceStub::CmdTproxySocketOpen(MessageParcel &data, MessageParcel &reply)
+{
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdTproxySocketOpen CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
+    uint16_t port = 0;
+    uint8_t family = 0;
+    if (!data.ReadUint16(port) || !data.ReadUint8(family)) {
+        NETNATIVE_LOGE("CmdTproxySocketOpen read params failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+
+    int32_t tproxyId = -1;
+    int32_t fd = -1;
+    int32_t ret = TproxySocketOpen(port, family, tproxyId, fd);
+    if (!reply.WriteInt32(ret)) {
+        if (fd >= 0) {
+            close(fd);  // Parcel 写失败必须释放 dup 副本，防 fd 泄漏
+        }
+        if (ret == NetManagerStandard::NETMANAGER_SUCCESS) {
+            TproxySocketClose(tproxyId);  // 回滚已建资源，不留半成品
+        }
+        return ERR_FLATTEN_OBJECT;
+    }
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    }
+    if (!reply.WriteInt32(tproxyId)) {
+        close(fd);
+        TproxySocketClose(tproxyId);
+        return ERR_FLATTEN_OBJECT;
+    }
+    // fd 经 Binder 过户到调用方；本进程 dup 副本发出即关，原件由 TproxySocketManager 持有
+    if (!reply.WriteFileDescriptor(fd)) {
+        close(fd);
+        TproxySocketClose(tproxyId);
+        return ERR_FLATTEN_OBJECT;
+    }
+    close(fd);
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeServiceStub::CmdTproxySocketClose(MessageParcel &data, MessageParcel &reply)
+{
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdTproxySocketClose CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
+    int32_t tproxyId = 0;
+    if (!data.ReadInt32(tproxyId)) {
+        NETNATIVE_LOGE("CmdTproxySocketClose read tproxyId failed");
+        return ERR_FLATTEN_OBJECT;
+    }
+    int32_t ret = TproxySocketClose(tproxyId);
+    if (!reply.WriteInt32(ret)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysNativeServiceStub::CmdTproxySocketCloseAll(MessageParcel &data, MessageParcel &reply)
+{
+    (void)data;
+    if (!NetManagerStandard::NetManagerPermission::CheckNetSysInternalPermission(
+        NetManagerStandard::Permission::NETSYS_INTERNAL)) {
+        NETNATIVE_LOGE("CmdTproxySocketCloseAll CheckNetSysInternalPermission failed");
+        return NETMANAGER_ERR_PERMISSION_DENIED;
+    }
+    int32_t ret = TproxySocketCloseAll();
+    if (!reply.WriteInt32(ret)) {
+        return ERR_FLATTEN_OBJECT;
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
 } // namespace NetsysNative
 } // namespace OHOS

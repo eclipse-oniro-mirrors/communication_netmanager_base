@@ -15,7 +15,10 @@
 
 #include "netsys_controller_service_impl.h"
 
+#include <algorithm>
+
 #include "net_mgr_log_wrapper.h"
+#include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
 
 using namespace OHOS::NetManagerStandard::CommonUtils;
@@ -159,6 +162,14 @@ int32_t NetsysControllerServiceImpl::GetInterfaceConfig(OHOS::nmd::InterfaceConf
 
 int32_t NetsysControllerServiceImpl::SetInterfaceConfig(const OHOS::nmd::InterfaceConfigurationParcel &cfg)
 {
+    // The check and the following IPC are not atomic: a concurrent MarkAdminDown may land in
+    // between, so this config may still take effect. The window is bounded and accepted;
+    // MDM converges the final state by re-issuing SetInterfaceDown after observing the mismatch.
+    if (IsAdminDown(cfg.ifName) &&
+        std::find(cfg.flags.begin(), cfg.flags.end(), "up") != cfg.flags.end()) {
+        NETMGR_LOG_W("Interface is admin down, reject set config: iface[%{public}s]", cfg.ifName.c_str());
+        return NETMANAGER_ERR_INTERFACE_ADMIN_DOWN;
+    }
     return netsysClient_->SetInterfaceConfig(cfg);
 }
 
@@ -172,10 +183,101 @@ int32_t NetsysControllerServiceImpl::SetInterfaceDown(const std::string &iface)
 
 int32_t NetsysControllerServiceImpl::SetInterfaceUp(const std::string &iface)
 {
+    return DoSetInterfaceUp(iface, false);
+}
+
+int32_t NetsysControllerServiceImpl::ForceSetUp(const std::string &iface)
+{
+    return DoSetInterfaceUp(iface, true);
+}
+
+int32_t NetsysControllerServiceImpl::DoSetInterfaceUp(const std::string &iface, bool skipGuard)
+{
+    if (!CommonUtils::CheckIfaceName(iface)) {
+        NETMGR_LOG_E("Invalid interface name: %{public}s", iface.c_str());
+        return NETMANAGER_ERR_PARAMETER_ERROR;
+    }
+    // The check and the following IPC are not atomic: a concurrent MarkAdminDown may land in
+    // between, so this up may still take effect. The window is bounded and accepted;
+    // MDM converges the final state by re-issuing SetInterfaceDown after observing the mismatch.
+    if (!skipGuard && IsAdminDown(iface)) {
+        NETMGR_LOG_W("Interface is admin down, reject up: iface[%{public}s]", iface.c_str());
+        return NETMANAGER_ERR_INTERFACE_ADMIN_DOWN;
+    }
     if (mockNetsysClient_.CheckMockApi(MOCK_SETINTERFACEUP_API)) {
         return mockNetsysClient_.SetInterfaceUp(iface);
     }
     return netsysClient_->SetInterfaceUp(iface);
+}
+
+int32_t NetsysControllerServiceImpl::MarkAdminDown(const std::string &iface)
+{
+    if (!CommonUtils::CheckIfaceName(iface)) {
+        NETMGR_LOG_E("Invalid interface name for MarkAdminDown: %{public}s", iface.c_str());
+        return NETMANAGER_ERR_PARAMETER_ERROR;
+    }
+    std::lock_guard<ffrt::mutex> lock(adminMutex_);
+    adminDownMap_.insert(iface);
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysControllerServiceImpl::ClearAdminDown(const std::string &iface)
+{
+    if (!CommonUtils::CheckIfaceName(iface)) {
+        NETMGR_LOG_E("Invalid interface name for ClearAdminDown: %{public}s", iface.c_str());
+        return NETMANAGER_ERR_PARAMETER_ERROR;
+    }
+    std::lock_guard<ffrt::mutex> lock(adminMutex_);
+    adminDownMap_.erase(iface);
+    return NETMANAGER_SUCCESS;
+}
+
+bool NetsysControllerServiceImpl::IsAdminDown(const std::string &iface)
+{
+    if (!CommonUtils::CheckIfaceName(iface)) {
+        return false;
+    }
+    std::lock_guard<ffrt::mutex> lock(adminMutex_);
+    return adminDownMap_.count(iface) > 0;
+}
+
+int32_t NetsysControllerServiceImpl::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    NETMGR_LOG_D("Get all interface status");
+    std::vector<std::string> ifaceNames = netsysClient_->InterfaceGetList();
+    std::set<std::string> adminDownSnapshot;
+    {
+        std::lock_guard<ffrt::mutex> mapLock(adminMutex_);
+        adminDownSnapshot = adminDownMap_;
+    }
+
+    statusList.clear();
+    int32_t unreadableCount = 0;
+    for (const auto &ifaceName : ifaceNames) {
+        OHOS::nmd::InterfaceConfigurationParcel cfg;
+        cfg.ifName = ifaceName;
+        int32_t configRet = NETMANAGER_SUCCESS;
+        if (mockNetsysClient_.CheckMockApi(MOCK_GETINTERFACECONFIG_API)) {
+            configRet = mockNetsysClient_.GetInterfaceConfig(cfg);
+        } else {
+            configRet = netsysClient_->GetInterfaceConfig(cfg);
+        }
+        if (configRet != NETMANAGER_SUCCESS) {
+            NETMGR_LOG_D("Skip interface %{public}s: config not available", ifaceName.c_str());
+            unreadableCount++;
+            continue;
+        }
+        InterfaceAdminStatus status;
+        status.ifName = ifaceName;
+        status.linkUp = std::find(cfg.flags.begin(), cfg.flags.end(), "up") != cfg.flags.end();
+        status.adminDown = adminDownSnapshot.find(ifaceName) != adminDownSnapshot.end();
+        statusList.push_back(status);
+    }
+    if (unreadableCount != 0) {
+        NETMGR_LOG_W("Get all interface status: %{public}d of %{public}d interfaces unreadable",
+                     unreadableCount, static_cast<int32_t>(ifaceNames.size()));
+    }
+    return NETMANAGER_SUCCESS;
 }
 
 void NetsysControllerServiceImpl::ClearInterfaceAddrs(const std::string &ifName)
@@ -255,6 +357,12 @@ int32_t NetsysControllerServiceImpl::SetResolverConfig(uint16_t netId, uint16_t 
         return mockNetsysClient_.SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
     }
     return netsysClient_->SetResolverConfig(netId, baseTimeoutMsec, retryCount, servers, domains);
+}
+
+int32_t NetsysControllerServiceImpl::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETMGR_LOG_I("NetsysControllerServiceImpl Set private dns config: mode[%{public}d]", mode);
+    return netsysClient_->SetPrivateDnsConfig(mode, hostName);
 }
 
 int32_t NetsysControllerServiceImpl::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
@@ -683,6 +791,13 @@ int32_t NetsysControllerServiceImpl::GetUidStats(uint64_t &stats, uint32_t type,
     return netsysClient_->GetUidStats(stats, type, uid);
 }
 
+int32_t NetsysControllerServiceImpl::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats,
+                                                           uint32_t type, uint32_t uid)
+{
+    NETMGR_LOG_D("GetUidStatsByBearType: type=%{public}d uid=%{public}d", type, uid);
+    return netsysClient_->GetUidStatsByBearType(stats, type, uid);
+}
+
 int32_t NetsysControllerServiceImpl::GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName)
 {
     NETMGR_LOG_D("GetIfaceStats: type=%{public}d", type);
@@ -1103,6 +1218,16 @@ int32_t NetsysControllerServiceImpl::GetSystemNetPortStates(NetPortStatesInfo &n
     return netsysClient_->GetSystemNetPortStates(netPortStatesInfo);
 }
 
+int32_t NetsysControllerServiceImpl::SetNetworkWaterMark(int32_t mark)
+{
+    NETMGR_LOG_I("SetNetworkWaterMark mark=%{public}d", mark);
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("SetNetworkWaterMark netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysClient_->SetNetworkWaterMark(mark);
+}
+
 #ifdef FEATURE_ENTERPRISE_ROUTE_CUSTOM
 int32_t NetsysControllerServiceImpl::UpdateEnterpriseRoute(const std::string &interfaceName, uint32_t uid, bool add)
 {
@@ -1188,10 +1313,48 @@ int32_t NetsysControllerServiceImpl::NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> 
 }
 
 int32_t NetsysControllerServiceImpl::NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx,
-    const sptr<NetsysNative::NfqQueue> &qh, uint32_t packetId, int32_t verdict, uint32_t mark)
+    const sptr<NetsysNative::NfqQueue> &qh, uint32_t packetId, uint32_t verdict, uint32_t mark)
 {
     return netsysClient_->NfqPktVerdictMark(ctx, qh, packetId, verdict, mark);
 }
 #endif
+
+int32_t NetsysControllerServiceImpl::TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                                      int32_t &fd)
+{
+    tproxyId = -1;
+    fd = -1;
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketOpen netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysClient_->TproxySocketOpen(port, family, tproxyId, fd);
+}
+
+int32_t NetsysControllerServiceImpl::TproxySocketClose(int32_t tproxyId)
+{
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketClose netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysClient_->TproxySocketClose(tproxyId);
+}
+
+int32_t NetsysControllerServiceImpl::TproxySocketCloseAll()
+{
+    if (netsysClient_ == nullptr) {
+        NETMGR_LOG_E("TproxySocketCloseAll netsysClient is null");
+        return NETSYS_NETSYSSERVICE_NULL;
+    }
+    return netsysClient_->TproxySocketCloseAll();
+}
+
+uint64_t NetsysControllerServiceImpl::GetTproxyBackendGeneration() const
+{
+    if (netsysClient_ == nullptr) {
+        return 0;
+    }
+    return netsysClient_->GetTproxyBackendGeneration();
+}
 } // namespace NetManagerStandard
 } // namespace OHOS

@@ -47,6 +47,10 @@ namespace NetManagerStandard {
 namespace {
 constexpr uint64_t MOCK_STATS_VALUE = 12345;
 constexpr uint32_t MOCK_UID = 1000;
+/* NetBearType::BEARER_CELLULAR / NetBearType::BEARER_WIFI；该 fuzz 目标的 include
+ * 路径不含 net_all_capabilities.h，故以字面常量镜像（与服务侧回填键保持一致）。 */
+constexpr uint32_t MOCK_BEARER_CELLULAR = 0;
+constexpr uint32_t MOCK_BEARER_WIFI = 1;
 const std::string MOCK_IFACE_NAME = "wlan0";
 const std::string MOCK_CELLULAR_IFACE_NAME = "rmnet_data0";
 
@@ -95,6 +99,17 @@ int32_t NetsysController::GetUidStats(uint64_t &stats, uint32_t type, uint32_t u
     (void)type;
     (void)uid;
     stats = MOCK_STATS_VALUE;
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetsysController::GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                                uint32_t uid)
+{
+    (void)type;
+    (void)uid;
+    stats.clear();
+    stats[MOCK_BEARER_CELLULAR] = MOCK_STATS_VALUE;
+    stats[MOCK_BEARER_WIFI] = MOCK_STATS_VALUE;
     return NETMANAGER_SUCCESS;
 }
 

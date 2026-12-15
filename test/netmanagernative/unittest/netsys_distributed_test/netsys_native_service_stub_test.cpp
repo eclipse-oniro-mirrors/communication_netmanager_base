@@ -417,6 +417,15 @@ public:
         return 0;
     }
 
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type, uint32_t uid) override
+    {
+        stats[0] = 100; // traffic : 100 bytes
+        stats[1] = 200; // traffic : 200 bytes
+        return uidStatsByBearTypeRet_;
+    }
+
+    inline static int32_t uidStatsByBearTypeRet_ = 0;
+
     int32_t GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName) override
     {
         return 0;
@@ -678,7 +687,7 @@ public:
     }
 
     int32_t NfqPktVerdictMark(sptr<NetManagerStandard::NfqCtx> &ctx,
-        const sptr<NetManagerStandard::NfqQueue> &qh, uint32_t packetId, int32_t verdict,
+        const sptr<NetManagerStandard::NfqQueue> &qh, uint32_t packetId, uint32_t verdict,
         uint32_t mark) override
     {
         (void)ctx;
@@ -811,17 +820,17 @@ public:
     {
         return 0;
     }
-    
+
     int32_t CreateVlan(const std::string &ifName, uint32_t vlanId) override
     {
         return 0;
     }
-    
+
     int32_t DestroyVlan(const std::string &ifName, uint32_t vlanId) override
     {
         return 0;
     }
-    
+
     int32_t AddVlanIp(const std::string &ifName, uint32_t vlanId, const std::string &ip, uint32_t mask) override
     {
         return 0;
@@ -833,6 +842,36 @@ public:
     }
 
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo) override
+    {
+        return 0;
+    }
+
+    int32_t SetNetworkWaterMark(int32_t mark) override
+    {
+        return 0;
+    }
+
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId, int32_t &fd) override
+    {
+        (void)port;
+        (void)family;
+        (void)tproxyId;
+        (void)fd;
+        return 0;
+    }
+
+    int32_t TproxySocketClose(int32_t tproxyId) override
+    {
+        (void)tproxyId;
+        return 0;
+    }
+
+    int32_t TproxySocketCloseAll() override
+    {
+        return 0;
+    }
+
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) override
     {
         return 0;
     }
@@ -939,23 +978,23 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute001, TestSize.Leve
     uint32_t uid = 20000138;
     std::string ifname = "wlan0";
     bool add = true;
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteString(ifname), false);
- 
+
     if (!data.WriteUint32(uid)) {
         return;
     }
- 
+
     if (!data.WriteBool(add)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute002, TestSize.Level1)
 {
     MessageParcel data;
@@ -963,31 +1002,31 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute002, TestSize.Leve
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute003, TestSize.Level1)
 {
     std::string ifname = "wlan0";
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteString(ifname), false);
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdUpdateEnterpriseRoute004, TestSize.Level1)
 {
     uint32_t uid = 20000138;
     std::string ifname = "wlan0";
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteString(ifname), false);
- 
+
     if (!data.WriteUint32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdUpdateEnterpriseRoute(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
@@ -998,25 +1037,25 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList001, TestSize.Level1
 {
     uint32_t uid = 20000138;
     std::vector<int32_t> netIds = {1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     for (const int32_t& iter : netIds) {
         if (!data.WriteInt32(iter)) {
             return;
         }
     }
- 
+
     if (!data.WriteInt32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, NetManagerStandard::NETMANAGER_SUCCESS);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList002, TestSize.Level1)
 {
     MessageParcel data;
@@ -1024,37 +1063,37 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList002, TestSize.Level1
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList003, TestSize.Level1)
 {
     std::vector<int32_t> netIds = {1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
 }
- 
+
 HWTEST_F(NetsysNativeServiceStubTest, CmdSetIpv6UidBlackList004, TestSize.Level1)
 {
     uint32_t uid = 20000138;
     std::vector<int32_t> netIds = {0, 1, 2, 3};
- 
+
     MessageParcel data;
     ASSERT_NE(data.WriteInt32(netIds.size()), false);
- 
+
     for (const int32_t& iter : netIds) {
         if (!data.WriteInt32(iter)) {
             return;
         }
     }
- 
+
     if (!data.WriteInt32(uid)) {
         return;
     }
- 
+
     MessageParcel reply;
     int32_t ret = notifyStub_->CmdSetIpv6UidBlackList(data, reply);
     EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
@@ -1199,5 +1238,66 @@ HWTEST_F(NetsysNativeServiceStubTest, CmdSetPresetDomains010, TestSize.Level1)
     EXPECT_TRUE(TestNetsysNativeServiceStub::lastPresetDomains_[20000138].empty());
     EXPECT_EQ(TestNetsysNativeServiceStub::lastPresetDomains_[20000139], std::vector<std::string>({"example.org"}));
 }
+HWTEST_F(NetsysNativeServiceStubTest, CmdGetUidStatsByBearType001, TestSize.Level1)
+{
+    // Valid type/uid - covers the read-ok + result/size/entry serialization branches
+    MessageParcel data;
+    ASSERT_NE(data.WriteUint32(0), false); // type
+    ASSERT_NE(data.WriteUint32(20000138), false); // uid
+    MessageParcel reply;
+    int32_t ret = notifyStub_->CmdGetUidStatsByBearType(data, reply);
+    EXPECT_EQ(ret, ERR_NONE);
+    int32_t result = -1;
+    ASSERT_NE(reply.ReadInt32(result), false);
+    EXPECT_EQ(result, ERR_NONE);
+    uint32_t size = 0;
+    ASSERT_NE(reply.ReadUint32(size), false);
+    EXPECT_EQ(size, 2u);
+    uint64_t bytesSum = 0;
+    for (uint32_t i = 0; i < size; ++i) {
+        uint32_t bearType = 0;
+        uint64_t bytes = 0;
+        ASSERT_NE(reply.ReadUint32(bearType), false);
+        ASSERT_NE(reply.ReadUint64(bytes), false);
+        bytesSum += bytes;
+    }
+    EXPECT_EQ(bytesSum, 300u);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdGetUidStatsByBearType002, TestSize.Level1)
+{
+    // Empty parcel - covers the read type/uid failed branch
+    MessageParcel data;
+    MessageParcel reply;
+    int32_t ret = notifyStub_->CmdGetUidStatsByBearType(data, reply);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdGetUidStatsByBearType003, TestSize.Level1)
+{
+    // Only type present - covers the read uid failed branch
+    MessageParcel data;
+    ASSERT_NE(data.WriteUint32(0), false); // type
+    MessageParcel reply;
+    int32_t ret = notifyStub_->CmdGetUidStatsByBearType(data, reply);
+    EXPECT_EQ(ret, ERR_FLATTEN_OBJECT);
+}
+
+HWTEST_F(NetsysNativeServiceStubTest, CmdGetUidStatsByBearType004, TestSize.Level1)
+{
+    // Service error - covers the result != ERR_NONE early return branch
+    TestNetsysNativeServiceStub::uidStatsByBearTypeRet_ = -1;
+    MessageParcel data;
+    ASSERT_NE(data.WriteUint32(0), false); // type
+    ASSERT_NE(data.WriteUint32(20000138), false); // uid
+    MessageParcel reply;
+    int32_t ret = notifyStub_->CmdGetUidStatsByBearType(data, reply);
+    EXPECT_EQ(ret, -1);
+    int32_t result = 0;
+    ASSERT_NE(reply.ReadInt32(result), false);
+    EXPECT_EQ(result, -1);
+    TestNetsysNativeServiceStub::uidStatsByBearTypeRet_ = 0;
+}
+
 } // namespace NetsysNative
 } // namespace OHOS

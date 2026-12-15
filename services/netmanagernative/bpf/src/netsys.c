@@ -1222,4 +1222,217 @@ static int inet_check_sendmsg6(struct bpf_sock_addr *ctx)
     return 1;
 }
 
+// network watermark begin
+// The watermark is a product specific feature: it is compiled in only when
+// FEATURE_NETWORK_WATERMARK_ENABLE is set, otherwise no map / program is created at all.
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+// protocol constants used by watermark, the header lengths in bpf_def.h are for traffic statistics
+static const uint32_t WATERMARK_MAP_KEY = 0;
+static const uint32_t WATERMARK_MAP_MAX_ENTRIES = 1;
+// keep in sync with NetManagerStandard::NETWORK_WATER_MARK_MAX in net_manager_constants.h, this bpf
+// C file cannot include the C++ header
+static const uint32_t WATERMARK_VALUE_MAX = 7;
+static const uint32_t WATERMARK_ETH_HLEN = 14;
+static const uint32_t WATERMARK_ETH_TYPE_OFFSET = 12;
+static const uint32_t WATERMARK_VLAN_TAG_LEN = 4;
+static const uint32_t WATERMARK_VLAN_ETH_TYPE_OFFSET = 2;
+static const uint32_t WATERMARK_ETH_P_IP = 0x0800;
+static const uint32_t WATERMARK_ETH_P_IPV6 = 0x86DD;
+static const uint32_t WATERMARK_ETH_P_8021Q = 0x8100;
+static const uint32_t WATERMARK_ETH_P_8021AD = 0x88A8;
+static const uint32_t WATERMARK_ETH_P_QINQ = 0x9100;
+static const uint32_t WATERMARK_IPPROTO_HOPOPTS = 0;
+static const uint32_t WATERMARK_IPPROTO_TCP = 6;
+static const uint32_t WATERMARK_IPPROTO_ROUTING = 43;
+static const uint32_t WATERMARK_IPPROTO_DSTOPTS = 60;
+static const uint32_t WATERMARK_IPV4_HDR_MIN = 20;
+static const uint32_t WATERMARK_IPV4_VERSION = 4;
+static const uint32_t WATERMARK_IPV4_VERSION_SHIFT = 4;
+static const uint32_t WATERMARK_IPV4_IHL_MASK = 0x0F;
+static const uint32_t WATERMARK_IPV4_IHL_WORD_SHIFT = 2;
+static const uint32_t WATERMARK_IPV4_FRAG_OFFSET_POS = 6;
+static const uint32_t WATERMARK_IPV4_PROTOCOL_POS = 9;
+static const uint32_t WATERMARK_IPV6_HDR_LEN = 40;
+static const uint32_t WATERMARK_IPV6_NEXT_HDR_POS = 6;
+static const uint32_t WATERMARK_EXT_HDR_LEN_POS = 1;
+static const uint32_t WATERMARK_EXT_HDR_UNIT = 8;
+static const uint32_t WATERMARK_TCP_HDR_MIN = 20;
+static const uint32_t WATERMARK_TCP_WORD_OFFSET = 12;
+static const uint32_t WATERMARK_TCP_CSUM_OFFSET = 16;
+// bpf_skb_load_bytes copies raw bytes and the bpf target is little endian, so the u16 loaded
+// from tcp byte 12/13 keeps byte12 in bit[7:0] and byte13 in bit[15:8]. byte12 is
+// (data offset 4 bit | reserved 3 bit | ns 1 bit), so the reserved 3 bits are bit[3:1].
+static const uint32_t WATERMARK_RESERVED_SHIFT = 1;
+static const uint16_t WATERMARK_RESERVED_MASK = 0x000E;
+// ipv4 byte6 keeps (reserved | df | mf) in bit[7:5] and the offset high 5 bit in bit[4:0],
+// byte7 keeps the offset low 8 bit in bit[15:8], so only these bits form the fragment offset
+static const uint16_t WATERMARK_IPV4_FRAG_OFFSET_MASK = 0xFF1F;
+static const int32_t WATERMARK_TC_ACT_OK = 0;
+static const int32_t WATERMARK_MAX_EXT_HDRS = 4;
+static const int32_t WATERMARK_MAX_VLAN_TAGS = 2;
+
+static inline __u16 watermark_htons(__u16 value)
+{
+    return (__u16)(((value & 0xFF) << 8) | ((value >> 8) & 0xFF));
+}
+
+bpf_map_def SEC("maps") watermark_map = {
+    .type = BPF_MAP_TYPE_PERCPU_ARRAY,
+    .key_size = sizeof(__u32),
+    .value_size = sizeof(__u32),
+    .max_entries = WATERMARK_MAP_MAX_ENTRIES,
+    .map_flags = 0,
+    .inner_map_idx = 0,
+    .numa_node = 0,
+};
+
+// Reads the initial ether type and skips 802.1Q / 802.1ad / qinq tags, returning the L3 offset.
+static int watermark_vlan_l3_offset(struct __sk_buff *skb, __u16 *eth_type, __u32 *l3_offset)
+{
+    if (bpf_skb_load_bytes(skb, WATERMARK_ETH_TYPE_OFFSET, eth_type, sizeof(*eth_type)) < 0) {
+        return -1;
+    }
+
+    *l3_offset = WATERMARK_ETH_HLEN;
+#pragma unroll
+    for (int i = 0; i < WATERMARK_MAX_VLAN_TAGS; i++) {
+        if (*eth_type != watermark_htons(WATERMARK_ETH_P_8021Q) &&
+            *eth_type != watermark_htons(WATERMARK_ETH_P_8021AD) &&
+            *eth_type != watermark_htons(WATERMARK_ETH_P_QINQ)) {
+            break;
+        }
+        if (bpf_skb_load_bytes(skb, *l3_offset + WATERMARK_VLAN_ETH_TYPE_OFFSET, eth_type, sizeof(*eth_type)) < 0) {
+            return -1;
+        }
+        *l3_offset += WATERMARK_VLAN_TAG_LEN;
+    }
+    return 0;
+}
+
+static int watermark_ipv4_l4_offset(struct __sk_buff *skb, __u32 l3_offset, __u32 *l4_offset)
+{
+    __u8 ver_ihl = 0;
+    __u8 protocol = 0;
+    __u16 frag_off = 0;
+    if (bpf_skb_load_bytes(skb, l3_offset, &ver_ihl, sizeof(ver_ihl)) < 0 ||
+        bpf_skb_load_bytes(skb, l3_offset + WATERMARK_IPV4_FRAG_OFFSET_POS, &frag_off, sizeof(frag_off)) < 0 ||
+        bpf_skb_load_bytes(skb, l3_offset + WATERMARK_IPV4_PROTOCOL_POS, &protocol, sizeof(protocol)) < 0) {
+        return -1;
+    }
+    // fragmented packets after the first fragment do not carry a TCP header
+    if ((ver_ihl >> WATERMARK_IPV4_VERSION_SHIFT) != WATERMARK_IPV4_VERSION || protocol != WATERMARK_IPPROTO_TCP ||
+        (frag_off & WATERMARK_IPV4_FRAG_OFFSET_MASK) != 0) {
+        return -1;
+    }
+    __u32 offset = l3_offset + ((((__u32)ver_ihl) & WATERMARK_IPV4_IHL_MASK) << WATERMARK_IPV4_IHL_WORD_SHIFT);
+    if (offset < l3_offset + WATERMARK_IPV4_HDR_MIN) {
+        return -1;
+    }
+    *l4_offset = offset;
+    return 0;
+}
+
+static int watermark_ipv6_l4_offset(struct __sk_buff *skb, __u32 l3_offset, __u32 *l4_offset)
+{
+    __u8 next_header = 0;
+    if (bpf_skb_load_bytes(skb, l3_offset + WATERMARK_IPV6_NEXT_HDR_POS, &next_header, sizeof(next_header)) < 0) {
+        return -1;
+    }
+    __u32 offset = l3_offset + WATERMARK_IPV6_HDR_LEN;
+#pragma unroll
+    for (int i = 0; i < WATERMARK_MAX_EXT_HDRS; i++) {
+        if (next_header == WATERMARK_IPPROTO_TCP) {
+            break;
+        }
+        // fragment / AH / ESP: no stable TCP header position, skip
+        if (next_header != WATERMARK_IPPROTO_HOPOPTS && next_header != WATERMARK_IPPROTO_ROUTING &&
+            next_header != WATERMARK_IPPROTO_DSTOPTS) {
+            return -1;
+        }
+        // HOPOPTS / ROUTING / DSTOPTS: length = (hdr_ext_len + 1) * 8
+        __u8 ext_next = 0;
+        __u8 ext_len = 0;
+        if (bpf_skb_load_bytes(skb, offset, &ext_next, sizeof(ext_next)) < 0 ||
+            bpf_skb_load_bytes(skb, offset + WATERMARK_EXT_HDR_LEN_POS, &ext_len, sizeof(ext_len)) < 0) {
+            return -1;
+        }
+        offset += (((__u32)ext_len) + 1) * WATERMARK_EXT_HDR_UNIT;
+        next_header = ext_next;
+    }
+    if (next_header != WATERMARK_IPPROTO_TCP) {
+        return -1;
+    }
+    *l4_offset = offset;
+    return 0;
+}
+
+static int watermark_l4_offset(struct __sk_buff *skb, __u32 *l4_offset)
+{
+    __u16 eth_type = 0;
+    __u32 l3_offset = WATERMARK_ETH_HLEN;
+    if (watermark_vlan_l3_offset(skb, &eth_type, &l3_offset) != 0) {
+        return -1;
+    }
+
+    __u32 offset = 0;
+    int ret = -1;
+    if (eth_type == watermark_htons(WATERMARK_ETH_P_IP)) {
+        ret = watermark_ipv4_l4_offset(skb, l3_offset, &offset);
+    } else if (eth_type == watermark_htons(WATERMARK_ETH_P_IPV6)) {
+        ret = watermark_ipv6_l4_offset(skb, l3_offset, &offset);
+    }
+    if (ret != 0 || skb->len < offset + WATERMARK_TCP_HDR_MIN) {
+        return -1;
+    }
+    *l4_offset = offset;
+    return 0;
+}
+
+// The program is attached to the egress of every L2 interface. Two behaviours are intentional and
+// must be kept in mind:
+// 1. L3 (no ethernet header) interfaces such as tun/ppp/rmnet are not supported: the ether type read
+//    from offset 12 cannot match, so their traffic is passed through without any marking. For a VPN
+//    this is the desired result, the inner TCP header is encrypted before it leaves the device.
+// 2. tc egress also sees forwarded packets, so packets of devices behind a hotspot / tethering are
+//    stamped with this device's mark. The watermark protocol carries one mark per device, the
+//    forwarding case is out of the current scope and is documented as such.
+SEC("classifier/watermark_egress")
+int watermark_egress(struct __sk_buff *skb)
+{
+    __u32 key = WATERMARK_MAP_KEY;
+    __u32 *mark = bpf_map_lookup_elem(&watermark_map, &key);
+    if (mark == NULL || *mark > WATERMARK_VALUE_MAX) {
+        return WATERMARK_TC_ACT_OK;
+    }
+
+    __u32 l4_offset = 0;
+    if (watermark_l4_offset(skb, &l4_offset) != 0) {
+        return WATERMARK_TC_ACT_OK;
+    }
+
+    __u16 old_word = 0;
+    if (bpf_skb_load_bytes(skb, l4_offset + WATERMARK_TCP_WORD_OFFSET, &old_word, sizeof(old_word)) < 0) {
+        return WATERMARK_TC_ACT_OK;
+    }
+    // old_word / new_word stay in the raw byte domain of the packet, which is also what
+    // bpf_l4_csum_replace expects, so do not convert them with watermark_htons here
+    // *mark is already bounded by WATERMARK_VALUE_MAX, so it maps directly onto the reserved bits
+    __u16 new_word = (__u16)((old_word & ~WATERMARK_RESERVED_MASK) |
+        ((__u16)(*mark) << WATERMARK_RESERVED_SHIFT));
+    if (new_word == old_word) {
+        return WATERMARK_TC_ACT_OK;
+    }
+
+    // reserved bits are covered by the TCP checksum, keep it consistent
+    if (bpf_l4_csum_replace(skb, l4_offset + WATERMARK_TCP_CSUM_OFFSET, old_word, new_word, sizeof(new_word)) < 0) {
+        return WATERMARK_TC_ACT_OK;
+    }
+    if (bpf_skb_store_bytes(skb, l4_offset + WATERMARK_TCP_WORD_OFFSET, &new_word, sizeof(new_word), 0) < 0) {
+        return WATERMARK_TC_ACT_OK;
+    }
+    return WATERMARK_TC_ACT_OK;
+}
+#endif // FEATURE_NETWORK_WATERMARK_ENABLE
+// network watermark end
+
 char g_license[] SEC("license") = "GPL";

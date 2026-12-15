@@ -464,6 +464,22 @@ export default namespace statistics {
     });
   }
 
+  export type NetBytesByBearType = Record<int, long>;
+
+  export native function getUidRxBytesByBearTypeSync(uid: int): NetBytesByBearType;
+
+  export function getUidRxBytesByBearType(uid: int): Promise<NetBytesByBearType> {
+    return new Promise<NetBytesByBearType>((resolve, reject) => {
+      taskpool.execute((): NetBytesByBearType => {
+        return getUidRxBytesByBearTypeSync(uid);
+      }).then((content: Any) => {
+        resolve(content as NetBytesByBearType);
+      }, (err: Error): void => {
+        reject(err as BusinessError);
+      });
+    });
+  }
+
   export native function updateIfacesStatsSync(iface: string, start: int, end: int, stats: NetStatsInfo): void;
 
   export function updateIfacesStats(iface: string, start: int, end: int, stats: NetStatsInfo): Promise<void> {
@@ -516,6 +532,20 @@ export default namespace statistics {
         resolve(undefined);
       }, (err: Error): void => {
         reject(err as BusinessError);
+      });
+    });
+  }
+
+  export native function getUidTxBytesByBearTypeSync(uid: int): NetBytesByBearType;
+
+  export function getUidTxBytesByBearType(uid: int): Promise<NetBytesByBearType> {
+    return new Promise<NetBytesByBearType>((resolve, reject) => {
+          taskpool.execute((): NetBytesByBearType => {
+          return getUidTxBytesByBearTypeSync(uid);
+      }).then((content: Any) => {
+          resolve(content as NetBytesByBearType);
+      }, (err: Error): void => {
+          reject(err as BusinessError);
       });
     });
   }

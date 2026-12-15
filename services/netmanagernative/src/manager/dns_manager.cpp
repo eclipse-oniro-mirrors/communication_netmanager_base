@@ -16,6 +16,8 @@
 #include <pthread.h>
 #include <thread>
 #include <charconv>
+#include <chrono>
+#include <future>
 
 #include "dns_resolv_listen.h"
 #include "net_manager_constants.h"
@@ -38,6 +40,9 @@ namespace OHOS {
 namespace nmd {
 using namespace OHOS::NetManagerStandard::CommonUtils;
 constexpr const char *IPV6_DEFAULT_GATEWAY = "::";
+namespace {
+constexpr int32_t DNS_PROXY_STOP_TIMEOUT_MS = 1000;
+}
 void StartListen()
 {
     NETNATIVE_LOG_D("Enter threadStart");
@@ -117,6 +122,45 @@ int32_t DnsManager::SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMillis
     return DnsParamCache::GetInstance().SetResolverConfig(netId, baseTimeoutMillis, retryCount, servers, domains);
 }
 
+int32_t DnsManager::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETNATIVE_LOGI("manager_SetPrivateDnsConfig mode[%{public}d]", mode);
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    if (mode != NetManagerStandard::PRIVATE_DNS_MODE_OFF) {
+        // Acquire the proxy before switching the resolver to loopback, so clients never point to a
+        // loopback address without a listener.
+        bool firstAcquire = false;
+        int32_t startRet = AcquireDnsProxyListen(DnsProxyOwner::PRIVATE_DNS, firstAcquire);
+        if (startRet != 0) {
+            NETNATIVE_LOGE("AcquireDnsProxyListen failed, ret[%{public}d]", startRet);
+            return startRet;
+        }
+        int32_t ret = DnsParamCache::GetInstance().SetPrivateDnsConfig(mode, hostName);
+        if (ret != 0) {
+            NETNATIVE_LOGE("SetPrivateDnsConfig failed, ret[%{public}d]", ret);
+            if (firstAcquire) {
+                ReleaseDnsProxyListen(DnsProxyOwner::PRIVATE_DNS);
+            }
+            return ret;
+        }
+        return ret;
+    }
+#endif
+    int32_t ret = DnsParamCache::GetInstance().SetPrivateDnsConfig(mode, hostName);
+    if (ret != 0) {
+        NETNATIVE_LOGE("SetPrivateDnsConfig failed, ret[%{public}d]", ret);
+        return ret;
+    }
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    // The cache has already been switched back to the real nameservers before the proxy is released.
+    // The proxy is kept alive if network share still needs it.
+    if (IsPrivateDnsProxyHeld()) {
+        ReleaseDnsProxyListen(DnsProxyOwner::PRIVATE_DNS);
+    }
+#endif
+    return ret;
+}
+
 int32_t DnsManager::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                       std::vector<std::string> &domains, uint16_t &baseTimeoutMillis,
                                       uint8_t &retryCount)
@@ -146,26 +190,127 @@ void DnsManager::ShareDnsSet(uint16_t netId)
     dnsProxyListen_->SetParseNetId(netId);
 }
 
-void DnsManager::StartDnsProxyListen()
+int32_t DnsManager::StartDnsProxyListen(bool loopbackOnly)
 {
-    if (dnsProxyListen_->IsListening()) {
-        NETNATIVE_LOGI("StartDnsProxyListen already listening, skip");
-        return;
-    }
-    dnsProxyListen_->OnListen();
-    std::shared_ptr<DnsProxyListen> proxy = dnsProxyListen_;
-    std::thread t([proxy] () {
-        NETNATIVE_LOG_D("begin StartProxyListen");
-        proxy->StartListen();
-    });
-    std::string threadName = "DnsPxyListen";
-    pthread_setname_np(t.native_handle(), threadName.c_str());
-    t.detach();
+    // Private DNS always asks for loopback; network share always asks for all interfaces.
+    bool firstAcquire = false;
+    return AcquireDnsProxyListen(loopbackOnly ? DnsProxyOwner::PRIVATE_DNS : DnsProxyOwner::SHARE,
+                                 firstAcquire);
 }
 
 void DnsManager::StopDnsProxyListen()
 {
-    dnsProxyListen_->OffListen();
+    ReleaseDnsProxyListen(DnsProxyOwner::SHARE);
+}
+
+bool DnsManager::IsDnsProxyHeldBy(DnsProxyOwner owner) const
+{
+    return (owner == DnsProxyOwner::PRIVATE_DNS) ? privateDnsProxyHeld_ : shareProxyHeld_;
+}
+
+bool DnsManager::IsPrivateDnsProxyHeld()
+{
+    std::lock_guard<std::mutex> lock(proxyOwnerMutex_);
+    return privateDnsProxyHeld_;
+}
+
+int32_t DnsManager::AcquireDnsProxyListen(DnsProxyOwner owner, bool &firstAcquire)
+{
+    std::lock_guard<std::mutex> lock(proxyOwnerMutex_);
+    firstAcquire = false;
+    if (IsDnsProxyHeldBy(owner)) {
+        NETNATIVE_LOGI("DnsProxy already acquired by owner:%{public}d", static_cast<int32_t>(owner));
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    }
+    // Any network share user forces the proxy to listen on all interfaces.
+    bool shareHeld = shareProxyHeld_ || (owner == DnsProxyOwner::SHARE);
+    int32_t ret = EnsureDnsProxyListening(!shareHeld);
+    if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+        NETNATIVE_LOGE("EnsureDnsProxyListening failed, ret[%{public}d]", ret);
+        // The proxy has been stopped, so no owner holds it anymore.
+        privateDnsProxyHeld_ = false;
+        shareProxyHeld_ = false;
+        return ret;
+    }
+    if (owner == DnsProxyOwner::PRIVATE_DNS) {
+        privateDnsProxyHeld_ = true;
+    } else {
+        shareProxyHeld_ = true;
+    }
+    firstAcquire = true;
+    return NetManagerStandard::NETMANAGER_SUCCESS;
+}
+
+void DnsManager::ReleaseDnsProxyListen(DnsProxyOwner owner)
+{
+    std::lock_guard<std::mutex> lock(proxyOwnerMutex_);
+    if (owner == DnsProxyOwner::PRIVATE_DNS) {
+        privateDnsProxyHeld_ = false;
+    } else {
+        shareProxyHeld_ = false;
+    }
+    if (!privateDnsProxyHeld_ && !shareProxyHeld_) {
+        dnsProxyListen_->OffListen();
+        // Wait for the listen thread to exit so a following acquire cannot race with it.
+        if (!dnsProxyListen_->WaitListenStopped(DNS_PROXY_STOP_TIMEOUT_MS)) {
+            NETNATIVE_LOGE("DnsProxy listen thread did not stop after release");
+        }
+        return;
+    }
+    // Network share still holds the proxy, so it must stay on all interfaces. Otherwise private DNS
+    // is the only user and the proxy must be rebound to loopback.
+    bool loopbackOnly = !shareProxyHeld_;
+    if (dnsProxyListen_->IsListening() && dnsProxyListen_->IsBindLoopbackOnly() != loopbackOnly) {
+        int32_t ret = EnsureDnsProxyListening(loopbackOnly);
+        if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
+            NETNATIVE_LOGE("Rebind dns proxy failed, ret[%{public}d]", ret);
+            // The proxy has been stopped, so no owner holds it anymore.
+            privateDnsProxyHeld_ = false;
+            shareProxyHeld_ = false;
+        }
+    }
+}
+
+int32_t DnsManager::EnsureDnsProxyListening(bool loopbackOnly)
+{
+    if (dnsProxyListen_->IsListening()) {
+        if (dnsProxyListen_->IsBindLoopbackOnly() == loopbackOnly) {
+            return NetManagerStandard::NETMANAGER_SUCCESS;
+        }
+        NETNATIVE_LOGI("DnsProxy rebind, loopbackOnly:%{public}d -> %{public}d",
+                       dnsProxyListen_->IsBindLoopbackOnly(), loopbackOnly);
+        dnsProxyListen_->OffListen();
+        if (!dnsProxyListen_->WaitListenStopped(DNS_PROXY_STOP_TIMEOUT_MS)) {
+            NETNATIVE_LOGE("DnsProxy listen thread did not stop, skip rebind");
+            return NetManagerStandard::NETMANAGER_ERROR;
+        }
+    }
+    dnsProxyListen_->SetBindLoopbackOnly(loopbackOnly);
+    dnsProxyListen_->OnListen();
+    std::shared_ptr<DnsProxyListen> proxy = dnsProxyListen_;
+    auto listenPromise = std::make_shared<std::promise<bool>>();
+    auto listenFuture = listenPromise->get_future();
+    std::thread t([proxy, listenPromise] () {
+        NETNATIVE_LOG_D("begin StartProxyListen");
+        proxy->StartListen([listenPromise](bool success) {
+            listenPromise->set_value(success);
+        });
+    });
+    std::string threadName = "DnsPxyListen";
+    pthread_setname_np(t.native_handle(), threadName.c_str());
+    t.detach();
+    if (listenFuture.wait_for(std::chrono::milliseconds(DNS_PROXY_STOP_TIMEOUT_MS)) !=
+        std::future_status::ready) {
+        NETNATIVE_LOGE("StartDnsProxyListen timed out");
+        dnsProxyListen_->OffListen();
+        return NetManagerStandard::NETMANAGER_ERROR;
+    }
+    if (!listenFuture.get()) {
+        NETNATIVE_LOGE("StartDnsProxyListen failed");
+        dnsProxyListen_->OffListen();
+        return NetManagerStandard::NETMANAGER_ERROR;
+    }
+    return NetManagerStandard::NETMANAGER_SUCCESS;
 }
 
 void DnsManager::GetDumpInfo(std::string &info)
@@ -338,9 +483,12 @@ void DnsManager::RegisterFirewallDnsProviders()
         return;
     }
     /* Server-set provider: stateless read of DnsParamCache — no lifetime
-     * coupling to this manager. */
-    bpf->RegisterDnsServerSetProvider([](std::vector<std::string> &servers) {
-        return DnsParamCache::GetInstance().GetBaseDnsServers(servers);
+     * coupling to this manager. Per-user: base chain UNION that user's
+     * RULE_DNS servers — the resolver face substitutes RULE_DNS servers
+     * into per-app configs, so the authorization face must recognize them
+     * or default-deny drops every query to them at the DNS gate. */
+    bpf->RegisterDnsServerSetProvider([](int32_t userId, std::vector<std::string> &servers) {
+        return DnsParamCache::GetInstance().GetAuthorizedDnsServers(userId, servers);
     });
     /* Pre-warm resolver: weak_ptr only — the bpf singleton may outlive this
      * manager, a dangling strong ref must never keep it half-alive. */

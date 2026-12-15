@@ -21,6 +21,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <regex>
 #include <string>
 #include <vector>
 #include <thread>
@@ -386,6 +387,7 @@ public:
     int32_t SetNetInterfaceIpAddress(const std::string &iface, const std::string &ipAddress) override;
     int32_t SetInterfaceUp(const std::string &iface) override;
     int32_t SetInterfaceDown(const std::string &iface) override;
+    int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList) override;
     int32_t AddNetworkRoute(int32_t netId, const std::string &ifName,
                             const std::string &destination, const std::string &nextHop) override;
     int32_t RemoveNetworkRoute(int32_t netId, const std::string &ifName,
@@ -582,6 +584,7 @@ private:
     void HandleNetLinkHttpProxyChange(const HttpProxy &oldHttpProxy, const HttpProxy &newHttpProxy);
     void RequestAllNetworkExceptDefault();
     void LoadGlobalHttpProxy(UserIdType userIdType, HttpProxy &httpProxy);
+    void LoadPrivateDnsConfig();
     void UpdateGlobalHttpProxy(const HttpProxy &httpProxy);
     void ProcessHttpProxyCancel(const sptr<NetSupplier> &supplier);
     void ActiveHttpProxy();
@@ -603,7 +606,7 @@ private:
     void OnNetSysRestart();
 
     bool IsSupplierMatchRequestAndNetwork(sptr<NetSupplier> ns);
-    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> GetPreferredRegex(const std::string &filePath = "");
     bool IsValidDecValue(const std::string &inputValue);
     int32_t GetDelayNotifyTime();
     int32_t NetDetectionForDnsHealthSync(int32_t netId, bool dnsHealthSuccess);
@@ -641,10 +644,6 @@ private:
     bool IsInRequestNetUids(int32_t uid);
     void NotifyNetBearerTypeChange();
     void ReportFaultEventIfUidNotMatch(sptr<NetSupplier> &supplier, int32_t callingUid);
-#ifdef SUPPORT_SYSVPN
-    int32_t realCallingUid_ = -1;
-    bool IsCallingUserSupplier(uint32_t supplierId);
-#endif // SUPPORT_SYSVPN
 #ifdef FEATURE_SUPPORT_POWERMANAGER
     void StopAllNetDetection();
     void StartAllNetDetection();
@@ -654,10 +653,30 @@ private:
     sptr<NetSupplier> GetSupplierByNetId(int32_t netId);
     void RegisterNetDataShareObserver();
     void UnregisterNetDataShareObserver();
+    void RegisterPrivateDnsDataShareObserver();
+    void UnregisterPrivateDnsDataShareObserver();
+    void HandlePrivateDnsDataShareMessage();
+    void ApplyPrivateDnsSettings();
     NetBearType GetDefaultNetSupplierType();
     uint32_t GetDefaultNetSupplierId();
     void RegisterAppStateAware();
-    bool IsInPreferredList(const std::string& hostName, const std::vector<std::string> &Regexlist);
+    struct PreferredRegexSnapshot {
+        std::vector<std::regex> legacyRegex;
+        std::vector<std::regex> currentRegex;
+    };
+    bool IsInPreferredList(const std::string &hostName, const std::vector<std::regex> &regexList);
+    void SubscribePreferCellularCfgUpdate();
+    void SchedulePreferCellularSubscribeRetry();
+    void DoPreferCellularSubscribeRetry();
+    void HandlePreferCellularCfgUpdate(const std::string &type, const std::string &subtype);
+    std::shared_ptr<const PreferredRegexSnapshot> GetPreferredRegexFromCache();
+    std::shared_ptr<const PreferredRegexSnapshot> BuildPreferredRegexSnapshot(
+        const std::tuple<std::vector<std::string>, std::vector<std::string>> &merged);
+    std::vector<std::regex> CompilePreferredRegexList(const std::vector<std::string> &patterns);
+    bool CopyCloudPushRegexFile();
+    FILE *OpenCloudPushRegexSourceFile();
+    bool PersistPreferredRegexCopy(FILE *srcFile, FILE *dstFile);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> MergePreferredRegex();
 
 private:
     enum ServiceRunningState {
@@ -722,7 +741,16 @@ private:
     ProbeUrls probeUrl_;
     std::function<void()> onChange_;
 
+    std::function<void()> privateDnsOnChange_;
+    std::mutex privateDnsDataShareMutex_;
+    std::mutex privateDnsStateMutex_;
+    int32_t lastPrivateDnsMode_ = 0;
+    std::string lastPrivateDnsHostName_;
+    bool privateDnsApplied_ = false;
+    std::atomic<int32_t> privateDnsLoadRetryCount_{0};
+
     std::atomic<bool> isObserverRegistered_ = false;
+    bool isPrivateDnsObserverRegistered_ = false;
     bool hasSARemoved_ = false;
     std::atomic<bool> isInSleep_ = false;
     static constexpr int32_t INVALID_USER_ID = -1;
@@ -807,6 +835,14 @@ private:
     std::mutex dataShareMutexWait;
     std::condition_variable dataShareWait;
     std::shared_ptr<NetConnListener> subscriberPtr_ = nullptr;
+    std::shared_ptr<NetConnListener> preferCellularSubscriberPtr_ = nullptr;
+    int32_t preferCellularSubscribeRetryCount_ = 0;
+    ffrt::recursive_mutex preferCellularMutex_;
+    ffrt::mutex preferredRegexMutex_;
+    ffrt::mutex preferredRegexCopyMutex_;
+    std::shared_ptr<const PreferredRegexSnapshot> preferredRegexSnapshot_ = nullptr;
+    std::string cloudPushRegexPath_;
+    std::string cloudPushRegexCopyPath_;
     bool isScreenOn_ = true;
     int32_t dualStackProbeTime_ = 0;
     std::function<bool(const NetRequest &)> controlFunc_;

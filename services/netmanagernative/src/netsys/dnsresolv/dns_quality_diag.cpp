@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -20,10 +21,31 @@
 #include "dns_quality_diag.h"
 #include "net_conn_client.h"
 #include "net_handle.h"
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+#include "net_manager_constants.h"
+#endif
 
 namespace OHOS::nmd {
 namespace {
 using namespace OHOS::NetsysNative;
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+bool IsPrivateDnsLoopBackServer(const char *addr)
+{
+    if (addr == nullptr) {
+        return false;
+    }
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    (void)DnsParamCache::GetInstance().GetPrivateDnsConfig(mode, hostName);
+    // Only strict mode guarantees DoT. AUTO may fall back to UDP, so labeling it as DoT would
+    // misreport the protocol when the loopback proxy is not actually using TLS.
+    if (mode != NetManagerStandard::PRIVATE_DNS_MODE_STRICT) {
+        return false;
+    }
+    return strcmp(addr, LOOP_BACK_ADDR1) == 0 || strcmp(addr, LOOP_BACK_ADDR2) == 0 ||
+        strcmp(addr, "::1") == 0;
+}
+#endif
 }
 
 const char *DNS_DIAG_WORK_THREAD = "DNS_DIAG_WORK_THREAD";
@@ -129,6 +151,11 @@ void DnsQualityDiag::ParseDnsSever(uint32_t size, DnsServerInfo* serverInfo,
         }
         ai.protocol_ = tmp->queryProtocol == SOCK_STREAM ? NetsysNative::SERVER_PROTOCOL_TCP :
             NetsysNative::SERVER_PROTOCOL_UDP;
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+        if (IsPrivateDnsLoopBackServer(tmp->addr)) {
+            ai.protocol_ = NetsysNative::SERVER_PROTOCOL_DOT;
+        }
+#endif
         size_t addrLen = strnlen(tmp->addr, sizeof(tmp->addr));
         ai.addr_ = std::string(tmp->addr, addrLen);
         report.serverlist_.push_back(ai);
@@ -272,13 +299,13 @@ int32_t DnsQualityDiag::ReportDnsQueryResult(PostDnsQueryParam queryParam, AddrI
         if (addrSize > 0 && addrinfo != nullptr) {
             ParseDnsQueryReportAddr(addrSize, addrinfo, report);
         }
-        std::shared_ptr<NetsysNative::NetDnsQueryResultReport> rpt =
-            std::make_shared<NetsysNative::NetDnsQueryResultReport>(report);
-        auto event = AppExecFwk::InnerEvent::Get(DnsQualityEventHandler::MSG_DNS_QUERY_RESULT_REPORT, rpt);
         if (handler_ == nullptr) {
             NETNATIVE_LOGE("handler_ is nullptr");
             return -1;
         }
+        std::shared_ptr<NetsysNative::NetDnsQueryResultReport> rpt =
+            std::make_shared<NetsysNative::NetDnsQueryResultReport>(report);
+        auto event = AppExecFwk::InnerEvent::Get(DnsQualityEventHandler::MSG_DNS_QUERY_RESULT_REPORT, rpt);
         handler_->SendEvent(event);
     }
 
@@ -301,14 +328,14 @@ int32_t DnsQualityDiag::ReportDnsQueryAbnormal(uint32_t eventfailcause, PostDnsQ
     if (queryParam.addrSize > 0 && addrinfo != nullptr) {
         ParseDnsQueryReportAddr(queryParam.addrSize, addrinfo, report);
     }
-    std::shared_ptr<DnsAbnormalInfo> rpt = std::make_shared<DnsAbnormalInfo>();
-    rpt->eventfailcause = eventfailcause;
-    rpt->report = report;
-    auto event = AppExecFwk::InnerEvent::Get(DnsQualityEventHandler::MSG_DNS_QUERY_ABNORMAL_REPORT, rpt);
     if (handler_ == nullptr) {
         NETNATIVE_LOGE("handler_ is nullptr");
         return -1;
     }
+    std::shared_ptr<DnsAbnormalInfo> rpt = std::make_shared<DnsAbnormalInfo>();
+    rpt->eventfailcause = eventfailcause;
+    rpt->report = report;
+    auto event = AppExecFwk::InnerEvent::Get(DnsQualityEventHandler::MSG_DNS_QUERY_ABNORMAL_REPORT, rpt);
     handler_->SendEvent(event);
     return 0;
 }

@@ -28,6 +28,7 @@
 #include "net_interface_callback_stub.h"
 #include "netmanager_base_test_security.h"
 #include "net_conn_types.h"
+#include "netsys_controller.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -38,6 +39,78 @@ constexpr uint32_t TEST_UINT32_VALUE = 1;
 constexpr uint16_t TEST_UINT16_VALUE = 1;
 constexpr const char *TEST_STRING_VALUE = "test";
 constexpr const char *TEST_DOMAIN = "test.com";
+
+// 构造时设置 EDM 权限 mock，析构时恢复默认 true，保证 ASSERT 中途退出也能还原权限状态。
+class EdmPermissionScopeGuard {
+public:
+    explicit EdmPermissionScopeGuard(bool result)
+    {
+        SetMockEdmPolicyPermissionResult(result);
+    }
+    ~EdmPermissionScopeGuard()
+    {
+        SetMockEdmPolicyPermissionResult(true);
+    }
+    EdmPermissionScopeGuard(const EdmPermissionScopeGuard &) = delete;
+    EdmPermissionScopeGuard &operator=(const EdmPermissionScopeGuard &) = delete;
+};
+
+// 用例结束时清除 adminDown 标记；mark 为 true 时构造即标记，替代手工 Mark/Clear 配对。
+class AdminDownScopeGuard {
+public:
+    explicit AdminDownScopeGuard(const std::string &iface, bool mark = false) : iface_(iface)
+    {
+        if (mark) {
+            NetsysController::GetInstance().MarkAdminDown(iface_);
+        }
+    }
+    ~AdminDownScopeGuard()
+    {
+        NetsysController::GetInstance().ClearAdminDown(iface_);
+    }
+    AdminDownScopeGuard(const AdminDownScopeGuard &) = delete;
+    AdminDownScopeGuard &operator=(const AdminDownScopeGuard &) = delete;
+
+private:
+    std::string iface_;
+};
+
+// 用例结束时把 mock 返回码恢复为默认 SUCCESS，替代手工赋值-复位配对。
+class MockRetScopeGuard {
+public:
+    MockRetScopeGuard(int32_t &target, int32_t value) : target_(target)
+    {
+        target_ = value;
+    }
+    ~MockRetScopeGuard()
+    {
+        target_ = NETMANAGER_SUCCESS;
+    }
+    MockRetScopeGuard(const MockRetScopeGuard &) = delete;
+    MockRetScopeGuard &operator=(const MockRetScopeGuard &) = delete;
+
+private:
+    int32_t &target_;
+};
+
+// 置空 NetsysController 单例 netsysService_，析构自动复原，避免 ASSERT 失败后残留 nullptr。
+class NullServiceScopeGuard {
+public:
+    NullServiceScopeGuard()
+        : saved_(NetsysController::GetInstance().netsysService_)
+    {
+        NetsysController::GetInstance().netsysService_ = nullptr;
+    }
+    ~NullServiceScopeGuard()
+    {
+        NetsysController::GetInstance().netsysService_ = saved_;
+    }
+    NullServiceScopeGuard(const NullServiceScopeGuard &) = delete;
+    NullServiceScopeGuard &operator=(const NullServiceScopeGuard &) = delete;
+
+private:
+    sptr<INetsysControllerService> saved_;
+};
 } // namespace
 
 class INetFactoryResetCallbackTest : public IRemoteStub<INetFactoryResetCallback> {
@@ -979,6 +1052,118 @@ HWTEST_F(NetConnServiceStubTest, SetInterfaceUpDownTest002, TestSize.Level1)
 
     int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_DOWN);
     EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceDownAdminDownMarkTest001, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(true);
+    AdminDownScopeGuard adminGuard(TEST_STRING_VALUE);
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_DOWN);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceDownAdminDownMarkTest002, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(false);
+    AdminDownScopeGuard adminGuard(TEST_STRING_VALUE);
+    NetsysController::GetInstance().ClearAdminDown(TEST_STRING_VALUE);
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_DOWN);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceDownAdminDownMarkTest003, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(true);
+    AdminDownScopeGuard adminGuard(TEST_STRING_VALUE);
+    NetsysController::GetInstance().ClearAdminDown(TEST_STRING_VALUE);
+    MockRetScopeGuard retGuard(MockNetConnServiceStub::mockSetInterfaceDownRet_, NETMANAGER_ERR_OPERATION_FAILED);
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+    MessageParcel reply;
+
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_DOWN, reply);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    int32_t replyRet = NETMANAGER_SUCCESS;
+    EXPECT_TRUE(reply.ReadInt32(replyRet));
+    EXPECT_EQ(replyRet, NETMANAGER_ERR_OPERATION_FAILED);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceUpAdminDownClearTest001, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(true);
+    AdminDownScopeGuard adminGuard(TEST_STRING_VALUE);
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(TEST_STRING_VALUE), NETMANAGER_SUCCESS);
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_UP);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_FALSE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceUpAdminDownClearTest002, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(false);
+    AdminDownScopeGuard adminGuard(TEST_STRING_VALUE);
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(TEST_STRING_VALUE), NETMANAGER_SUCCESS);
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_UP);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceUpAdminDownClearFailTest001, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(true);
+    NullServiceScopeGuard nullGuard;
+
+    MessageParcel data;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+    MessageParcel reply;
+
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_UP, reply);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    int32_t replyRet = NETMANAGER_ERR_OPERATION_FAILED;
+    EXPECT_TRUE(reply.ReadInt32(replyRet));
+    EXPECT_EQ(replyRet, NETMANAGER_SUCCESS);
+    // null service 下 ForceSetUp 失败但 ClearAdminDown 也失败（无服务），
+    // adminDownMap_ 不会被改变；guard 析构自动恢复 netsysService_
+}
+
+HWTEST_F(NetConnServiceStubTest, SetInterfaceUpAdminDownNotClearOnFailTest001, TestSize.Level1)
+{
+    EdmPermissionScopeGuard edmGuard(true);
+    AdminDownScopeGuard adminGuard(TEST_STRING_VALUE);
+    EXPECT_EQ(NetsysController::GetInstance().MarkAdminDown(TEST_STRING_VALUE), NETMANAGER_SUCCESS);
+    ASSERT_TRUE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
+    MockRetScopeGuard retGuard(MockNetConnServiceStub::mockForceSetInterfaceUpRet_, NETMANAGER_ERR_OPERATION_FAILED);
+    MessageParcel data;
+    MessageParcel reply;
+    EXPECT_TRUE(data.WriteInterfaceToken(NetConnServiceStub::GetDescriptor()));
+    EXPECT_TRUE(data.WriteString(TEST_STRING_VALUE));
+    int32_t ret = SendRemoteRequest(data, ConnInterfaceCode::CMD_NM_SET_INTERFACE_UP, reply);
+    EXPECT_EQ(ret, NETMANAGER_SUCCESS);
+    int32_t replyRet = NETMANAGER_SUCCESS;
+    EXPECT_TRUE(reply.ReadInt32(replyRet));
+    EXPECT_NE(replyRet, NETMANAGER_SUCCESS);
+    EXPECT_TRUE(NetsysController::GetInstance().IsAdminDown(TEST_STRING_VALUE));
 }
 
 HWTEST_F(NetConnServiceStubTest, SetNetInterfaceIpAddressTest001, TestSize.Level1)

@@ -14,6 +14,7 @@
  */
 
 import {AsyncCallback, Callback} from './basic';
+import connection from './@ohos.net.connection';
 
 /**
  * Obtains traffic statistics.
@@ -22,8 +23,10 @@ import {AsyncCallback, Callback} from './basic';
  * @syscap SystemCapability.Communication.NetManager.Core
  */
 declare namespace statistics {
+  type NetBearType = connection.NetBearType;
+
   /**
-   * Queries the data traffic (including all TCP and UDP data packets) received through a specified NIC.
+ * Queries the data traffic (including all TCP and UDP data packets) received through a specified NIC.
    *
    * @param nic Indicates the NIC name.
    * @param callback Returns the data traffic received through the specified NIC.
@@ -93,6 +96,66 @@ declare namespace statistics {
   function getUidTxBytes(uid: number): Promise<number>;
 
   /**
+   * Obtains the total downlink traffic (in bytes) of a specified application on each
+   * network bearer type from the last startup to the time when this API is called.
+   * This method applies only to system applications and your own applications.
+   *
+   * > **NOTE**
+   * >
+   * > - Currently, only the downlink traffic of the cellular and Wi-Fi bearer types can
+   * >   be obtained. The returned object always contains the cellular and Wi-Fi keys,
+   * >   whose values are 0 when there is no traffic of the corresponding bearer type.
+   * > - Cellular traffic of both SIM slots is merged into the cellular bearer type.
+   * > - The statistics do not include traffic forwarded by the distributed (RGM) proxy.
+   * > - The sum of the traffic of each bearer type may be less than the result of
+   * >   getUidRxBytes, because the latter counts traffic of all bearers (for example,
+   * >   Bluetooth and Ethernet). In addition, due to different kernel accounting rules,
+   * >   a minor deviation may exist between the sum and the result of getUidRxBytes.
+   *
+   * @param uid Indicates the UID of the application. Querying the traffic
+   * of another application requires the ohos.permission.GET_NETWORK_STATS permission.
+   * @returns Returns the downlink traffic indexed by bearer type.
+   * @throws { BusinessError } 201 - Permission denied.
+   * @throws { BusinessError } 401 - Parameter error.
+   * @throws { BusinessError } 2100002 - Failed to connect to the service.
+   * @throws { BusinessError } 2100003 - System internal error.
+   * @syscap SystemCapability.Communication.NetManager.Core
+   * @stagemodelonly
+   * @since 26.2.0 dynamic&static
+   */
+  function getUidRxBytesByBearType(uid: number): Promise<NetBytesByBearType>;
+
+  /**
+   * Obtains the total uplink traffic (in bytes) of a specified application on each
+   * network bearer type from the last startup to the time when this API is called.
+   * This method applies only to system applications and your own applications.
+   *
+   * > **NOTE**
+   * >
+   * > - Currently, only the uplink traffic of the cellular and Wi-Fi bearer types can
+   * >   be obtained. The returned object always contains the cellular and Wi-Fi keys,
+   * >   whose values are 0 when there is no traffic of the corresponding bearer type.
+   * > - Cellular traffic of both SIM slots is merged into the cellular bearer type.
+   * > - The statistics do not include traffic forwarded by the distributed (RGM) proxy.
+   * > - The sum of the traffic of each bearer type may be less than the result of
+   * >   getUidTxBytes, because the latter counts traffic of all bearers (for example,
+   * >   Bluetooth and Ethernet). In addition, due to different kernel accounting rules,
+   * >   a minor deviation may exist between the sum and the result of getUidTxBytes.
+   *
+   * @param uid Indicates the UID of the application. Querying the traffic
+   * of another application requires the ohos.permission.GET_NETWORK_STATS permission.
+   * @returns Returns the uplink traffic indexed by bearer type.
+   * @throws { BusinessError } 201 - Permission denied.
+   * @throws { BusinessError } 401 - Parameter error.
+   * @throws { BusinessError } 2100002 - Failed to connect to the service.
+   * @throws { BusinessError } 2100003 - System internal error.
+   * @syscap SystemCapability.Communication.NetManager.Core
+   * @stagemodelonly
+   * @since 26.2.0 dynamic&static
+   */
+  function getUidTxBytesByBearType(uid: number): Promise<NetBytesByBearType>;
+
+  /**
    * Register notifications of network traffic updates.
    *
    * @permission ohos.permission.CONNECTIVITY_INTERNAL
@@ -154,6 +217,19 @@ declare namespace statistics {
     rxPackets: number;
     txPackets: number;
   }
+  
+  /**
+   * A collection of traffic (in bytes) indexed by NetBearType.
+   *
+   * The cellular and Wi-Fi keys always exist in the collection and are set to 0 when
+   * there is no traffic of the corresponding bearer type. Keys of other bearer types
+   * (for example, the Ethernet key) are not returned currently.
+   *
+   * @syscap SystemCapability.Communication.NetManager.Core
+   * @stagemodelonly
+   * @since 26.2.0 dynamic&static
+   */
+  export type NetBytesByBearType = Partial<Record<NetBearType, long>>;
 }
 
 export default statistics;

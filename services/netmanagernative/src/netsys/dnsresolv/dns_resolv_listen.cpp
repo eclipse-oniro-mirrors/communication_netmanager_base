@@ -23,6 +23,7 @@
 #include "init_socket.h"
 #include "net_conn_client.h"
 #include "net_handle.h"
+#include "net_manager_constants.h"
 #include "netsys_client.h"
 #ifdef USE_SELINUX
 #include "selinux/selinux.h"
@@ -32,7 +33,6 @@
 #include "dns_resolv_listen.h"
 #include "epoller.h"
 #include "fwmark_client.h"
-#include "parameters.h"
 
 namespace OHOS::nmd {
 static constexpr const uint32_t MAX_LISTEN_NUM = 1024;
@@ -41,9 +41,21 @@ static constexpr const uint32_t DNS_QUERY_ABNORMAL_SIZE =
 sizeof(int32_t) + sizeof(int32_t) + sizeof(DnsProcessInfoExt) + sizeof(int32_t) + sizeof(int8_t);
 static constexpr const uint32_t DNS_POST_QUERY_PARAM_SIZE =
     sizeof(uint32_t) + sizeof(int32_t) + sizeof(uint32_t) + sizeof(int32_t) + sizeof(QueryParam);
-const std::string PUBLIC_DNS_SERVER = "persist.sys.netsysnative_dns_servers_backup";
+ /* PUBLIC_DNS_SERVER moved to dns_param_cache.h: the firewall
+  * authorization face (GetAuthorizedDnsServers) reads the same parameter
+  * and the two must never drift apart. */
 using namespace NetManagerStandard;
 static constexpr int32_t DNS_REPLACE_NUM = 2;
+
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+static bool IsPrivateDnsEnabled()
+{
+    int32_t mode = PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    (void)DnsParamCache::GetInstance().GetPrivateDnsConfig(mode, hostName);
+    return mode != PRIVATE_DNS_MODE_OFF;
+}
+#endif
 
 // LCOV_EXCL_START
 static bool GetPeerUid(int fd, uint32_t &peerUid)
@@ -127,7 +139,11 @@ private:
 void DnsResolvListenInternal::AddPublicDnsServers(ResolvConfig &sendData, size_t serverSize)
 {
     size_t limit = (serverSize > MAX_SERVER_NUM) ? MAX_SERVER_NUM : serverSize;
-    std::string publicDnsServer = OHOS::system::GetParameter(PUBLIC_DNS_SERVER, "");
+    /* Single read point: DnsParamCache::GetPublicDnsBackupServer — the
+     * firewall authorization face (GetAuthorizedDnsServers) reads the SAME
+     * parameter; a local GetParameter here is how the two faces drifted
+     * apart before. */
+    std::string publicDnsServer = DnsParamCache::GetInstance().GetPublicDnsBackupServer();
     size_t i = 0;
     for (; i < limit; i++) {
         if (strcmp(sendData.nameservers[i], publicDnsServer.c_str()) == 0) {
@@ -148,7 +164,8 @@ void DnsResolvListenInternal::AddPublicDnsServers(ResolvConfig &sendData, size_t
 
 void DnsResolvListenInternal::AddPublicDnsServersExt(ResolvConfigExt &sendData, size_t serverSize)
 {
-    std::string publicDnsServer = OHOS::system::GetParameter(PUBLIC_DNS_SERVER, "");
+    /* Single read point — see AddPublicDnsServers above. */
+    std::string publicDnsServer = DnsParamCache::GetInstance().GetPublicDnsBackupServer();
     size_t i = 0;
     for (; i < serverSize; i++) {
         if (strcmp(sendData.nameservers[i], publicDnsServer.c_str()) == 0) {
@@ -190,48 +207,80 @@ static void ReplaceDnsServer(ResolvConfig &sendData, const std::vector<std::stri
     }
 }
 
-void DnsResolvListenInternal::ProcGetConfigCommand(int clientSockFd, uint16_t netId, uint32_t uid)
-{
-    NETNATIVE_LOG_D("DnsResolvListenInternal::ProcGetConfigCommand uid = [%{public}u]", uid);
-    ResolvConfig sendData = {0};
+struct ResolvConfigQuery {
     std::vector<std::string> servers;
     std::vector<std::string> domains;
     uint16_t baseTimeoutMsec = DEFAULT_TIMEOUT;
     uint8_t retryCount = DEFAULT_RETRY;
+};
+
+static int32_t GetResolvConfigForClient(uint16_t netId, uint32_t uid, ResolvConfigQuery &query)
+{
+    /* Both branches key the RULE_DNS substitution on this request's uid —
+     * no cross-request state. netId == 0 keeps the historical VPN-first
+     * shape; an explicit netId resolves that network's base chain.
+     */
+    if (netId == 0) {
+        return DnsParamCache::GetInstance().GetResolverConfig(netId, uid, query.servers, query.domains,
+                                                              query.baseTimeoutMsec, query.retryCount);
+    }
+    return DnsParamCache::GetInstance().GetResolverConfigForApp(netId, uid, query.servers, query.domains,
+                                                                query.baseTimeoutMsec, query.retryCount);
+}
+
+static void ApplyPrivateDnsOverride(uint16_t netId, uint32_t uid, std::vector<std::string> &servers,
+    int32_t &status, bool &privateDnsEnabled)
+{
+    privateDnsEnabled = false;
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    if (!IsPrivateDnsEnabled()) {
+        return;
+    }
+    // VPN per-uid DNS config takes precedence over private DNS on the default network.
+    bool vpnConfigUsed = DnsParamCache::GetInstance().IsVpnOpen() && netId == 0 &&
+                         DnsParamCache::GetInstance().IsVpnUid(uid);
+    if (vpnConfigUsed) {
+        return;
+    }
+    servers.assign(1, LOOP_BACK_ADDR1);
+    status = 0;
+    privateDnsEnabled = true;
+#endif
+}
+
+void DnsResolvListenInternal::ProcGetConfigCommand(int clientSockFd, uint16_t netId, uint32_t uid)
+{
+    NETNATIVE_LOG_D("DnsResolvListenInternal::ProcGetConfigCommand uid = [%{public}u]", uid);
+    ResolvConfig sendData = {0};
+    ResolvConfigQuery query;
     bool isUserDefinedDnsServer = false;
 
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-#endif
-
-    int status;
-    if (DnsParamCache::GetInstance().IsVpnOpen() && netId == 0) {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), uid, servers, domains,
-                                                                baseTimeoutMsec, retryCount);
-    } else {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), servers, domains,
-                                                                baseTimeoutMsec, retryCount);
-    }
-    DNS_CONFIG_PRINT("GetResolverConfig status: %{public}d", status);
+    int32_t status = GetResolvConfigForClient(netId, uid, query);
+    bool privateDnsEnabled = false;
+    ApplyPrivateDnsOverride(netId, uid, query.servers, status, privateDnsEnabled);
     if (status < 0) {
         sendData.error = status;
     } else {
-        sendData.retryCount = retryCount;
-        sendData.timeoutMs = baseTimeoutMsec;
+        sendData.retryCount = query.retryCount;
+        sendData.timeoutMs = query.baseTimeoutMsec;
         size_t i = 0;
-        for (; i < std::min<size_t>(MAX_SERVER_NUM - 1, servers.size()); i++) {
-            if (memcpy_s(sendData.nameservers[i], sizeof(sendData.nameservers[i]), servers[i].c_str(),
-                         servers[i].length()) < 0) {
+        for (; i < std::min<size_t>(MAX_SERVER_NUM - 1, query.servers.size()); i++) {
+            if (memcpy_s(sendData.nameservers[i], sizeof(sendData.nameservers[i]), query.servers[i].c_str(),
+                         query.servers[i].length()) < 0) {
                 DNS_CONFIG_PRINT("mem copy failed");
                 continue;
             }
             DNS_CONFIG_PRINT("i = %{public}d sendData.nameservers: %{public}s", i, sendData.nameservers[i]);
         }
         sendData.nonPublicNum = i;
-        ReplaceDnsServer(sendData, servers);
+        if (!privateDnsEnabled) {
+            ReplaceDnsServer(sendData, query.servers);
+        }
         // the last one is for baidu DNS Server
 #ifdef ENABLE_PUBLIC_DNS_SERVER
-        AddPublicDnsServers(sendData, i);
+        if (!privateDnsEnabled) {
+            AddPublicDnsServers(sendData, i);
+        }
 #endif
     }
     if (!PollSendData(clientSockFd, reinterpret_cast<char *>(&sendData), sizeof(ResolvConfig))) {
@@ -244,34 +293,22 @@ void DnsResolvListenInternal::ProcGetConfigCommandExt(int clientSockFd, uint16_t
 {
     NETNATIVE_LOG_D("DnsResolvListenInternal::ProcGetConfigCommandExt uid = [%{public}u]", uid);
     ResolvConfigExt sendData = {0};
-    std::vector<std::string> servers;
-    std::vector<std::string> domains;
-    uint16_t baseTimeoutMsec = DEFAULT_TIMEOUT;
-    uint8_t retryCount = DEFAULT_RETRY;
+    ResolvConfigQuery query;
     bool isUserDefinedDnsServer = false;
 
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-#endif
-
-    int status;
-    if (DnsParamCache::GetInstance().IsVpnOpen() && netId == 0) {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), uid, servers, domains,
-                                                                baseTimeoutMsec, retryCount);
-    } else {
-        status = DnsParamCache::GetInstance().GetResolverConfig(static_cast<uint16_t>(netId), servers, domains,
-                                                                baseTimeoutMsec, retryCount);
-    }
+    int32_t status = GetResolvConfigForClient(netId, uid, query);
     DNS_CONFIG_PRINT("GetResolverConfig status: %{public}d", status);
+    bool privateDnsEnabled = false;
+    ApplyPrivateDnsOverride(netId, uid, query.servers, status, privateDnsEnabled);
     if (status < 0) {
         sendData.error = status;
     } else {
-        sendData.retryCount = retryCount;
-        sendData.timeoutMs = baseTimeoutMsec;
+        sendData.retryCount = query.retryCount;
+        sendData.timeoutMs = query.baseTimeoutMsec;
         size_t i = 0;
-        for (; i < std::min<size_t>(MAX_SERVER_NUM_EXT - 1, servers.size()); i++) {
-            if (memcpy_s(sendData.nameservers[i], sizeof(sendData.nameservers[i]), servers[i].c_str(),
-                         servers[i].length()) < 0) {
+        for (; i < std::min<size_t>(MAX_SERVER_NUM_EXT - 1, query.servers.size()); i++) {
+            if (memcpy_s(sendData.nameservers[i], sizeof(sendData.nameservers[i]), query.servers[i].c_str(),
+                         query.servers[i].length()) < 0) {
                 DNS_CONFIG_PRINT("mem copy failed");
                 continue;
             }
@@ -280,7 +317,9 @@ void DnsResolvListenInternal::ProcGetConfigCommandExt(int clientSockFd, uint16_t
         sendData.nonPublicNum = i;
         // the last one is for baidu DNS Server
 #ifdef ENABLE_PUBLIC_DNS_SERVER
-        AddPublicDnsServersExt(sendData, i);
+        if (!privateDnsEnabled) {
+            AddPublicDnsServersExt(sendData, i);
+        }
 #endif
     }
     if (!PollSendData(clientSockFd, reinterpret_cast<char *>(&sendData), sizeof(ResolvConfigExt))) {
@@ -292,9 +331,6 @@ void DnsResolvListenInternal::ProcGetConfigCommandExt(int clientSockFd, uint16_t
 void DnsResolvListenInternal::ProcGetCacheCommand(const std::string &name, int clientSockFd, uint16_t netId,
                                                   uint32_t uid)
 {
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-#endif
     auto cacheRes = DnsParamCache::GetInstance().GetDnsCache(netId, uid, name);
 
     uint32_t resNum = std::min<uint32_t>(MAX_RESULTS, static_cast<uint32_t>(cacheRes.size()));
@@ -324,11 +360,6 @@ void DnsResolvListenInternal::ProcGetCacheCommand(const std::string &name, int c
 void DnsResolvListenInternal::ProcSetCacheCommand(const std::string &name, uint16_t netId, uint32_t uid,
                                                   AddrInfoWithTtl addrInfo[MAX_RESULTS], uint32_t resNum)
 {
-#ifdef FEATURE_NET_FIREWALL_ENABLE
-    DnsParamCache::GetInstance().SetCallingUid(uid);
-
-#endif
-
     std::sort(addrInfo, addrInfo + resNum, [](const AddrInfoWithTtl &a, const AddrInfoWithTtl &b) {
         return a.ttl > b.ttl;
     });

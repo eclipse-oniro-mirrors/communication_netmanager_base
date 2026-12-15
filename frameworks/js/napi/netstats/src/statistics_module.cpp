@@ -25,6 +25,7 @@
 #include "get_traffic_stats_by_network_context.h"
 #include "get_traffic_stats_by_uid_network_context.h"
 #include "get_uid_rxbytes_context.h"
+#include "get_uid_stats_by_bear_type_context.h"
 #include "module_template.h"
 #include "napi_utils.h"
 #include "statistics_async_work.h"
@@ -61,6 +62,8 @@ constexpr const char *FUNCTION_GET_TRAFFIC_STATS_BY_NETWORK = "getTrafficStatsBy
 constexpr const char *FUNCTION_GET_TRAFFIC_STATS_BY_UID_NETWORK = "getTrafficStatsByUidNetwork";
 constexpr const char *FUNCTION_GET_SELF_TRAFFIC_STATS = "getSelfTrafficStats";
 constexpr const char *FUNCTION_GET_MONTH_TRAFFIC_STATS_BY_NETWORK = "getMonthTrafficStats";
+constexpr const char *FUNCTION_GET_UID_RX_BYTES_BY_BEAR_TYPE = "getUidRxBytesByBearType";
+constexpr const char *FUNCTION_GET_UID_TX_BYTES_BY_BEAR_TYPE = "getUidTxBytesByBearType";
 constexpr const char *FUNCTION_SET_CALIBRATION_TRAFFIC = "setCalibrationTraffic";
 constexpr const char *FUNCTION_SET_TRAFFIC_PLAN_INFO = "setTrafficPlanInfo";
 constexpr const char *FUNCTION_GET_TRAFFIC_PLAN_INFO = "getTrafficPlanInfo";
@@ -185,6 +188,20 @@ napi_value GetMonthTrafficStatsByNetwork(napi_env env, napi_callback_info info)
         StatisticsAsyncWork::GetMonthTrafficStatsByNetworkCallback);
 }
 
+napi_value GetUidRxBytesByBearType(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<GetUidStatsByBearTypeContext>(
+        env, info, FUNCTION_GET_UID_RX_BYTES_BY_BEAR_TYPE, nullptr,
+        StatisticsAsyncWork::ExecGetUidRxBytesByBearType, StatisticsAsyncWork::GetUidRxBytesByBearTypeCallback);
+}
+
+napi_value GetUidTxBytesByBearType(napi_env env, napi_callback_info info)
+{
+    return ModuleTemplate::Interface<GetUidStatsByBearTypeContext>(
+        env, info, FUNCTION_GET_UID_TX_BYTES_BY_BEAR_TYPE, nullptr,
+        StatisticsAsyncWork::ExecGetUidTxBytesByBearType, StatisticsAsyncWork::GetUidTxBytesByBearTypeCallback);
+}
+
 napi_value UpdateIfacesStats(napi_env env, napi_callback_info info)
 {
     return ModuleTemplate::Interface<UpdateIfacesStatsContext>(env, info, FUNCTION_UPDATE_IFACE_STATS, nullptr,
@@ -230,7 +247,7 @@ napi_value GetTrafficPlanInfo(napi_env env, napi_callback_info info)
                                                               StatisticsAsyncWork::GetTrafficPlanInfoCallback);
 }
 
-napi_value InitStatisticsModule(napi_env env, napi_value exports)
+void RegisterStatisticsFunctions(napi_env env, napi_value exports)
 {
     NapiUtils::DefineProperties(
         env, exports,
@@ -241,6 +258,8 @@ napi_value InitStatisticsModule(napi_env env, napi_value exports)
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_ALL_TXBYTES, GetAllTxBytes),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_UID_RXBYTES, GetUidRxBytes),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_UID_TXBYTES, GetUidTxBytes),
+            DECLARE_NAPI_FUNCTION(FUNCTION_GET_UID_RX_BYTES_BY_BEAR_TYPE, GetUidRxBytesByBearType),
+            DECLARE_NAPI_FUNCTION(FUNCTION_GET_UID_TX_BYTES_BY_BEAR_TYPE, GetUidTxBytesByBearType),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_SOCKFD_RXBYTES, GetSockfdRxBytes),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_SOCKFD_TXBYTES, GetSockfdTxBytes),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_IFACE_RXBYTES, GetIfaceRxBytes),
@@ -259,7 +278,10 @@ napi_value InitStatisticsModule(napi_env env, napi_value exports)
             DECLARE_NAPI_FUNCTION(FUNCTION_SET_TRAFFIC_PLAN_INFO, SetTrafficPlanInfo),
             DECLARE_NAPI_FUNCTION(FUNCTION_GET_TRAFFIC_PLAN_INFO, GetTrafficPlanInfo),
         });
-    
+}
+
+void InitTrafficPlanParamEnum(napi_env env, napi_value exports)
+{
     std::initializer_list<napi_property_descriptor> trafficPlanParam = {
         CreateTrafficPlanParamProperty(env, "DISPLAY_TRAFFIC_SWITCH", TrafficPlanParam::DISPLAY_TRAFFIC_SWITCH),
         CreateTrafficPlanParamProperty(env, "UNLIMIT_TRAFFIC_SWITCH", TrafficPlanParam::UNLIMIT_TRAFFIC_SWITCH),
@@ -272,6 +294,12 @@ napi_value InitStatisticsModule(napi_env env, napi_value exports)
     napi_value plan = NapiUtils::CreateObject(env);
     NapiUtils::DefineProperties(env, plan, trafficPlanParam);
     NapiUtils::SetNamedProperty(env, exports, ENUM_TRAFFIC_PLAN_PARAM, plan);
+}
+
+napi_value InitStatisticsModule(napi_env env, napi_value exports)
+{
+    RegisterStatisticsFunctions(env, exports);
+    InitTrafficPlanParamEnum(env, exports);
 
     NapiUtils::SetEnvValid(env);
     auto envWrapper = new (std::nothrow) napi_env;

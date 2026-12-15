@@ -254,6 +254,38 @@ declare namespace policy {
   function getSelfNetworkAccessPolicy(): Promise<SelfNetworkAccessPolicy>;
 
   /**
+   * Set the network access policy of the calling application itself.
+   * The policy takes effect overlaid with the user-set policy:
+   * if the user has disabled the app's network access in Settings, the network
+   * access remains disabled regardless of this setting.
+   * The policy is kept in memory only, does not affect the user-set policy,
+   * and becomes invalid after the calling application's process exits.
+   *
+   * @param { NetAccessPolicy } policy - The network access policy to set.
+   * @returns { Promise<void> }
+   * @throws { BusinessError } 401 - Parameter error.
+   * @throws { BusinessError } 2100002 - Operation failed. Cannot connect to service.
+   * @throws { BusinessError } 2100003 - System internal error.
+   * @syscap SystemCapability.Communication.NetManager.Core
+   * @since 26.1.0
+   */
+  function setAppNetAccessPolicy(policy: NetAccessPolicy): Promise<void>;
+
+  /**
+   * Query the currently effective network access policy (user policy AND app self-set policy)
+   * of the calling application. If the self-set policy conflicts with the user-set policy,
+   * the set API still returns success, and the policy actually in effect can be perceived
+   * through this API.
+   *
+   * @returns { Promise<NetAccessPolicy> }
+   * @throws { BusinessError } 2100002 - Operation failed. Cannot connect to service.
+   * @throws { BusinessError } 2100003 - System internal error.
+   * @syscap SystemCapability.Communication.NetManager.Core
+   * @since 26.1.0
+   */
+  function getAppNetAccessPolicy(): Promise<NetAccessPolicy>;
+
+  /**
    * Register uid policy change listener.
    *
    * @permission ohos.permission.CONNECTIVITY_INTERNAL

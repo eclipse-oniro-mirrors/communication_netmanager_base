@@ -23,6 +23,9 @@
 #include "system_ability_status_change_stub.h"
 
 #include "bpf_stats.h"
+#ifdef FEATURE_NETWORK_WATERMARK_ENABLE
+#include "watermark_manager.h"
+#endif
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "bpf_netfirewall.h"
 #include "ffrt.h"
@@ -58,6 +61,7 @@ public:
     int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                               const std::vector<std::string> &servers,
                               const std::vector<std::string> &domains) override;
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) override;
     int32_t GetResolverConfig(uint16_t netId, std::vector<std::string> &servers, std::vector<std::string> &domains,
                               uint16_t &baseTimeoutMsec, uint8_t &retryCount) override;
     int32_t CreateNetworkCache(uint16_t netId, bool isVpnNet = false) override;
@@ -146,6 +150,8 @@ public:
     int32_t SetDpaCellularSharingTraffic(NetworkDpaTrafficReport &traffic) override;
     int32_t GetTotalStats(uint64_t &stats, uint32_t type) override;
     int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid) override;
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                  uint32_t uid) override;
     int32_t GetIfaceStats(uint64_t &stats, uint32_t type, const std::string &interfaceName) override;
     int32_t GetAllSimStatsInfo(std::vector<OHOS::NetManagerStandard::NetStatsInfo> &stats) override;
     int32_t DeleteSimStatsInfo(uint32_t uid) override;
@@ -193,6 +199,7 @@ public:
     int32_t RegisterNetFirewallCallback(const sptr<INetFirewallCallback> &callback) override;
     int32_t UnRegisterNetFirewallCallback(const sptr<INetFirewallCallback> &callback) override;
 #endif
+    int32_t SetNetworkWaterMark(int32_t mark) override;
 #ifdef FEATURE_WEARABLE_DISTRIBUTED_NET_ENABLE
     int32_t EnableWearableDistributedNetForward(const int32_t tcpPortId, const int32_t udpPortId) override;
     int32_t DisableWearableDistributedNetForward() override;
@@ -232,6 +239,10 @@ public:
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo) override;
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) override;
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) override;
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd) override;
+    int32_t TproxySocketClose(int32_t tproxyId) override;
+    int32_t TproxySocketCloseAll() override;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NfqCtx> NfqOpen() override;
     int32_t NfqClose(sptr<NfqCtx> &ctx) override;
@@ -243,7 +254,7 @@ public:
     int32_t NfqQueueSetMaxLen(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &q, uint32_t maxLen) override;
     int32_t NfqQueueSetFlag(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &q, uint32_t mask, uint32_t flag) override;
     int32_t NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &qh,
-        uint32_t packetId, int32_t verdict, uint32_t mark) override;
+        uint32_t packetId, uint32_t verdict, uint32_t mark) override;
 #endif
 
 private:
@@ -269,6 +280,8 @@ private:
     NetsysNativeService();
     bool Init();
     void MarkBooteventReady();
+    bool CreateSubManagers();
+    void InitWatermark(bool bpfLoaded);
     void GetDumpMessage(std::string &message);
     void OnNetManagerRestart();
 #ifdef FEATURE_NET_FIREWALL_ENABLE

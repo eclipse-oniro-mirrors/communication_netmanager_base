@@ -1680,6 +1680,42 @@ int32_t NetConnServiceProxy::SetInterfaceDown(const std::string &iface)
     return ret;
 }
 
+int32_t NetConnServiceProxy::GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList)
+{
+    MessageParcel data;
+    if (!WriteInterfaceToken(data)) {
+        return NETMANAGER_ERR_WRITE_DESCRIPTOR_TOKEN_FAIL;
+    }
+    MessageParcel reply;
+    int32_t error = RemoteSendRequest(static_cast<uint32_t>(ConnInterfaceCode::CMD_NM_GET_ALL_INTERFACE_STATUS),
+                                      data, reply);
+    if (error != NETMANAGER_SUCCESS) {
+        return error;
+    }
+    int32_t ret = NETMANAGER_SUCCESS;
+    if (!reply.ReadInt32(ret)) {
+        return NETMANAGER_ERR_READ_REPLY_FAIL;
+    }
+    if (ret != NETMANAGER_SUCCESS) {
+        return ret;
+    }
+    int32_t count = 0;
+    if (!reply.ReadInt32(count) || count < 0) {
+        return NETMANAGER_ERR_READ_REPLY_FAIL;
+    }
+    statusList.clear();
+    std::vector<InterfaceAdminStatus> tempList;
+    for (int32_t i = 0; i < count; i++) {
+        InterfaceAdminStatus status;
+        if (!reply.ReadString(status.ifName) || !reply.ReadBool(status.linkUp) || !reply.ReadBool(status.adminDown)) {
+            return NETMANAGER_ERR_READ_REPLY_FAIL;
+        }
+        tempList.push_back(status);
+    }
+    statusList.swap(tempList);
+    return NETMANAGER_SUCCESS;
+}
+
 int32_t NetConnServiceProxy::RemoteSendRequest(uint32_t code, MessageParcel &data, MessageParcel &reply)
 {
     sptr<IRemoteObject> remote = Remote();

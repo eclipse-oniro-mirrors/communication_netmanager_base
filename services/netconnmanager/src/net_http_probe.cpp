@@ -29,6 +29,7 @@
 #include "net_mgr_log_wrapper.h"
 #include "net_proxy_userinfo.h"
 #include "netmanager_base_common_utils.h"
+#include "portal_capability.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -55,6 +56,7 @@ const std::string CONNECTION_CLOSE_VALUE = "close";
 const std::string CONTENT_LENGTH_KEY = "content-length";
 const std::string CONNECTION_KEY = "connection";
 const std::string KEY_WORDS_REDIRECTION = "location.replace";
+const std::string PROTOCOL_RELATIVE_PREFIX = "//";
 const std::string HTML_TITLE_HTTP_EN = "http://";
 const std::string HTML_TITLE_HTTPS_EN = "https://";
 const std::string PORTAL_IFACE_FALLBACK = "wlan0";
@@ -67,6 +69,7 @@ constexpr const char *TLS12_SECURITY_CIPHER_SUITE =
         "ECDHE-ECDSA-AES128-CCM:ECDHE-ECDSA-AES256-CCM:ECDHE-ECDSA-CHACHA20-POLY1305";
 constexpr const char *TLS13_SECURITY_CIPHER_SUITE = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"
         "TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256";
+
 } // namespace
 
 NetHttpProbe::NetHttpProbe(uint32_t netId, NetBearType bearType, const NetLinkInfo &netLinkInfo,
@@ -122,13 +125,24 @@ bool NetHttpProbe::ExecuteProbe(ProbeType type, const std::string &url, NetHttpP
         return false;
     }
     NetHttp::HttpResponse response = NetHttp::NetHttpClient::GetInstance().Execute(request);
+    PortalCapability capability;
+    ParsePortalCapability(response.body, capability);
     int32_t checkedCode = CheckRespCode(response);
     std::string redirectUrl = response.redirectUrl.empty() ? response.effectiveUrl : response.redirectUrl;
-    result = NetHttpProbeResult(checkedCode, redirectUrl);
+    if (checkedCode == HTTP_OK_CODE) {
+        std::string refreshUrl = ResolvePortalRefreshUrl(response.body);
+        if (!refreshUrl.empty()) {
+            NETMGR_LOG_I("net[%{public}d] use portal refresh url", netId_);
+            redirectUrl = refreshUrl;
+        }
+    }
+    result = NetHttpProbeResult(checkedCode, redirectUrl, capability);
     NETMGR_LOG_I("Recv net[%{public}d] probe response, code:[%{public}d], raw code:[%{public}d], cost:[%{public}lld]",
                  netId_, result.GetCode(),
                  response.IsTransportSuccess() ? response.responseCode : 0,
                  static_cast<long long>(response.totalCostMs));
+    NETMGR_LOG_D("Recv net[%{public}d] probe capability, support:[%{public}d], maxDevices:[%{public}d]",
+                 netId_, capability.multiDeviceNoAuth, capability.maxDevicesPerAccount);
     return true;
 }
 
@@ -160,13 +174,13 @@ std::string NetHttpProbe::ExtractDomainFormUrl(const std::string &url)
         return std::string();
     }
 
-    size_t doubleSlashPos = url.find("//");
+    size_t doubleSlashPos = url.find(PROTOCOL_RELATIVE_PREFIX);
     if (doubleSlashPos == std::string::npos) {
         return url;
     }
 
     std::string domain;
-    size_t domainStartPos = doubleSlashPos + 2;
+    size_t domainStartPos = doubleSlashPos + PROTOCOL_RELATIVE_PREFIX.size();
     size_t domainEndPos = url.find('/', domainStartPos);
     if (domainEndPos != std::string::npos) {
         domain = url.substr(domainStartPos, domainEndPos - domainStartPos);
@@ -242,6 +256,9 @@ bool NetHttpProbe::BuildHttpRequest(ProbeType type, const std::string &url, NetH
     request.headers["Connection"] = "close";
     request.headers["User-Agent"] = DEFAULT_USER_AGENT;
     request.headers["Accept-Encoding"] = "gzip";
+    /* 多设备无感认证能力协商：携带快连请求头声明能力协商，门户拦截页据此返回能力 JSON；
+     * 已认证网络门户不会按快连协议应答（协议约定），无常态误判 portal 风险 */
+    request.headers[PORTAL_FAST_AUTH_HEADER] = PORTAL_FAST_AUTH_VALUE;
     /* one-shot probe request, never reuse the connection */
     request.forbidReuse = true;
     /* connection timeout time */
@@ -448,6 +465,16 @@ int32_t NetHttpProbe::CheckClientErrorRespCode(const NetHttp::HttpResponse &resp
         }
     }
     return result;
+}
+
+std::string NetHttpProbe::ResolvePortalRefreshUrl(const std::string &body)
+{
+    std::string refreshUrl = CommonUtils::ExtractMetaRefreshUrl(body);
+    if (refreshUrl.size() > MAX_URL_LEN) {
+        NETMGR_LOG_W("portal refresh url is too long");
+        return "";
+    }
+    return refreshUrl;
 }
 
 bool NetHttpProbe::NetDetection(const std::string& portalUrl, PortalResponse& resp)

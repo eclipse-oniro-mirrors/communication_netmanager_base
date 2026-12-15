@@ -92,6 +92,7 @@
       "OHOS::NetManagerStandard::NetConnClient::SetNetInterfaceIpAddress(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetConnClient::SetInterfaceUp(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
       "OHOS::NetManagerStandard::NetConnClient::SetInterfaceDown(std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";
+      "OHOS::NetManagerStandard::NetConnClient::GetAllInterfaceStatus(std::__h::vector<OHOS::NetManagerStandard::InterfaceAdminStatus, std::__h::allocator<OHOS::NetManagerStandard::InterfaceAdminStatus>>&)";
       "OHOS::NetManagerStandard::NetConnClient::RegisterNetInterfaceCallback(OHOS::sptr<OHOS::NetManagerStandard::INetInterfaceStateCallback> const&)";
       "OHOS::NetManagerStandard::NetConnClient::UnregisterNetInterfaceCallback(OHOS::sptr<OHOS::NetManagerStandard::INetInterfaceStateCallback> const&)";
       "OHOS::NetManagerStandard::NetConnClient::AddNetworkRoute(int, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&)";

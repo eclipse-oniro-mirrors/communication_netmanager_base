@@ -140,6 +140,10 @@
       "OHOS::NetManagerStandard::NetStatsClient::GetMonthTrafficStatsByNetwork(unsigned int, unsigned long&)";
       "OHOS::NetManagerStandard::NetStatsClient::SetTrafficPlanInfo(int, int, long)";
       "OHOS::NetManagerStandard::NetStatsClient::GetTrafficPlanInfo(int, int, long&)";
+      "OHOS::NetManagerStandard::NetStatsClient::GetUidRxBytesByBearType(unsigned int, std::__h::unordered_map<unsigned int, unsigned long, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<std::__h::pair<unsigned int const, unsigned long>>>&)";
+      "OHOS::NetManagerStandard::NetStatsClient::GetUidTxBytesByBearType(unsigned int, std::__h::unordered_map<unsigned int, unsigned long, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<std::__h::pair<unsigned int const, unsigned long>>>&)";
+      "OHOS::NetManagerStandard::NetStatsClient::GetUidRxBytesByBearType(unsigned int, std::__h::unordered_map<unsigned int, unsigned long long, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<std::__h::pair<unsigned int const, unsigned long long>>>&)";
+      "OHOS::NetManagerStandard::NetStatsClient::GetUidTxBytesByBearType(unsigned int, std::__h::unordered_map<unsigned int, unsigned long long, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<std::__h::pair<unsigned int const, unsigned long long>>>&)";
     };
     *GetUidTxBytesEx*;
     *GetUidRxBytesEx*;

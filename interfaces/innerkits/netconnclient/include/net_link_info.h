@@ -17,6 +17,7 @@
 #define NET_LINK_INFO_H
 
 #include <list>
+#include <string>
 
 #include "http_proxy.h"
 #include "inet_addr.h"
@@ -30,6 +31,34 @@ constexpr int32_t MAX_URL_LEN = 512;
 struct PortalResponse {
     int respCode = 0;
     char url[MAX_URL_LEN] = "";
+};
+
+/*
+ * Capability negotiated from a captive portal (multi-device no-sense auth).
+ * Trust boundary: every field, especially atomicServiceUrl, originates from
+ * the portal response body, i.e. attacker-controllable content; only shallow
+ * sanity checks (json size, device-count clamp, https scheme, url length)
+ * are applied on parse. Consumers MUST validate the target themselves
+ * before guiding a user to it.
+ */
+struct PortalCapability {
+    bool multiDeviceNoAuth = false;
+    int32_t maxDevicesPerAccount = 0;
+    bool authByAtomicService = false;
+    std::string atomicServiceUrl;
+
+    bool HasMultiDeviceCapability() const
+    {
+        return multiDeviceNoAuth && maxDevicesPerAccount > 0;
+    }
+
+    bool operator==(const PortalCapability &other) const
+    {
+        return multiDeviceNoAuth == other.multiDeviceNoAuth &&
+            maxDevicesPerAccount == other.maxDevicesPerAccount &&
+            authByAtomicService == other.authByAtomicService &&
+            atomicServiceUrl == other.atomicServiceUrl;
+    }
 };
 
 struct ProbeUrls {

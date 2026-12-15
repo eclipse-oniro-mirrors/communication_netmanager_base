@@ -23,12 +23,15 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <unordered_map>
 
 #include "dns_config_client.h"
 #include "interface_type.h"
 #include "i_net_diag_callback.h"
 #include "i_net_dns_result_callback.h"
 #include "net_conn_info.h"
+#include "net_interface_admin_status.h"
+#include "net_manager_constants.h"
 #include "net_stats_info.h"
 #include "netsys_controller_callback.h"
 #include "netsys_dns_report_callback.h"
@@ -172,12 +175,79 @@ public:
     virtual int32_t SetInterfaceDown(const std::string &iface) = 0;
 
     /**
+     * Query the admin state and link state of all interfaces
+     *
+     * @param statusList Output list of admin + link status for every interface
+     * @return Return the result of this action
+     */
+    virtual int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
+
+    /**
      * Turn on the device
      *
      * @param iface Network port device name
      * @return Return the result of this action
      */
     virtual int32_t SetInterfaceUp(const std::string &iface) = 0;
+
+    /**
+     * Mark the given interface as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     *
+     * Admin-down guard boundary (applies to Mark/Clear/IsAdminDown, ForceSetUp, and
+     * GetAllInterfaceStatus alike): the adminDown flag is a **process-local memory state**
+     * (kept in NetsysControllerServiceImpl::adminDownMap_), so it only gates calls that go
+     * through this in-process facade — NetsysController::SetInterfaceUp / SetInterfaceConfig
+     * — plus the stub-layer NetConnService::SetInterfaceUp path. Direct IPC callers that
+     * invoke netsysnative SA (1158) themselves, e.g. a Wi-Fi SA issuing its own SetInterfaceConfig,
+     * are **outside this guard** and will still bring the interface up regardless of the
+     * adminDownMap_ flag.
+     *
+     * The flag is auto-cleared on: (1) reboot, (2) USB unplug (interface removed from kernel),
+     * (3) any physical link-up event on that interface (kernel IFF_UP transitions).
+     */
+    virtual int32_t MarkAdminDown(const std::string &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
+
+    /**
+     * Clear the administrative down flag of the given interface
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    virtual int32_t ClearAdminDown(const std::string &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
+
+    /**
+     * Check whether the given interface is marked as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return true if administratively down, false otherwise
+     */
+    virtual bool IsAdminDown(const std::string &)
+    {
+        return false;
+    }
+
+    /**
+     * Turn on the device bypassing the admin-down guard; EDM recovery use only.
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    virtual int32_t ForceSetUp(const std::string &)
+    {
+        return NETMANAGER_ERR_CAPABILITY_NOT_SUPPORTED;
+    }
 
     /**
      * Clear the network interface ip address
@@ -273,6 +343,15 @@ public:
     virtual int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                                       const std::vector<std::string> &servers,
                                       const std::vector<std::string> &domains) = 0;
+
+    /**
+     * Set private DNS config
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return Return the return value of the netsys interface call
+     */
+    virtual int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) = 0;
 
     /**
      * Get dns server param info
@@ -747,6 +826,17 @@ public:
     virtual int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid) = 0;
 
     /**
+     * Get uid traffic by bearer type
+     *
+     * @param stats stats indexed by bearer type
+     * @param type type
+     * @param uid uid
+     * @return returns the traffic of the uid indexed by bearer type
+     */
+    virtual int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type,
+                                          uint32_t uid) = 0;
+
+    /**
      * Get Iface traffic
      *
      * @param stats stats
@@ -1071,8 +1161,14 @@ public:
     virtual int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo,
                                        int32_t &ownerUid) = 0;
     virtual int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo) = 0;
+    virtual int32_t SetNetworkWaterMark(int32_t mark) = 0;
     virtual int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid) = 0;
     virtual int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains) = 0;
+    virtual int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                                     int32_t &fd) = 0;
+    virtual int32_t TproxySocketClose(int32_t tproxyId) = 0;
+    virtual int32_t TproxySocketCloseAll() = 0;
+    virtual uint64_t GetTproxyBackendGeneration() const = 0;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     virtual sptr<NetsysNative::NfqCtx> NfqOpen() = 0;
     virtual int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx) = 0;
@@ -1087,7 +1183,7 @@ public:
     virtual int32_t NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &q,
         uint32_t mask, uint32_t flag) = 0;
     virtual int32_t NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &qh,
-        uint32_t packetId, int32_t verdict, uint32_t mark) = 0;
+        uint32_t packetId, uint32_t verdict, uint32_t mark) = 0;
 #endif
 };
 } // namespace NetManagerStandard

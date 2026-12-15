@@ -24,8 +24,12 @@ config("netsys_bpf_utils_config") {
     "$NETPOLICYMANAGER_SOURCE_DIR/include",
     "$NETMANAGER_BASE_ROOT/services/netmanagernative/include",
   ]
+  defines = []
   if (netmanager_base_enable_feature_net_firewall) {
-    defines = [ "FEATURE_NET_FIREWALL_ENABLE" ]
+    defines += [ "FEATURE_NET_FIREWALL_ENABLE" ]
+  }
+  if (netmanager_base_enable_feature_network_watermark) {
+    defines += [ "FEATURE_NETWORK_WATERMARK_ENABLE" ]
   }
 }
 
@@ -48,6 +52,9 @@ ohos_bpf("netsys") {
 
   if (netmanager_base_support_ebpf_memory_miniaturization) {
     defines += [ "SUPPORT_EBPF_MEM_MIN" ]
+  }
+  if (netmanager_base_enable_feature_network_watermark) {
+    defines += [ "FEATURE_NETWORK_WATERMARK_ENABLE" ]
   }
   defines += [ "__MUSL__" ]
   subsystem_name = "communication"
@@ -73,6 +80,11 @@ ohos_shared_library("netsys_bpf_utils") {
     "src/bpf_ring_buffer.cpp",
     "src/bpf_stats.cpp",
   ]
+
+  # the watermark is a product specific feature, keep it out of the default build
+  if (netmanager_base_enable_feature_network_watermark) {
+    sources += [ "src/watermark_manager.cpp" ]
+  }
 
   cflags = common_cflags
 

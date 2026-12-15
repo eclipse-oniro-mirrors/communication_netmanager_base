@@ -17,10 +17,12 @@
 #define NETSYS_NATIVE_CLIENT_H
 
 #include <linux/if.h>
+#include <atomic>
 #include <memory>
 #include <netdb.h>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 #include "i_netsys_service.h"
 #include "i_net_diag_callback.h"
@@ -297,6 +299,15 @@ public:
      */
     int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                               const std::vector<std::string> &servers, const std::vector<std::string> &domains);
+
+    /**
+     * Set private DNS config
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return Return the return value of the netsys interface call
+     */
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName);
 
     /**
      * Get dns server param info
@@ -771,6 +782,16 @@ public:
     int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid);
 
     /**
+     * Get uid traffic by bearer type
+     *
+     * @param stats stats indexed by bearer type
+     * @param type type
+     * @param uid uid
+     * @return returns the traffic of the uid indexed by bearer type
+     */
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type, uint32_t uid);
+
+    /**
      * Get Iface traffic
      *
      * @param stats stats
@@ -907,6 +928,7 @@ public:
     int32_t GetIpNeighTable(std::vector<NetIpMacInfo> &ipMacInfo);
     int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo, int32_t &ownerUid);
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo);
+    int32_t SetNetworkWaterMark(int32_t mark);
 
         /**
      * Register Dns Result Callback Listener.
@@ -1090,6 +1112,11 @@ public:
         const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName);
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid);
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains);
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd);
+    int32_t TproxySocketClose(int32_t tproxyId);
+    int32_t TproxySocketCloseAll();
+    uint64_t GetTproxyBackendGeneration() const;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NetsysNative::NfqCtx> NfqOpen();
     int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx);
@@ -1104,7 +1131,7 @@ public:
     int32_t NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &q,
         uint32_t mask, uint32_t flag);
     int32_t NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &qh,
-        uint32_t packetId, int32_t verdict, uint32_t mark);
+        uint32_t packetId, uint32_t verdict, uint32_t mark);
 #endif
 
 private:
@@ -1126,6 +1153,7 @@ private:
     uint32_t dnsReportTimeStep = 500;
     sptr<OHOS::NetsysNative::INetsysService> netsysNativeService_ = nullptr;
     sptr<IRemoteObject::DeathRecipient> deathRecipient_ = nullptr;
+    std::atomic<uint64_t> backendGeneration_{1};
     std::list<sptr<NetsysControllerCallback>> cbObjects_;
     std::list<sptr<NetsysDnsReportCallback>> cbDnsReportObjects_;
     std::list<sptr<NetsysDnsQueryReportCallback>> cbDnsQueryReportObjects_;

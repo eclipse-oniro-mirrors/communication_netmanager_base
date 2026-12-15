@@ -26,6 +26,7 @@
 #define private public
 #include "net_policy_service.h"
 #include "net_policy_service_stub.h"
+#include "ipc_object_stub.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -585,6 +586,45 @@ void RemoveNetworkAccessPolicyFuzzTest(const uint8_t *data, size_t size)
 }
 
 /**
+ * @tc.name: SetAppNetAccessPolicyFuzzTest001
+ * @tc.desc: Test NetPolicyServiceStub OnSetAppNetAccessPolicy.
+ * @tc.type: FUNC
+ */
+void SetAppNetAccessPolicyFuzzTest(const uint8_t *data, size_t size)
+{
+    NetManagerBaseAccessToken token;
+    MessageParcel dataParcel;
+    if (!IsValidPolicyFuzzData(data, size, dataParcel)) {
+        return;
+    }
+
+    NetAccessPolicy netAccessPolicy;
+    netAccessPolicy.allowWiFi = NetPolicyGetData<uint32_t>() % CONVERT_NUMBER_TO_BOOL;
+    netAccessPolicy.allowCellular = NetPolicyGetData<uint32_t>() % CONVERT_NUMBER_TO_BOOL;
+    sptr<IRemoteObject> tokenRemote = new (std::nothrow) IPCObjectStub();
+    dataParcel.WriteRemoteObject(tokenRemote.GetRefPtr());
+    dataParcel.WriteBool(netAccessPolicy.allowWiFi);
+    dataParcel.WriteBool(netAccessPolicy.allowCellular);
+    OnRemoteRequest(static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY), dataParcel);
+}
+
+/**
+ * @tc.name: GetAppNetAccessPolicyFuzzTest001
+ * @tc.desc: Test NetPolicyServiceStub OnGetAppNetAccessPolicy.
+ * @tc.type: FUNC
+ */
+void GetAppNetAccessPolicyFuzzTest(const uint8_t *data, size_t size)
+{
+    NetManagerBaseAccessToken token;
+    MessageParcel dataParcel;
+    if (!IsValidPolicyFuzzData(data, size, dataParcel)) {
+        return;
+    }
+
+    OnRemoteRequest(static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_APP_NET_ACCESS_POLICY), dataParcel);
+}
+
+/**
  * @tc.name: NotifyNetAccessPolicyDiagFuzzTest
  * @tc.desc: Test NetPolicyClient NotifyNetAccessPolicyDiag.
  * @tc.type: FUNC
@@ -855,6 +895,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     OHOS::NetManagerStandard::SetUidsDeniedListChainFuzzTest(data, size);
     OHOS::NetManagerStandard::AddNetworkAccessPolicyFuzzTest(data, size);
     OHOS::NetManagerStandard::RemoveNetworkAccessPolicyFuzzTest(data, size);
+    OHOS::NetManagerStandard::SetAppNetAccessPolicyFuzzTest(data, size);
+    OHOS::NetManagerStandard::GetAppNetAccessPolicyFuzzTest(data, size);
     OHOS::NetManagerStandard::GetSelfNetworkAccessPolicyFuzzTest(data, size);
     return 0;
 }

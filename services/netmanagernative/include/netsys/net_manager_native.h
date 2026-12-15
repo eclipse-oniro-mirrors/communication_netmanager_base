@@ -122,6 +122,7 @@ public:
 
     int32_t DnsSetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                                  const std::vector<std::string> &servers, const std::vector<std::string> &domains);
+    int32_t DnsSetPrivateDnsConfig(int32_t mode, const std::string &hostName);
     int32_t DnsGetResolverConfig(uint16_t netId, std::vector<std::string> &servers, std::vector<std::string> &domains,
                                  uint16_t &baseTimeoutMsec, uint8_t &retryCount);
     int32_t DnsCreateNetworkCache(uint16_t netid, bool isVpnNet = false);
@@ -140,7 +141,7 @@ public:
     int32_t FirewallEnableChain(uint32_t chain, bool enable);
     int32_t FirewallSetUidRule(uint32_t chain, const std::vector<uint32_t> &uids, uint32_t firewallRule);
     void ShareDnsSet(uint16_t netId);
-    void StartDnsProxyListen();
+    int32_t StartDnsProxyListen();
     void StopDnsProxyListen();
     void GetDumpInfo(std::string &infos);
     int32_t DnsGetAddrInfo(const std::string &hostName, const std::string &serverName, const AddrInfo &hints,

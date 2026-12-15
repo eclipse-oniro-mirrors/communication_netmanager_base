@@ -65,6 +65,8 @@ std::map<uint32_t, const char *> g_codeNPS = {
 };
 std::map<uint32_t, const char *> g_pub_codeNPS = {
     {static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_SELF_NETWORK_ACCESS_POLICY), ""},
+    {static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY), ""},
+    {static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_APP_NET_ACCESS_POLICY), ""},
 };
 constexpr uint32_t MAX_IFACENAMES_SIZE = 128;
 constexpr int32_t MAX_LIST_SIZE = 1000;
@@ -147,10 +149,25 @@ void NetPolicyServiceStub::ExtraNetPolicyServiceStub()
         &NetPolicyServiceStub::OnAddNetworkAccessPolicy;
     memberFuncMap_[static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_REMOVE_NETWORK_ACCESS_POLICY)] =
         &NetPolicyServiceStub::OnRemoveNetworkAccessPolicy;
+    memberFuncMap_[static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_SET_APP_NET_ACCESS_POLICY)] =
+        &NetPolicyServiceStub::OnSetAppNetAccessPolicy;
+    memberFuncMap_[static_cast<uint32_t>(PolicyInterfaceCode::CMD_NPS_GET_APP_NET_ACCESS_POLICY)] =
+        &NetPolicyServiceStub::OnGetAppNetAccessPolicy;
     return;
 }
 
-NetPolicyServiceStub::~NetPolicyServiceStub() = default;
+NetPolicyServiceStub::~NetPolicyServiceStub()
+{
+#ifndef UNITTEST_FORBID_FFRT
+    // The delayed report task captures `this`. Cancel it if it has not started
+    // and wait for completion if it has, so it never touches the stub members
+    // (setNetworkPolicyMutex_ / appNetworkPolicyMap_) after they are destroyed.
+    if (reportTaskHandle_) {
+        ffrtQueue_.cancel(reportTaskHandle_);
+        ffrtQueue_.wait(reportTaskHandle_);
+    }
+#endif
+}
 
 void NetPolicyServiceStub::InitEventHandler()
 {
@@ -795,7 +812,7 @@ void NetPolicyServiceStub::HandleStoreNetworkPolicy(uint32_t uid, NetworkAccessP
     if (!isPostDelaySetNetworkPolicy_) {
         isPostDelaySetNetworkPolicy_ = true;
 #ifndef UNITTEST_FORBID_FFRT
-        ffrtQueue_.submit([this]() {
+        reportTaskHandle_ = ffrtQueue_.submit_h([this]() {
 #endif
             HandleReportNetworkPolicy();
 #ifndef UNITTEST_FORBID_FFRT
@@ -945,6 +962,53 @@ int32_t NetPolicyServiceStub::OnGetSelfNetworkAccessPolicy(MessageParcel &data, 
         }
         if (!reply.WriteBool(policy.allowCellular)) {
             NETMGR_LOG_E("Write bool cellularAllow failed");
+            return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+        }
+    }
+    // LCOV_EXCL_STOP
+    return ret;
+}
+
+int32_t NetPolicyServiceStub::OnSetAppNetAccessPolicy(MessageParcel &data, MessageParcel &reply)
+{
+    NETMGR_LOG_I("SetAppNetAccessPolicy callingUid/callingPid: %{public}d/%{public}d", IPCSkeleton::GetCallingUid(),
+                 IPCSkeleton::GetCallingPid());
+    sptr<IRemoteObject> token = data.ReadRemoteObject();
+    NetAccessPolicy policy;
+    if (!data.ReadBool(policy.allowWiFi)) {
+        NETMGR_LOG_E("Read bool allowWiFi failed");
+        return NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    if (!data.ReadBool(policy.allowCellular)) {
+        NETMGR_LOG_E("Read bool allowCellular failed");
+        return NETMANAGER_ERR_READ_DATA_FAIL;
+    }
+    int32_t ret = SetAppNetAccessPolicy(policy, token);
+    if (!reply.WriteInt32(ret)) {
+        NETMGR_LOG_E("Write int32 reply failed");
+        return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+    }
+    return ret;
+}
+
+int32_t NetPolicyServiceStub::OnGetAppNetAccessPolicy(MessageParcel &data, MessageParcel &reply)
+{
+    // LCOV_EXCL_START
+    NETMGR_LOG_I("GetAppNetAccessPolicy callingUid/callingPid: %{public}d/%{public}d", IPCSkeleton::GetCallingUid(),
+                 IPCSkeleton::GetCallingPid());
+    NetAccessPolicy policy;
+    int32_t ret = GetAppNetAccessPolicy(policy);
+    if (!reply.WriteInt32(ret)) {
+        NETMGR_LOG_E("Write int32 reply failed");
+        return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+    }
+    if (ret == NETMANAGER_SUCCESS) {
+        if (!reply.WriteBool(policy.allowWiFi)) {
+            NETMGR_LOG_E("Write bool allowWiFi failed");
+            return NETMANAGER_ERR_WRITE_REPLY_FAIL;
+        }
+        if (!reply.WriteBool(policy.allowCellular)) {
+            NETMGR_LOG_E("Write bool allowCellular failed");
             return NETMANAGER_ERR_WRITE_REPLY_FAIL;
         }
     }

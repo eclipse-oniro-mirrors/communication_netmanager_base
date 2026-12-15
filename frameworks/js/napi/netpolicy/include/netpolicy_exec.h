@@ -33,6 +33,8 @@
 #include "update_remind_policy_context.h"
 #include "set_network_access_policy_context.h"
 #include "get_self_network_access_policy_context.h"
+#include "set_app_net_access_policy_context.h"
+#include "get_app_net_access_policy_context.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -60,6 +62,8 @@ public:
     static bool ExecSetNetworkAccessPolicy(SetNetworkAccessPolicyContext *context);
     static bool ExecGetNetworkAccessPolicy(GetNetworkAccessPolicyContext *context);
     static bool ExecGetSelfNetworkAccessPolicy(GetSelfNetworkAccessPolicyContext *context);
+    static bool ExecSetAppNetAccessPolicy(SetAppNetAccessPolicyContext *context);
+    static bool ExecGetAppNetAccessPolicy(GetAppNetAccessPolicyContext *context);
 
     static napi_value SetPolicyByUidCallback(SetPolicyByUidContext *context);
     static napi_value GetPolicyByUidCallback(GetPolicyByUidContext *context);
@@ -80,6 +84,8 @@ public:
     static napi_value SetNetworkAccessPolicyCallback(SetNetworkAccessPolicyContext *context);
     static napi_value GetNetworkAccessPolicyCallback(GetNetworkAccessPolicyContext *context);
     static napi_value GetSelfNetworkAccessPolicyCallback(GetSelfNetworkAccessPolicyContext *context);
+    static napi_value SetAppNetAccessPolicyCallback(SetAppNetAccessPolicyContext *context);
+    static napi_value GetAppNetAccessPolicyCallback(GetAppNetAccessPolicyContext *context);
 
     static napi_value CreateNetQuotaPolicy(napi_env env, const NetQuotaPolicy &netQuotaPolicy);
     static void FillNetWorkMatchRule(napi_env env, napi_value connectionProperties,

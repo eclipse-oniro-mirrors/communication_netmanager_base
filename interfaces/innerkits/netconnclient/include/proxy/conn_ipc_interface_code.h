@@ -112,6 +112,7 @@ enum class ConnInterfaceCode {
     CMD_NM_RENEW_DHCP,
     CMD_NM_REGISTER_HTTP_PROXY_CALLBACK,
     CMD_NM_UNREGISTER_HTTP_PROXY_CALLBACK,
+    CMD_NM_GET_ALL_INTERFACE_STATUS,
 };
 
 enum class AdjCallbackInterfaceCode {

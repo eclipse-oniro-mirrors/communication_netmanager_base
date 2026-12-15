@@ -21,6 +21,7 @@
 #include "i_netsys_controller_service.h"
 #include "refbase.h"
 #include <set>
+#include <unordered_map>
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -156,12 +157,66 @@ public:
     int32_t SetInterfaceDown(const std::string &iface);
 
     /**
-     * Turn on the device
+     * Query the admin state and link state of all interfaces
+     *
+     * @param statusList Output list of admin + link status for every interface
+     * @return Return the result of this action
+     */
+    int32_t GetAllInterfaceStatus(std::vector<InterfaceAdminStatus> &statusList);
+
+    /**
+     * Mark the given interface as administratively down (process-local memory flag).
+     *
+     * Guard boundary — **important**: the flag only gates SetInterfaceUp / SetInterfaceConfig
+     * calls that go through this in-process facade (including stub-layer NetConnService::SetInterfaceUp).
+     * Direct callers that IPC netsysnative SA (1158) themselves are **outside this guard** and will
+     * still bring the interface up regardless of the adminDown flag.
+     *
+     * Auto-cleared on: reboot / USB unplug (interface removed) / any physical link-up event
+     * on that interface (kernel IFF_UP transitions).
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t MarkAdminDown(const std::string &iface);
+
+    /**
+     * Clear the administrative down flag of the given interface
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ClearAdminDown(const std::string &iface);
+
+    /**
+     * Check whether the given interface is marked as administratively down
+     *
+     * @param iface Network port device name
+     * @return Return true if administratively down, false otherwise
+     */
+    bool IsAdminDown(const std::string &iface);
+
+    /**
+     * Turn on the device.
+     *
+     * Admin-down guard active here: if the interface is marked admin-down (see MarkAdminDown),
+     * this call returns NETMANAGER_ERR_INTERFACE_ADMIN_DOWN and the interface stays down.
+     * The guard is in-process — it covers SetInterfaceUp / SetInterfaceConfig through this
+     * facade plus the stub-layer NetConnService path. Direct callers that IPC netsysnative
+     * SA (1158) themselves bypass this check. See MarkAdminDown doc for the full boundary.
      *
      * @param iface Network port device name
      * @return Return the result of this action
      */
     int32_t SetInterfaceUp(const std::string &iface);
+
+    /**
+     * Turn on the device bypassing the admin-down guard; EDM recovery use only.
+     *
+     * @param iface Network port device name
+     * @return Return the result of this action
+     */
+    int32_t ForceSetUp(const std::string &iface);
 
     /**
      * Clear the network interface ip address
@@ -256,6 +311,14 @@ public:
      */
     int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                               const std::vector<std::string> &servers, const std::vector<std::string> &domains);
+    /**
+     * Set private DNS config
+     *
+     * @param mode private DNS mode
+     * @param hostName private DNS server name
+     * @return Return the return value of the netsys interface call
+     */
+    int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName);
     /**
      * Get dns server param info
      *
@@ -733,6 +796,16 @@ public:
     int32_t GetUidStats(uint64_t &stats, uint32_t type, uint32_t uid);
 
     /**
+     * Get uid traffic by bearer type
+     *
+     * @param stats stats indexed by bearer type
+     * @param type type
+     * @param uid uid
+     * @return returns the traffic of the uid indexed by bearer type
+     */
+    int32_t GetUidStatsByBearType(std::unordered_map<uint32_t, uint64_t> &stats, uint32_t type, uint32_t uid);
+
+    /**
      * Get Iface traffic
      *
      * @param stats stats
@@ -867,6 +940,7 @@ public:
     int32_t GetIpNeighTable(std::vector<NetIpMacInfo> &ipMacInfo);
     int32_t GetConnectOwnerUid(const OHOS::NetManagerStandard::NetConnInfo &netConnInfo, int32_t &uid);
     int32_t GetSystemNetPortStates(NetPortStatesInfo &netPortStatesInfo);
+    int32_t SetNetworkWaterMark(int32_t mark);
 
     /**
      * Register Dns Result Callback Listener.
@@ -1057,6 +1131,11 @@ public:
         const std::string &ipAddr, uint8_t family, bool accessInternet, const std::string &clientNetIfName);
     int32_t SetIpv6UidBlackList(std::vector<int32_t> &netIds, int32_t uid);
     int32_t SetPresetDomains(const std::map<uint32_t, std::vector<std::string>> &domains);
+    int32_t TproxySocketOpen(uint16_t port, uint8_t family, int32_t &tproxyId,
+                             int32_t &fd);
+    int32_t TproxySocketClose(int32_t tproxyId);
+    int32_t TproxySocketCloseAll();
+    uint64_t GetTproxyBackendGeneration() const;
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     sptr<NetsysNative::NfqCtx> NfqOpen();
     int32_t NfqClose(sptr<NetsysNative::NfqCtx> &ctx);
@@ -1071,7 +1150,7 @@ public:
     int32_t NfqQueueSetFlag(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &q,
         uint32_t mask, uint32_t flag);
     int32_t NfqPktVerdictMark(sptr<NetsysNative::NfqCtx> &ctx, const sptr<NetsysNative::NfqQueue> &qh,
-        uint32_t packetId, int32_t verdict, uint32_t mark);
+        uint32_t packetId, uint32_t verdict, uint32_t mark);
 #endif
 
 private:

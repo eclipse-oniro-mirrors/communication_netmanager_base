@@ -13,11 +13,19 @@
  * limitations under the License.
  */
 #include "dns_param_cache.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <set>
+
+#include "net_manager_constants.h"
 #include "netmanager_base_common_utils.h"
 #include "netnative_log_wrapper.h"
+#include "parameters.h"
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+#include "private_dns_resolver.h"
+#endif
 
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "bpf_netfirewall.h"
@@ -114,8 +122,11 @@ void DnsParamCache::SetPresetDomains(const std::map<uint32_t, std::vector<std::s
         presetDomains_ = std::move(validDomains);
         // dns_ip_to_domain_map is written only by the preset domain pipeline and SetPresetDomains is
         // a full replacement, so stale entries of removed domains (including the empty case) must be
-        // cleared while holding the same lock to serialize with TrySyncPresetDomainIp
+        // cleared while holding the same lock to serialize with SyncDnsResultToBpfMap
         ClearPresetDomainIps();
+        // A full replacement resets the shared-IP eviction memory too: the new preset list
+        // re-judges every IP from scratch, and collisions re-detect on the next resolutions
+        sharedPresetConflictIps_.clear();
         if (!presetDomains_.empty()) {
             // Cached results of the newly delivered preset domains may contain AAAA records resolved
             // while the domain was not preset, which would bypass the skip-AAAA single A query on
@@ -134,12 +145,8 @@ std::map<uint32_t, std::vector<std::string>> DnsParamCache::GetPresetDomains() c
     return presetDomains_;
 }
 
-bool DnsParamCache::IsPresetDomainLocked(uint32_t uid, const std::string &hostName) const
+std::string DnsParamCache::TrimHostName(const std::string &hostName)
 {
-    auto uidIter = presetDomains_.find(uid);
-    if (uidIter == presetDomains_.end()) {
-        return false;
-    }
     // The resolv client sends the host name with a trailing NUL (nameLen = strlen + 1), and the
     // receiver keeps it verbatim in the std::string. Trim it before matching, otherwise both the
     // exact compare and the dot-separator index of the suffix match are shifted and always fail
@@ -151,17 +158,33 @@ bool DnsParamCache::IsPresetDomainLocked(uint32_t uid, const std::string &hostNa
     if (!host.empty() && host.back() == '.') {
         host.pop_back();
     }
-    for (const auto &presetDomain : uidIter->second) {
-        if (host == presetDomain) {
+    return host;
+}
+
+bool DnsParamCache::MatchPresetDomainLocked(const std::vector<std::string> &domains, const std::string &bareHost)
+{
+    // The host must already be trimmed by TrimHostName; matching must not copy it per uid/domain
+    for (const auto &presetDomain : domains) {
+        if (bareHost == presetDomain) {
             return true;
         }
-        if (host.length() > presetDomain.length() + 1 &&
-            host.compare(host.length() - presetDomain.length(), presetDomain.length(), presetDomain) == 0 &&
-            host[host.length() - presetDomain.length() - 1] == '.') {
+        if (bareHost.length() > presetDomain.length() + 1 &&
+            bareHost.compare(bareHost.length() - presetDomain.length(), presetDomain.length(), presetDomain) == 0 &&
+            bareHost[bareHost.length() - presetDomain.length() - 1] == '.') {
             return true;
         }
     }
     return false;
+}
+
+bool DnsParamCache::IsPresetDomainLocked(uint32_t uid, const std::string &hostName) const
+{
+    auto uidIter = presetDomains_.find(uid);
+    if (uidIter == presetDomains_.end()) {
+        return false;
+    }
+    std::string host = TrimHostName(hostName);
+    return MatchPresetDomainLocked(uidIter->second, host);
 }
 
 bool DnsParamCache::IsPresetDomain(uint32_t uid, const std::string &hostName) const
@@ -196,6 +219,52 @@ std::vector<std::string> DnsParamCache::RemoveDuplicateNameservers(const std::ve
         }
     }
     return res;
+}
+
+int32_t DnsParamCache::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
+{
+    NETNATIVE_LOG_D("DnsParamCache::SetPrivateDnsConfig, mode:%{public}d", mode);
+    if (mode < NetManagerStandard::PRIVATE_DNS_MODE_OFF || mode > NetManagerStandard::PRIVATE_DNS_MODE_STRICT) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid mode:%{public}d", mode);
+        return -EINVAL;
+    }
+    if (mode == NetManagerStandard::PRIVATE_DNS_MODE_STRICT && hostName.empty()) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig hostName is empty in strict mode");
+        return -EINVAL;
+    }
+    if (!hostName.empty() && !NetManagerStandard::IsValidPrivateDnsHostName(hostName)) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid hostName");
+        return -EINVAL;
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(privateDnsMutex_);
+        if (privateDnsMode_ == mode && privateDnsServerName_ == hostName) {
+            return 0;
+        }
+        privateDnsMode_ = mode;
+        privateDnsServerName_ = hostName;
+    }
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+    // The server or mode changed, so cached TLS connections must not be reused.
+    PrivateDnsResolver::ClearConnectionCache();
+#endif
+
+    std::lock_guard<ffrt::mutex> guard(cacheMutex_);
+    for (auto &it : serverConfigMap_) {
+        it.second.GetCache().Clear();
+        it.second.ClearNodataCache();
+        it.second.ClearIpv6UidBlackList();
+    }
+    return 0;
+}
+
+int32_t DnsParamCache::GetPrivateDnsConfig(int32_t &mode, std::string &hostName) const
+{
+    std::lock_guard<std::mutex> guard(privateDnsMutex_);
+    mode = privateDnsMode_;
+    hostName = privateDnsServerName_;
+    return 0;
 }
 
 int32_t DnsParamCache::CreateCacheForNet(uint16_t netId, bool isVpnNet)
@@ -321,16 +390,23 @@ int32_t DnsParamCache::GetBaseDnsServers(std::vector<std::string> &servers)
     /* BASE chain only. The union covers every configured
      * network — an app resolves via whichever network it is bound to, so the
      * authorization map must recognize all system resolver targets; the
-     * default network leads so the per-user cap favors it. The RULE_DNS
-     * per-app substitution is deliberately absent.
-     * Order matters: the default network's servers must stay
-     * FIRST in insertion order — BuildDnsServerKeys truncates at 8 per user
-     * and must never drop a default-network resolver in favor of a
-     * lexicographically-smaller secondary one. */
+     * default network leads so the per-user cap favors it. */
     std::lock_guard<ffrt::mutex> guard(cacheMutex_);
-    uint16_t defaultNetId = static_cast<uint16_t>(defaultNetId_.load());
     std::vector<std::string> ordered;
     std::set<std::string> seen;
+    AppendBaseDnsServersLocked(ordered, seen);
+    servers = std::move(ordered);
+    return 0;
+}
+
+void DnsParamCache::AppendBaseDnsServersLocked(std::vector<std::string> &ordered, std::set<std::string> &seen)
+{
+    /* BASE chain segment of the authorization set: default network's
+     * servers must stay FIRST in insertion order — BuildDnsServerKeys
+     * truncates at DNS_SERVER_MAX_PER_USER per user and must never drop a
+     * default-network resolver in favor of a lexicographically-smaller
+     * secondary one (or, after the union, in favor of a RULE_DNS server). */
+    uint16_t defaultNetId = static_cast<uint16_t>(defaultNetId_.load());
     auto addConfig = [&ordered, &seen](const DnsResolvConfig &config) {
         for (const auto &server : config.GetServers()) {
             if (seen.insert(server).second) {
@@ -348,8 +424,17 @@ int32_t DnsParamCache::GetBaseDnsServers(std::vector<std::string> &servers)
         }
         addConfig(entry.second);
     }
-    servers = std::move(ordered);
-    return 0;
+}
+
+std::string DnsParamCache::GetPublicDnsBackupServer()
+{
+    /* Single read point for the public backup server — the app face
+     * (AddPublicDnsServers/AddPublicDnsServersExt in dns_resolv_listen)
+     * and the authorization face (GetAuthorizedDnsServers) both consume
+     * this, so the parameter value can never diverge between the two.
+     * Not firewall-gated: the resolver-config tail entry exists with or
+     * without the firewall feature. */
+    return OHOS::system::GetParameter(PUBLIC_DNS_SERVER, "");
 }
 
 void DnsParamCache::EnableIpv6(uint16_t netId, bool enable)
@@ -366,38 +451,12 @@ void DnsParamCache::EnableIpv6(uint16_t netId, bool enable)
 
 bool DnsParamCache::IsIpv6Enable(uint16_t netId)
 {
-    if (netId == 0) {
-        netId = defaultNetId_;
-    }
-
-    std::lock_guard<ffrt::mutex> guard(cacheMutex_);
-    auto it = serverConfigMap_.find(netId);
-    if (it == serverConfigMap_.end()) {
-        DNS_CONFIG_PRINT("get Config failed: netid is not have netid:%{public}d,", netId);
-        return false;
-    }
-
-    return it->second.IsIpv6Enable();
+    return IsIpFamilyEnable(netId, IpFamily::IPv6);
 }
 
 bool DnsParamCache::IsIpv6Enable(uint16_t netId, uint32_t uid)
 {
-    if (netId != 0) {
-        return IsIpv6Enable(netId);
-    }
-
-    std::lock_guard<ffrt::mutex> uidLock(uidRangeMutex_);
-    std::lock_guard<ffrt::mutex> cacheLock(cacheMutex_);
-    for (const auto &range : vpnUidRanges_) {
-        if (static_cast<int64_t>(uid) >= range.begin_ && static_cast<int64_t>(uid) <= range.end_) {
-            auto it = serverConfigMap_.find(range.netId_);
-            if (it != serverConfigMap_.end()) {
-                return it->second.IsIpv6Enable();
-            }
-        }
-    }
-    auto it = serverConfigMap_.find(defaultNetId_);
-    return it != serverConfigMap_.end() && it->second.IsIpv6Enable();
+    return IsIpFamilyEnable(netId, uid, IpFamily::IPv6);
 }
 
 void DnsParamCache::EnableIpv4(uint16_t netId)
@@ -430,6 +489,24 @@ void DnsParamCache::SetClatDnsEnableIpv4(int32_t netId, bool enable)
 
 bool DnsParamCache::IsIpv4Enable(uint16_t netId)
 {
+    return IsIpFamilyEnable(netId, IpFamily::IPv4);
+}
+
+bool DnsParamCache::IsIpv4Enable(uint16_t netId, uint32_t uid)
+{
+    return IsIpFamilyEnable(netId, uid, IpFamily::IPv4);
+}
+
+bool DnsParamCache::IsIpFamilyEnable(DnsResolvConfig &config, IpFamily family)
+{
+    if (family == IpFamily::IPv6) {
+        return config.IsIpv6Enable();
+    }
+    return config.IsIpv4Enable() || config.IsClatIpv4Enable();
+}
+
+bool DnsParamCache::IsIpFamilyEnable(uint16_t netId, IpFamily family)
+{
     if (netId == 0) {
         netId = defaultNetId_;
     }
@@ -437,16 +514,16 @@ bool DnsParamCache::IsIpv4Enable(uint16_t netId)
     std::lock_guard<ffrt::mutex> guard(cacheMutex_);
     auto it = serverConfigMap_.find(netId);
     if (it == serverConfigMap_.end()) {
-        DNS_CONFIG_PRINT("IsIpv4Enable netid:%{public}d,", netId);
+        DNS_CONFIG_PRINT("get Config failed: netid is not have netid:%{public}d,", netId);
         return false;
     }
-    return it->second.IsIpv4Enable() || it->second.IsClatIpv4Enable();
+    return IsIpFamilyEnable(it->second, family);
 }
 
-bool DnsParamCache::IsIpv4Enable(uint16_t netId, uint32_t uid)
+bool DnsParamCache::IsIpFamilyEnable(uint16_t netId, uint32_t uid, IpFamily family)
 {
     if (netId != 0) {
-        return IsIpv4Enable(netId);
+        return IsIpFamilyEnable(netId, family);
     }
 
     std::lock_guard<ffrt::mutex> uidLock(uidRangeMutex_);
@@ -455,12 +532,12 @@ bool DnsParamCache::IsIpv4Enable(uint16_t netId, uint32_t uid)
         if (static_cast<int64_t>(uid) >= range.begin_ && static_cast<int64_t>(uid) <= range.end_) {
             auto it = serverConfigMap_.find(range.netId_);
             if (it != serverConfigMap_.end()) {
-                return it->second.IsIpv4Enable() || it->second.IsClatIpv4Enable();
+                return IsIpFamilyEnable(it->second, family);
             }
         }
     }
     auto it = serverConfigMap_.find(defaultNetId_);
-    return it != serverConfigMap_.end() && (it->second.IsIpv4Enable() || it->second.IsClatIpv4Enable());
+    return it != serverConfigMap_.end() && IsIpFamilyEnable(it->second, family);
 }
 
 int32_t DnsParamCache::SetNetworkDnsFamilyCapability(uint16_t netId, bool ipv4Enable, bool ipv6Enable)
@@ -481,11 +558,10 @@ int32_t DnsParamCache::SetNetworkDnsFamilyCapability(uint16_t netId, bool ipv4En
     return 0;
 }
 
-int32_t DnsParamCache::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
-                                         std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
-                                         uint8_t &retryCount)
+int32_t DnsParamCache::GetResolverConfigForApp(uint16_t netId, uint32_t appUid, std::vector<std::string> &servers,
+                                               std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
+                                               uint8_t &retryCount)
 {
-    NETNATIVE_LOG_D("DnsParamCache::GetResolverConfig no uid");
     if (netId == 0) {
         netId = defaultNetId_;
         NETNATIVE_LOG_D("defaultNetId_ = [%{public}u]", netId);
@@ -500,12 +576,15 @@ int32_t DnsParamCache::GetResolverConfig(uint16_t netId, std::vector<std::string
 
     servers = it->second.GetServers();
 #ifdef FEATURE_NET_FIREWALL_ENABLE
+    /* RULE_DNS substitution keyed on the EXPLICIT appUid — per-request
+     * state only, no cross-request residue (the former singleton
+     * callingUid_ raced concurrent resolver requests and leaked one
+     * request's uid into the next). GetDnsServersByAppUid returns false
+     * when it collected no usable server, so an empty-primary/standby
+     * rule never wipes the base chain. */
     std::vector<std::string> dns;
-    if (GetDnsServersByAppUid(GetCallingUid(), dns)) {
+    if (GetDnsServersByAppUid(static_cast<int32_t>(appUid), dns)) {
         DNS_CONFIG_PRINT("GetResolverConfig hit netfirewall");
-        if (dns.empty()) {
-            DNS_CONFIG_PRINT("GetResolverConfig get empty list");
-        }
         servers.assign(dns.begin(), dns.end());
     }
 #endif
@@ -514,6 +593,18 @@ int32_t DnsParamCache::GetResolverConfig(uint16_t netId, std::vector<std::string
     retryCount = it->second.GetRetryCount();
 
     return 0;
+}
+
+int32_t DnsParamCache::GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
+                                         std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
+                                         uint8_t &retryCount)
+{
+    /* System-identity entry (dns proxy listen / IPC chain): no app
+     * identity is available on these paths, so the substitution keys on
+     * appUid = 0 — only wildcard (appUid=0, all-apps) RULE_DNS rules can
+     * substitute, deterministically. */
+    NETNATIVE_LOG_D("DnsParamCache::GetResolverConfig no uid");
+    return GetResolverConfigForApp(netId, 0, servers, domains, baseTimeoutMsec, retryCount);
 }
 
 int32_t DnsParamCache::GetVpnResolverConfig(uint32_t uid, std::vector<std::string> &servers,
@@ -534,8 +625,11 @@ int32_t DnsParamCache::GetVpnResolverConfig(uint32_t uid, std::vector<std::strin
             }
             servers = it->second.GetServers();
 #ifdef FEATURE_NET_FIREWALL_ENABLE
+            /* Same explicit-uid substitution contract as
+             * GetResolverConfigForApp: keys on the request's uid, and an
+             * empty rule server set leaves the base chain untouched. */
             std::vector<std::string> dns;
-            if (GetDnsServersByAppUid(GetCallingUid(), dns)) {
+            if (GetDnsServersByAppUid(static_cast<int32_t>(uid), dns)) {
                 DNS_CONFIG_PRINT("GetResolverConfig hit netfirewall");
                 servers.assign(dns.begin(), dns.end());
             }
@@ -559,14 +653,15 @@ int32_t DnsParamCache::GetResolverConfig(uint16_t netId, uint32_t uid, std::vect
                                          std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                          uint8_t &retryCount)
 {
+    /* App-facing entry, historical contract: VPN chain first for in-range
+     * uids (the quality-diag default list must reflect what the uid
+     * actually resolves through), then the base chain of the requested
+     * netId as the VPN-miss fallback. BOTH the VPN chain and the RULE_DNS
+     * substitution key on the EXPLICIT request uid — no cross-request
+     * state. */
     NETNATIVE_LOG_D("DnsParamCache::GetResolverConfig has uid");
-    if (netId == 0) {
-        netId = defaultNetId_;
-        NETNATIVE_LOG_D("defaultNetId_ = [%{public}u]", netId);
-    }
-
     if (GetVpnResolverConfig(uid, servers, domains, baseTimeoutMsec, retryCount) != 0) {
-        return GetResolverConfig(netId, servers, domains, baseTimeoutMsec, retryCount);
+        return GetResolverConfigForApp(netId, uid, servers, domains, baseTimeoutMsec, retryCount);
     }
     return 0;
 }
@@ -602,7 +697,8 @@ void DnsParamCache::SetDnsCacheCommon(uint16_t netId, uint32_t uid, const std::s
         it->second.GetCache().Put(MakeCacheKey(uid, hostName), addrInfoWithTtl);
     }
     // Bpf sync is done outside cacheMutex_ to keep the hot critical section short
-    TrySyncPresetDomainIp(uid, hostName, ExtractIpStrings(addrInfo));
+    auto ipAddresses = ExtractIpStrings(addrInfo);
+    SyncDnsResultToBpfMap(uid, hostName, ipAddresses);
 }
 
 void DnsParamCache::SetDnsCache(uint16_t netId, uint32_t uid, const std::string &hostName, const AddrInfo &addrInfo)
@@ -646,8 +742,10 @@ std::vector<AddrInfo> DnsParamCache::GetDnsCache(uint16_t netId, uint32_t uid, c
         ipAddresses.insert(ipAddresses.end(), ips.begin(), ips.end());
     }
     // Cache hit does not trigger a real dns query, so re-sync the preset domain ips into the bpf map
-    // here to keep the bpf map consistent with the still valid dns cache
-    TrySyncPresetDomainIp(uid, hostName, ipAddresses);
+    // here to keep the bpf map consistent with the still valid dns cache. The same single-lock entry
+    // also re-runs the shared-IP eviction so a non-preset host hitting its cached shared-CDN answer
+    // still evicts it, otherwise the eviction only works once per ttl
+    SyncDnsResultToBpfMap(uid, hostName, ipAddresses);
     return addrInfo;
 }
 
@@ -679,17 +777,12 @@ int32_t DnsParamCache::AddUidRange(uint32_t netId, const std::vector<NetManagerS
             "GetResolverConfig AddUidRange begin %{public}d end %{public}d netId %{public}d priority %{public}d",
             mem.begin_, mem.end_, mem.netId_, mem.priorityId_);
     }
-    vpnUidRanges_.erase(std::remove_if(vpnUidRanges_.begin(), vpnUidRanges_.end(),
-                                       [netId](const NetManagerStandard::UidRange &range) {
-                                           return range.netId_ == netId;
-                                       }),
-                        vpnUidRanges_.end());
-    if (!uidRanges.empty()) {
-        std::vector<NetManagerStandard::UidRange> sortedRanges = uidRanges;
-        std::sort(sortedRanges.begin(), sortedRanges.end());
-        auto middle = vpnUidRanges_.insert(vpnUidRanges_.end(), sortedRanges.begin(), sortedRanges.end());
-        std::inplace_merge(vpnUidRanges_.begin(), middle, vpnUidRanges_.end());
+    for (const auto &range : uidRanges) {
+        if (std::find(vpnUidRanges_.begin(), vpnUidRanges_.end(), range) == vpnUidRanges_.end()) {
+            vpnUidRanges_.push_back(range);
+        }
     }
+    std::sort(vpnUidRanges_.begin(), vpnUidRanges_.end());
     return 0;
 }
 
@@ -697,16 +790,17 @@ int32_t DnsParamCache::DelUidRange(uint32_t netId, const std::vector<NetManagerS
 {
     std::lock_guard<ffrt::mutex> guard(uidRangeMutex_);
     NETNATIVE_LOG_D("DnsParamCache::DelUidRange size = [%{public}zu]", uidRanges.size());
-    auto it = std::find(vpnNetId_.begin(), vpnNetId_.end(), netId);
-    if (it != vpnNetId_.end()) {
-        vpnNetId_.erase(it);
+    vpnUidRanges_.erase(std::remove_if(vpnUidRanges_.begin(), vpnUidRanges_.end(),
+        [&uidRanges, netId](const NetManagerStandard::UidRange &range) {
+            return range.netId_ == netId && std::find(uidRanges.begin(), uidRanges.end(), range) != uidRanges.end();
+        }), vpnUidRanges_.end());
+    bool hasUidRange = std::any_of(vpnUidRanges_.begin(), vpnUidRanges_.end(),
+        [netId](const NetManagerStandard::UidRange &range) {
+            return range.netId_ == netId;
+        });
+    if (!hasUidRange) {
+        vpnNetId_.remove(netId);
     }
-    std::vector<NetManagerStandard::UidRange> sortedRanges = uidRanges;
-    std::sort(sortedRanges.begin(), sortedRanges.end());
-    std::vector<NetManagerStandard::UidRange> result;
-    std::set_difference(vpnUidRanges_.begin(), vpnUidRanges_.end(), sortedRanges.begin(),
-                        sortedRanges.end(), std::back_inserter(result));
-    vpnUidRanges_ = result;
     return 0;
 }
 
@@ -716,11 +810,46 @@ bool DnsParamCache::IsVpnOpen()
     return vpnUidRanges_.size();
 }
 
+bool DnsParamCache::IsVpnUid(uint32_t uid)
+{
+    std::lock_guard<ffrt::mutex> guard(uidRangeMutex_);
+    if (vpnNetId_.empty()) {
+        return false;
+    }
+    for (const auto &mem : vpnUidRanges_) {
+        if (static_cast<int64_t>(uid) >= mem.begin_ && static_cast<int64_t>(uid) <= mem.end_) {
+            return true;
+        }
+    }
+    return false;
+}
+
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 int32_t DnsParamCache::GetUserId(int32_t appUid)
 {
     int32_t userId = appUid / USER_ID_DIVIDOR;
     return userId > 0 ? userId : currentUserId_.load();
+}
+
+bool DnsParamCache::CollectDnsServersForKeyLocked(int32_t key, int32_t userId, std::vector<std::string> &servers)
+{
+    auto it = netFirewallDnsRuleMap_.find(key);
+    if (it == netFirewallDnsRuleMap_.end()) {
+        return false;
+    }
+    size_t before = servers.size();
+    for (const auto &rule : it->second) {
+        if (rule == nullptr || rule->userId != userId) {
+            continue;
+        }
+        if (!rule->primaryDns.empty()) {
+            servers.push_back(rule->primaryDns);
+        }
+        if (!rule->standbyDns.empty()) {
+            servers.push_back(rule->standbyDns);
+        }
+    }
+    return servers.size() > before;
 }
 
 bool DnsParamCache::GetDnsServersByAppUid(int32_t appUid, std::vector<std::string> &servers)
@@ -729,57 +858,143 @@ bool DnsParamCache::GetDnsServersByAppUid(int32_t appUid, std::vector<std::strin
         return false;
     }
     DNS_CONFIG_PRINT("GetDnsServersByAppUid: appUid=%{public}d", appUid);
-    auto it = netFirewallDnsRuleMap_.find(appUid);
-    if (it == netFirewallDnsRuleMap_.end()) {
-        // if appUid not found, try to find invalid appUid=0;
-        it = netFirewallDnsRuleMap_.find(0);
+    int32_t userId = GetUserId(appUid);
+    /* Exact appUid key WINS even when it carries no usable server for
+     * this user — an app-specific rule blocks wildcard inheritance
+     * (pre-existing substitution semantics, preserved verbatim). Both
+     * probes go through the shared collector so the app face and the
+     * authorization face can never disagree on what a rule yields. */
+    if (netFirewallDnsRuleMap_.find(appUid) != netFirewallDnsRuleMap_.end()) {
+        return CollectDnsServersForKeyLocked(appUid, userId, servers);
     }
-    if (it != netFirewallDnsRuleMap_.end()) {
-        int32_t userId = GetUserId(appUid);
-        std::vector<sptr<NetFirewallDnsRule>> rules = it->second;
-        for (const auto &rule : rules) {
-            if (rule->userId != userId) {
-                continue;
-            }
-            if (!rule->primaryDns.empty()) {
-                servers.emplace_back(rule->primaryDns);
-            }
-            if (!rule->standbyDns.empty()) {
-                servers.emplace_back(rule->standbyDns);
-            }
+    return CollectDnsServersForKeyLocked(0, userId, servers);
+}
+
+int32_t DnsParamCache::GetAuthorizedDnsServers(int32_t userId, std::vector<std::string> &servers)
+{
+    if (userId < 0) {
+        NETNATIVE_LOGE("GetAuthorizedDnsServers: invalid userId %{public}d", userId);
+        return -1;
+    }
+    std::lock_guard<ffrt::mutex> guard(cacheMutex_);
+    /* Rule segment first — collecting it also decides whether the base
+     * chain still belongs in the face (fullySubstituted: a usable
+     * wildcard rule substitutes EVERY app of this user via the same
+     * shared collector the app face's wildcard fallback uses, so no app
+     * queries a system resolver anymore and the base segment is
+     * excluded entirely; per-app-only rules leave unmatched apps on the
+     * base chain, and an all-empty wildcard falls through the same way —
+     * the base chain must stay authorized for those apps or their DNS is
+     * destroyed wholesale). The DNS_SERVER map is userId-granular, so
+     * per-app equality is impossible; this union is the exact tightest
+     * match. */
+    std::vector<std::string> ruleSegment;
+    bool fullySubstituted = false;
+    AppendUserRuleDnsServersLocked(userId, ruleSegment, fullySubstituted);
+    /* Base chain LEADS whenever it stays in the face, and the rule
+     * segment dedups AGAINST the base — a rule server duplicating a base
+     * server collapses into the base's leading slot, never the reverse:
+     * the DNS_SERVER_MAX_PER_USER truncation in BuildDnsServerKeys drops
+     * rule servers first, never a system resolver. */
+    std::vector<std::string> ordered;
+    std::set<std::string> seen;
+    if (!fullySubstituted) {
+        AppendBaseDnsServersLocked(ordered, seen);
+    }
+    for (const auto &s : ruleSegment) {
+        if (seen.insert(s).second) {
+            ordered.push_back(s);
         }
-        return true;
     }
-    return false;
+    /* Public-DNS segment: AddPublicDnsServers (dns_resolv_listen) appends
+     * the backup server to the resolver config on BOTH branches (base
+     * chain and RULE_DNS substitution), so the authorization face must
+     * recognize it too or the gate destroys every fallback query to it.
+     * Flag-gated symmetrically with the app face: when
+     * ENABLE_PUBLIC_DNS_SERVER is compiled out the resolver config never
+     * carries the public server, so authorizing it here would be an
+     * over-grant. Appended LAST — the truncation drops it before any
+     * system/rule server. */
+#ifdef ENABLE_PUBLIC_DNS_SERVER
+    std::string publicDnsServer = GetPublicDnsBackupServer();
+    if (!publicDnsServer.empty() && seen.insert(publicDnsServer).second) {
+        ordered.push_back(publicDnsServer);
+    }
+#endif
+    servers = std::move(ordered);
+    return 0;
+}
+
+void DnsParamCache::AppendUserRuleDnsServersLocked(int32_t userId, std::vector<std::string> &ruleServers,
+                                                   bool &fullySubstituted)
+{
+    fullySubstituted = false;
+    /* Every rule of THIS user, across all appUid keys (per-app and
+     * wildcard alike — the DNS_SERVER map key is userId-level, so an
+     * app-specific rule's server authorizes the whole user). Other
+     * users' rule servers stay out — no cross-user authorization drift.
+     * Every key, including the wildcard decision, goes through the
+     * shared CollectDnsServersForKeyLocked the app face also uses — the
+     * two faces cannot disagree on what a rule yields. */
+    std::vector<std::string> raw;
+    for (const auto &entry : netFirewallDnsRuleMap_) {
+        bool usable = CollectDnsServersForKeyLocked(entry.first, userId, raw);
+        if (entry.first == 0 && usable) {
+            fullySubstituted = true;
+        }
+    }
+    std::set<std::string> seen;
+    for (const auto &s : raw) {
+        if (seen.insert(s).second) {
+            ruleServers.push_back(s);
+        }
+    }
 }
 
 int32_t DnsParamCache::SetFirewallRules(NetFirewallRuleType type,
                                         const std::vector<sptr<NetFirewallBaseRule>> &ruleList, bool isFinish)
 {
-    std::lock_guard<ffrt::mutex> guard(cacheMutex_);
-    NETNATIVE_LOGI("SetFirewallRules: size=%{public}zu isFinish=%{public}" PRId32, ruleList.size(), isFinish);
-    if (ruleList.empty()) {
-        NETNATIVE_LOGE("SetFirewallRules: rules is empty");
-        return -1;
-    }
+    /* RULE_DNS affects the authorization union (GetAuthorizedDnsServers):
+     * collect the touched userIds under the lock and re-sync their
+     * DNS_SERVER maps AFTER releasing it — the sync task does map I/O
+     * (GetAllKeys + per-key write/delete) and must never stretch the DNS
+     * hot-path critical section (51129900 failure family; same pattern as
+     * ClearFirewallRules below). */
+    std::set<int32_t> dnsSyncUsers;
     int32_t ret = 0;
-    switch (type) {
-        case NetFirewallRuleType::RULE_DNS: {
-            for (const auto &rule : ruleList) {
-                firewallDnsRules_.emplace_back(firewall_rule_cast<NetFirewallDnsRule>(rule));
-            }
-            if (isFinish) {
-                ret = SetFirewallDnsRules(firewallDnsRules_);
-                firewallDnsRules_.clear();
-            }
-            break;
+    {
+        std::lock_guard<ffrt::mutex> guard(cacheMutex_);
+        NETNATIVE_LOGI("SetFirewallRules: size=%{public}zu isFinish=%{public}" PRId32, ruleList.size(), isFinish);
+        if (ruleList.empty()) {
+            NETNATIVE_LOGE("SetFirewallRules: rules is empty");
+            return -1;
         }
-        case NetFirewallRuleType::RULE_DOMAIN: {
-            ClearAllDnsCache();
-            break;
+        switch (type) {
+            case NetFirewallRuleType::RULE_DNS: {
+                for (const auto &rule : ruleList) {
+                    firewallDnsRules_.emplace_back(firewall_rule_cast<NetFirewallDnsRule>(rule));
+                }
+                if (isFinish) {
+                    for (const auto &rule : firewallDnsRules_) {
+                        if (rule != nullptr) {
+                            dnsSyncUsers.insert(rule->userId);
+                        }
+                    }
+                    ret = SetFirewallDnsRules(firewallDnsRules_);
+                    firewallDnsRules_.clear();
+                }
+                break;
+            }
+            case NetFirewallRuleType::RULE_DOMAIN: {
+                ClearAllDnsCache();
+                break;
+            }
+            default:
+                break;
         }
-        default:
-            break;
+    }
+    for (int32_t userId : dnsSyncUsers) {
+        NetsysBpfNetFirewall::GetInstance()->NotifyDnsRuleDnsChanged(userId);
     }
     return ret;
 }
@@ -826,11 +1041,23 @@ int32_t DnsParamCache::ClearFirewallRules(NetFirewallRuleType type)
      * run the map I/O after releasing it. */
     bool clearDomainCache = false;
     bool clearConntrackMap = false;
+    std::set<int32_t> dnsSyncUsers;
     {
         std::lock_guard<ffrt::mutex> guard(cacheMutex_);
         switch (type) {
             case NetFirewallRuleType::RULE_DNS:
                 firewallDnsRules_.clear();
+                /* Collect the affected users BEFORE the drop: the
+                 * authorization union loses their RULE_DNS servers, so
+                 * their DNS_SERVER maps need a re-sync (notified after the
+                 * lock, together with the map I/O below). */
+                for (const auto &entry : netFirewallDnsRuleMap_) {
+                    for (const auto &rule : entry.second) {
+                        if (rule != nullptr) {
+                            dnsSyncUsers.insert(rule->userId);
+                        }
+                    }
+                }
                 netFirewallDnsRuleMap_.clear();
                 /* DNS rules only feed the user-space resolver
                  * param table, so this ct clear is conservative redundancy (harmless:
@@ -844,6 +1071,13 @@ int32_t DnsParamCache::ClearFirewallRules(NetFirewallRuleType type)
             }
             case NetFirewallRuleType::RULE_ALL: {
                 firewallDnsRules_.clear();
+                for (const auto &entry : netFirewallDnsRuleMap_) {
+                    for (const auto &rule : entry.second) {
+                        if (rule != nullptr) {
+                            dnsSyncUsers.insert(rule->userId);
+                        }
+                    }
+                }
                 netFirewallDnsRuleMap_.clear();
                 clearDomainCache = true;
                 /* Full rule reset also invalidates conntrack
@@ -864,6 +1098,9 @@ int32_t DnsParamCache::ClearFirewallRules(NetFirewallRuleType type)
             NETFIREWALL_SUCCESS) {
             NETNATIVE_LOGE("DnsParamCache::ClearFirewallRules: clear ct map failed");
         }
+    }
+    for (int32_t userId : dnsSyncUsers) {
+        OHOS::NetManagerStandard::NetsysBpfNetFirewall::GetInstance()->NotifyDnsRuleDnsChanged(userId);
     }
     return 0;
 }
@@ -1130,19 +1367,28 @@ bool DnsParamCache::IsInSkipIpv6UidPerHost(uint16_t netId, uint32_t uid, const s
     return true;
 }
 
-void DnsParamCache::TrySyncPresetDomainIp(uint32_t uid, const std::string &hostName,
+void DnsParamCache::SyncDnsResultToBpfMap(uint32_t uid, const std::string &hostName,
                                           const std::vector<std::string> &ipAddresses)
 {
     if (ipAddresses.empty()) {
         return;
     }
     std::string host = GetBareHostName(hostName);
+    // The preset write and the shared-IP eviction are two sides of the same DNS result, so they
+    // are decided under a single presetDomainsMutex_ acquisition in a fixed order:
+    // 1) preset for this uid   -> write its IPs (never treated as a shared collision);
+    // 2) preset for another uid -> nothing (the map is global, so neither this uid's write nor a collision);
+    // 3) not preset for any uid -> evict IPs shared with non-preset hostnames.
     std::lock_guard<ffrt::mutex> guard(presetDomainsMutex_);
-    if (!IsPresetDomainLocked(uid, host)) {
+    if (IsPresetDomainLocked(uid, host)) {
+        NETNATIVE_LOG_D("SyncDnsResultToBpfMap preset domain hit, uid:%{public}u", uid);
+        WritePresetDomainIps(ipAddresses);
         return;
     }
-    NETNATIVE_LOG_D("TrySyncPresetDomainIp preset domain hit, uid:%{public}u", uid);
-    WritePresetDomainIps(ipAddresses);
+    if (presetDomains_.empty() || IsPresetDomainForAnyUidLocked(host)) {
+        return;
+    }
+    RemoveSharedPresetDomainIpsLocked(ipAddresses);
 }
 
 int32_t DnsParamCache::WritePresetDomainIps(const std::vector<std::string> &ipAddresses)
@@ -1153,6 +1399,14 @@ int32_t DnsParamCache::WritePresetDomainIps(const std::vector<std::string> &ipAd
     for (const auto &ip : ipAddresses) {
         struct in_addr addr;
         if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) {
+            continue;
+        }
+        // Locking contract: the caller holds presetDomainsMutex_, so the conflict set read
+        // here cannot race with SyncDnsResultToBpfMap or SetPresetDomains. IPs already
+        // evicted as shared (a non-preset hostname resolved to the same address, e.g. a common
+        // CDN node) must not re-enter the map, otherwise a non-preset mini-game's sockets would
+        // match again on the next cache-hit re-sync
+        if (sharedPresetConflictIps_.count(addr.s_addr) != 0) {
             continue;
         }
         ipKeys.emplace(addr.s_addr);
@@ -1203,6 +1457,69 @@ void DnsParamCache::ClearPresetDomainIps()
         }
     }
     NETNATIVE_LOGI("ClearPresetDomainIps total:%{public}zu cleared:%{public}d", keys.size(), clearNum);
+}
+
+bool DnsParamCache::IsPresetDomainForAnyUidLocked(const std::string &hostName) const
+{
+    // dns_ip_to_domain_map is global (not per uid), so preset eligibility must not be judged by
+    // the querying uid alone: a host preset for another uid keeps its write path in
+    // SyncDnsResultToBpfMap and must never be treated as collision evidence. Trim the host once
+    // instead of copying it on every uid lookup.
+    std::string host = TrimHostName(hostName);
+    for (const auto &entry : presetDomains_) {
+        if (MatchPresetDomainLocked(entry.second, host)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t DnsParamCache::RemoveSharedPresetDomainIpsLocked(const std::vector<std::string> &ipAddresses)
+{
+    // Convert first, mirroring WritePresetDomainIps: non-IPv4 is never in the map
+    std::set<uint32_t> ipKeys;
+    for (const auto &ip : ipAddresses) {
+        struct in_addr addr;
+        if (inet_pton(AF_INET, ip.c_str(), &addr) != 1) {
+            continue;
+        }
+        ipKeys.emplace(addr.s_addr);
+    }
+    if (ipKeys.empty()) {
+        return 0;
+    }
+
+    OHOS::NetManagerStandard::BpfMapper<dns_ip_to_domain_key, dns_ip_exists_value> ipExistsMap(
+        OHOS::NetManagerStandard::DNS_IP_TO_DOMAIN_MAP_PATH, BPF_ANY);
+    if (!ipExistsMap.IsValid()) {
+        NETNATIVE_LOGE("RemoveSharedPresetDomainIpsLocked: ipExistsMap is not valid");
+        return -1;
+    }
+
+    // A non-preset hostname resolving to an IP that is currently in dns_ip_to_domain_map proves
+    // the IP sits on a shared node (common CDN). The BPF side matches by IP only, so such an IP
+    // cannot distinguish which mini-game a socket belongs to and would let non-whitelisted
+    // mini-games trigger cloud acceleration: evict it and remember the conflict so later preset
+    // writes (including cache-hit re-syncs) refuse it
+    int32_t evictedNum = 0;
+    for (const auto &ipKey : ipKeys) {
+        dns_ip_to_domain_key key = {};
+        key.ipAddr = ipKey;
+        dns_ip_exists_value value = {};
+        if (ipExistsMap.Read(key, value) != 0) {
+            continue;
+        }
+        if (ipExistsMap.Delete(key) == 0) {
+            sharedPresetConflictIps_.insert(ipKey);
+            evictedNum++;
+        } else {
+            NETNATIVE_LOGE("RemoveSharedPresetDomainIpsLocked: failed to delete IP mapping, errno:%{public}d", errno);
+        }
+    }
+    if (evictedNum > 0) {
+        NETNATIVE_LOGI("RemoveSharedPresetDomainIpsLocked evicted shared CDN ip, num:%{public}d", evictedNum);
+    }
+    return evictedNum;
 }
 
 bool DnsParamCache::IsPresetCacheKey(const std::string &cacheKey) const

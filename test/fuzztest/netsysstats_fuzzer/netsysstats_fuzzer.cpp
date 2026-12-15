@@ -59,12 +59,22 @@ void DeleteIncreaseTrafficMapCmd(MessageParcel &parcel)
     parcel.WriteUint64(GetData<uint64_t>()); // ifIndex
 }
 
+void GetUidStatsByBearTypeCmd(MessageParcel &parcel)
+{
+    if (GetData<uint8_t>() % CONVERT_NUMBER_TO_BOOL == 0) {
+        // short payload: type/uid absent, covers the stub read-failure branch
+        return;
+    }
+    parcel.WriteUint32(GetData<uint32_t>()); // type
+    parcel.WriteUint32(GetData<uint32_t>()); // uid
+}
+
 struct CmdEntry {
     Code code;
     void (*writer)(MessageParcel &);
 };
 
-constexpr uint32_t TARGET_SIZE = 7;
+constexpr uint32_t TARGET_SIZE = 8;
 const CmdEntry TARGETS[TARGET_SIZE] = {
     {Code::NETSYS_GET_TOTAL_STATS, GetTotalStatsCmd},
     {Code::NETSYS_GET_UID_STATS, GetUidStatsCmd},
@@ -73,6 +83,7 @@ const CmdEntry TARGETS[TARGET_SIZE] = {
     {Code::NETSYS_GET_COOKIE_STATS, GetCookieStatsCmd},
     {Code::NETSYS_DELETE_STATS_INFO, DeleteStatsInfoCmd},
     {Code::NETSYS_DELETE_INCRE_TRAFFIC_MAP, DeleteIncreaseTrafficMapCmd},
+    {Code::NETSYS_GET_UID_STATS_BY_BEAR_TYPE, GetUidStatsByBearTypeCmd},
 };
 } // namespace
 

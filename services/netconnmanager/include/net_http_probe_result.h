@@ -18,6 +18,8 @@
 
 #include <string>
 
+#include "net_link_info.h"
+
 namespace OHOS {
 namespace NetManagerStandard {
 class NetHttpProbeResult {
@@ -25,13 +27,14 @@ public:
     NetHttpProbeResult() = default;
     ~NetHttpProbeResult() = default;
     NetHttpProbeResult(int32_t code, const std::string &redirectUrl);
+    NetHttpProbeResult(int32_t code, const std::string &redirectUrl, const PortalCapability &capability);
 
     int32_t GetCode() const;
     std::string GetRedirectUrl() const;
     bool IsSuccessful() const;
     bool IsNeedPortal() const;
     bool IsFailed() const;
-
+    const PortalCapability &GetCapability() const;
     bool operator==(const NetHttpProbeResult &result) const;
     bool operator!=(const NetHttpProbeResult &result) const;
     NetHttpProbeResult &operator=(const NetHttpProbeResult &result);
@@ -39,6 +42,7 @@ public:
 private:
     int32_t responseCode_ = 0;
     std::string redirectUrl_;
+    PortalCapability capability_;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

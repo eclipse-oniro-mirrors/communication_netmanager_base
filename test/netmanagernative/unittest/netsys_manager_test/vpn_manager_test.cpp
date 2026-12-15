@@ -287,6 +287,16 @@ HWTEST_F(VpnManagerTest, SendNetlinkAddressTest002, TestSize.Level1)
     EXPECT_EQ(result, NETMANAGER_ERROR);
 }
 
+HWTEST_F(VpnManagerTest, SendNetlinkAddressInvalidFamilyTest005, TestSize.Level1)
+{
+    VpnManager vpnManager;
+    static const char addrbuf[16] = {};
+    EXPECT_EQ(vpnManager.SendNetlinkAddress(1, AF_INET, nullptr, 24), NETMANAGER_ERROR);
+    EXPECT_EQ(vpnManager.SendNetlinkAddress(1, AF_UNSPEC, addrbuf, 0), NETMANAGER_ERROR);
+    EXPECT_EQ(vpnManager.SendNetlinkAddress(1, AF_INET, addrbuf, 33), NETMANAGER_ERROR);
+    EXPECT_EQ(vpnManager.SendNetlinkAddress(1, AF_INET6, addrbuf, 129), NETMANAGER_ERROR);
+}
+
 HWTEST_F(VpnManagerTest, SetVpnUpTest001, TestSize.Level1)
 {
     VpnManager vpnmanager;
@@ -383,9 +393,11 @@ HWTEST_F(VpnManagerTest, VpnFdListenLifecycle001, TestSize.Level1)
         uint64_t one = 1;
         (void)write(restartedStopFd, &one, sizeof(one));
         for (int32_t i = 0; i < 300; ++i) {
-            std::lock_guard<std::mutex> lock(instance.listenMutex_);
-            if (!instance.listeningFlag_) {
-                break;
+            {
+                std::lock_guard<std::mutex> lock(instance.listenMutex_);
+                if (!instance.listeningFlag_) {
+                    break;
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }

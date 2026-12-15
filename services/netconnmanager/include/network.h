@@ -52,11 +52,12 @@ public:
     std::string GetIdent() const;
     HttpProxy GetHttpProxy() const;
     bool UpdateIpAddrs(const NetLinkInfo &newNetLinkInfo);
-    void HandleUpdateIpAddrs(const NetLinkInfo &newNetLinkInfo);
-    void UpdateInterfaces(const NetLinkInfo &newNetLinkInfo);
-    void UpdateRoutes(const NetLinkInfo &newNetLinkInfo);
-    void UpdateDns(const NetLinkInfo &netLinkInfo);
-    void UpdateMtu(const NetLinkInfo &netLinkInfo);
+    bool UpdateIpAddrs(const NetLinkInfo &newNetLinkInfo, bool &updateSuccess);
+    bool HandleUpdateIpAddrs(const NetLinkInfo &newNetLinkInfo);
+    bool UpdateInterfaces(const NetLinkInfo &newNetLinkInfo);
+    bool UpdateRoutes(const NetLinkInfo &newNetLinkInfo);
+    bool UpdateDns(const NetLinkInfo &netLinkInfo);
+    bool UpdateMtu(const NetLinkInfo &netLinkInfo);
     void UpdateTcpBufferSize(const NetLinkInfo &netLinkInfo);
     void UpdateStatsCached(const NetLinkInfo &netLinkInfo);
     void UpdateNetLinkInfoLinkType(const NetLinkInfo &netLinkInfo);
@@ -73,7 +74,8 @@ public:
     void UpdateGlobalHttpProxy(const HttpProxy &httpProxy);
     void NetDetectionForDnsHealth(bool dnsHealthSuccess);
 
-    void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect) override;
+    void OnHandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+        const PortalCapability &capability) override;
     void OnHandleDualStackProbeResult(DualStackProbeResultCode dualStackProbeResultCode) override;
 
     bool ResumeNetworkInfo();
@@ -95,9 +97,11 @@ private:
     bool ReleaseBasicNetwork();
     bool ReleaseVirtualNetwork();
     void InitNetMonitor();
-    void HandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect);
+    void HandleNetMonitorResult(NetDetectionStatus netDetectionState, const std::string &urlRedirect,
+        const PortalCapability &capability);
     void HandleNetProbeResult(DualStackProbeResultCode DualStackProbeResultCode);
-    void NotifyNetDetectionResult(NetDetectionResultCode detectionResult, const std::string &urlRedirect);
+    void NotifyNetDetectionResult(NetDetectionResultCode detectionResult, const std::string &urlRedirect,
+        const PortalCapability &capability);
     NetDetectionResultCode NetDetectionResultConvert(int32_t internalRet);
     void SendConnectionChangedBroadcast(const NetConnState &netConnState) const;
     void SendSupplierFaultHiSysEvent(NetConnSupplerFault errorType, const std::string &errMsg);
@@ -108,11 +112,17 @@ private:
     bool IsNat464Prefered(const NetLinkInfo &netLinkInfoBck);
     void StopNat464Service();
     void UpdateNat464Service();
-    void RemoveRouteByFamily(INetAddr::IpType addrFamily);
+    bool RemoveRouteByFamily(INetAddr::IpType addrFamily);
     bool IsAddressValid(const Route &route);
+    bool HasRemovedAddress(const NetLinkInfo &oldLinkInfo, const NetLinkInfo &newLinkInfo, int32_t family) const;
+    bool NeedRestoreRoute(const Route &route, bool restoreIpv4Routes, bool restoreIpv6Routes) const;
+    bool RestoreVpnRoute(const Route &route);
+    bool RemoveOldRoute(const Route &route);
+    bool UpdateOldRoutes(const NetLinkInfo &oldLinkInfo, const NetLinkInfo &newLinkInfo,
+        bool restoreIpv4Routes, bool restoreIpv6Routes);
     void ReleaseRouteList(NetLinkInfo &netLinkInfoBck);
-    void UpdateNewRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
-    void BatchUpdateRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
+    bool UpdateNewRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
+    bool BatchUpdateRoutes(const NetLinkInfo &netLinkInfoBck, const NetLinkInfo &newNetLinkInfo);
 
 private:
     int32_t netId_ = 0;

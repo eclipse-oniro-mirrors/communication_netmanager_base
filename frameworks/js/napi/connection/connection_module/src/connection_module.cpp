@@ -791,6 +791,9 @@ napi_value ConnectionModule::IsDefaultNetMetered(napi_env env, napi_callback_inf
 
 napi_value ConnectionModule::IsDefaultNetMeteredSync(napi_env env, napi_callback_info info)
 {
+    #ifdef NETWORKKIT_API_METRICS_ENABLE
+    HISTOGRAM_BOOLEAN("NetworkKit.APINet.isDefaultNetMeteredSync", HISTOGRAM_BOOLEAN_COUNTS);
+    #endif
     return ModuleTemplate::InterfaceSync<IsDefaultNetMeteredContext>(env, info, FUNCTION_IS_DEFAULT_NET_METERED,
         nullptr, ConnectionExec::ExecIsDefaultNetMetered, ConnectionExec::IsDefaultNetMeteredCallback);
 }

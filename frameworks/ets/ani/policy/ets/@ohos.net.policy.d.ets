@@ -582,6 +582,34 @@ export default namespace policy {
     });
   }
 
+  export native function setAppNetAccessPolicySync(policy: NetAccessPolicy): void;
+
+  export function setAppNetAccessPolicy(policy: NetAccessPolicy): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      taskpool.execute(() => {
+        setAppNetAccessPolicySync(policy);
+      }).then(() => {
+        resolve(undefined);
+      }, (err: Error): void => {
+        reject(err as BusinessError);
+      });
+    });
+  }
+
+  export native function getAppNetAccessPolicySync(): NetAccessPolicy;
+
+  export function getAppNetAccessPolicy(): Promise<NetAccessPolicy> {
+    return new Promise<NetAccessPolicy>((resolve, reject) => {
+      taskpool.execute((): NetAccessPolicy => {
+        return getAppNetAccessPolicySync();
+      }).then((content: Any) => {
+        resolve(content as NetAccessPolicy);
+      }, (err: Error): void => {
+        reject(err as BusinessError);
+      });
+    });
+  }
+
   export enum NetBackgroundPolicy {
     NET_BACKGROUND_POLICY_NONE = 0,
     NET_BACKGROUND_POLICY_ENABLE = 1,

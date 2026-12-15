@@ -45,6 +45,8 @@ public:
     static void ExecSetNetworkAccessPolicy(napi_env env, void *data);
     static void ExecGetNetworkAccessPolicy(napi_env env, void *data);
     static void ExecGetSelfNetworkAccessPolicy(napi_env env, void *data);
+    static void ExecSetAppNetAccessPolicy(napi_env env, void *data);
+    static void ExecGetAppNetAccessPolicy(napi_env env, void *data);
 
     static void SetPolicyByUidCallback(napi_env env, napi_status status, void *data);
     static void GetPolicyByUidCallback(napi_env env, napi_status status, void *data);
@@ -65,6 +67,8 @@ public:
     static void SetNetworkAccessPolicyCallback(napi_env env, napi_status status, void *data);
     static void GetNetworkAccessPolicyCallback(napi_env env, napi_status status, void *data);
     static void GetSelfNetworkAccessPolicyCallback(napi_env env, napi_status status, void *data);
+    static void SetAppNetAccessPolicyCallback(napi_env env, napi_status status, void *data);
+    static void GetAppNetAccessPolicyCallback(napi_env env, napi_status status, void *data);
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

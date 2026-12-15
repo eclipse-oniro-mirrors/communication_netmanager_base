@@ -24,6 +24,7 @@
 #include "get_traffic_stats_by_uid_network_context.h"
 #include "get_month_traffic_stats_context_by_network.h"
 #include "get_uid_rxbytes_context.h"
+#include "get_uid_stats_by_bear_type_context.h"
 #include "statistics_exec.h"
 #include "update_iface_stats_context.h"
 #include "set_calibration_traffic_context.h"
@@ -124,6 +125,16 @@ void StatisticsAsyncWork::ExecGetMonthTrafficStatsByNetwork(napi_env env, void *
 {
     BaseAsyncWork::ExecAsyncWork<GetMonthTrafficStatsByNetworkContext,
         StatisticsExec::ExecGetMonthTrafficStatsByNetwork>(env, data);
+}
+
+void StatisticsAsyncWork::ExecGetUidRxBytesByBearType(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<GetUidStatsByBearTypeContext, StatisticsExec::ExecGetUidRxBytesByBearType>(env, data);
+}
+
+void StatisticsAsyncWork::ExecGetUidTxBytesByBearType(napi_env env, void *data)
+{
+    BaseAsyncWork::ExecAsyncWork<GetUidStatsByBearTypeContext, StatisticsExec::ExecGetUidTxBytesByBearType>(env, data);
 }
 
 void StatisticsAsyncWork::GetCellularRxBytesCallback(napi_env env, napi_status status, void *data)
@@ -258,6 +269,18 @@ void StatisticsAsyncWork::GetTrafficPlanInfoCallback(napi_env env, napi_status s
 {
     BaseAsyncWork::AsyncWorkCallback<GetTrafficPlanInfoContext,
                                      StatisticsExec::GetTrafficPlanInfoCallback>(env, status, data);
+}
+
+void StatisticsAsyncWork::GetUidRxBytesByBearTypeCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<GetUidStatsByBearTypeContext,
+                                     StatisticsExec::GetUidRxBytesByBearTypeCallback>(env, status, data);
+}
+
+void StatisticsAsyncWork::GetUidTxBytesByBearTypeCallback(napi_env env, napi_status status, void *data)
+{
+    BaseAsyncWork::AsyncWorkCallback<GetUidStatsByBearTypeContext,
+                                     StatisticsExec::GetUidTxBytesByBearTypeCallback>(env, status, data);
 }
 
 }

@@ -15,6 +15,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #ifdef GTEST_API_
 #define private public
 #endif
@@ -33,6 +37,8 @@ constexpr uint32_t TEST_SUPPLIERID = 214;
 constexpr const char *IDENT = "666";
 constexpr const char *TEST_PROXY_HOST = "testHttpProxy";
 constexpr const char *TEST_IFACE_NAME = "eth0";
+constexpr int32_t WAIT_ASYNC_LOOP_MAX = 100;
+constexpr int32_t WAIT_ASYNC_INTERVAL_MS = 50;
 
 class NetDetectionCallbackTest : public NetDetectionCallbackStub {
 public:
@@ -41,6 +47,20 @@ public:
     {
         return NETMANAGER_SUCCESS;
     }
+};
+
+class NetDetectionRecordCallback : public NetDetectionCallbackStub {
+public:
+    inline int32_t OnNetDetectionResultChanged(NetDetectionResultCode detectionResult,
+                                               const std::string &urlRedirect) override
+    {
+        detectionResult_ = detectionResult;
+        urlRedirect_ = urlRedirect;
+        return NETMANAGER_SUCCESS;
+    }
+
+    NetDetectionResultCode detectionResult_ = NetDetectionResultCode::NET_DETECTION_FAIL;
+    std::string urlRedirect_;
 };
 } // namespace
 
@@ -156,15 +176,15 @@ HWTEST_F(NetworkTest, StartNetDetectionTest001, TestSize.Level1)
     EXPECT_FALSE(ret);
     instance_->UpdateNetConnState(NetConnState::NET_CONN_STATE_CONNECTING);
     std::string urlRedirect = "test_redirect";
-    instance_->OnHandleNetMonitorResult(NetDetectionStatus::INVALID_DETECTION_STATE, urlRedirect);
+    instance_->OnHandleNetMonitorResult(NetDetectionStatus::INVALID_DETECTION_STATE, urlRedirect, {});
 }
 
 HWTEST_F(NetworkTest, NetDetectionForDnsHealthTest001, TestSize.Level1)
 {
     std::string urlRedirect = "test_redirect";
-    instance_->OnHandleNetMonitorResult(NetDetectionStatus::INVALID_DETECTION_STATE, urlRedirect);
+    instance_->OnHandleNetMonitorResult(NetDetectionStatus::INVALID_DETECTION_STATE, urlRedirect, {});
     instance_->NetDetectionForDnsHealth(true);
-    instance_->OnHandleNetMonitorResult(NetDetectionStatus::VERIFICATION_STATE, urlRedirect);
+    instance_->OnHandleNetMonitorResult(NetDetectionStatus::VERIFICATION_STATE, urlRedirect, {});
     instance_->NetDetectionForDnsHealth(false);
     bool ret = instance_->IsConnecting();
     EXPECT_TRUE(ret);
@@ -222,7 +242,7 @@ HWTEST_F(NetworkTest, OnHandleNetMonitorResultTest001, TestSize.Level1)
     std::string urlRedirect;
     std::shared_ptr<AppExecFwk::EventRunner> runner;
     instance_->eventHandler_ = std::make_shared<NetConnEventHandler>(runner);
-    instance_->OnHandleNetMonitorResult(netDetectionState, urlRedirect);
+    instance_->OnHandleNetMonitorResult(netDetectionState, urlRedirect, {});
     EXPECT_EQ(urlRedirect.size(), 0);
 }
 
@@ -237,6 +257,77 @@ HWTEST_F(NetworkTest, OnHandleDualStackProbeResultTest001, TestSize.Level1)
     NetManagerStandard::DualStackProbeResultCode result = NetManagerStandard::DualStackProbeResultCode::PROBE_FAIL;
     instance_->OnHandleDualStackProbeResult(result);
     EXPECT_EQ(instance_->dualStackProbeCallback_.size(), 0);
+}
+
+/**
+ * @tc.number: NotifyNetDetectionResultTest002
+ * @tc.name: Test NotifyNetDetectionResult appends the portal capability tail for a capable portal
+ * @tc.desc: Verify a registered callback receives the portal url suffixed with the capability
+ *           tail and json when HasMultiDeviceCapability is true, and receives the plain url
+ *           untouched when the capability is not multi-device capable.
+ */
+HWTEST_F(NetworkTest, NotifyNetDetectionResultTest002, TestSize.Level1)
+{
+    sptr<NetDetectionRecordCallback> callback = new (std::nothrow) NetDetectionRecordCallback();
+    ASSERT_NE(callback, nullptr);
+    instance_->netDetectionRetCallback_.push_back(callback);
+
+    PortalCapability capability;
+    capability.multiDeviceNoAuth = true;
+    capability.maxDevicesPerAccount = 3;
+    capability.authByAtomicService = true;
+    capability.atomicServiceUrl = "https://example.com/atomic";
+    instance_->NotifyNetDetectionResult(NetDetectionResultCode::NET_DETECTION_CAPTIVE_PORTAL,
+                                        "http://portal.example.com", capability);
+    EXPECT_EQ(callback->detectionResult_, NetDetectionResultCode::NET_DETECTION_CAPTIVE_PORTAL);
+    EXPECT_NE(callback->urlRedirect_.find("http://portal.example.com\r\nPortal-Capability: "), std::string::npos);
+    EXPECT_NE(callback->urlRedirect_.find("\"multiDeviceNoAuth\":true"), std::string::npos);
+    EXPECT_NE(callback->urlRedirect_.find("\"maxDevicesPerAccount\":3"), std::string::npos);
+    EXPECT_NE(callback->urlRedirect_.find("\"atomicServiceUrl\":\"https://example.com/atomic\""), std::string::npos);
+
+    /* A capability without multi-device support leaves the url untailored. */
+    callback->urlRedirect_.clear();
+    callback->detectionResult_ = NetDetectionResultCode::NET_DETECTION_FAIL;
+    instance_->NotifyNetDetectionResult(NetDetectionResultCode::NET_DETECTION_CAPTIVE_PORTAL,
+                                        "http://portal.example.com", PortalCapability());
+    EXPECT_EQ(callback->detectionResult_, NetDetectionResultCode::NET_DETECTION_CAPTIVE_PORTAL);
+    EXPECT_EQ(callback->urlRedirect_, "http://portal.example.com");
+
+    instance_->netDetectionRetCallback_.pop_back();
+}
+
+/**
+ * @tc.number: OnHandleNetMonitorResultAsyncTest001
+ * @tc.name: Test OnHandleNetMonitorResult posts HandleNetMonitorResult onto a live runner
+ * @tc.desc: Verify the async task lambda runs on a started event runner, where it invokes
+ *           the detection callback with the posted portal state and ignores borrowed state.
+ */
+HWTEST_F(NetworkTest, OnHandleNetMonitorResultAsyncTest001, TestSize.Level1)
+{
+    auto runner = AppExecFwk::EventRunner::Create("UT_NET_MONITOR_RUNNER");
+    ASSERT_NE(runner, nullptr);
+    instance_->eventHandler_ = std::make_shared<NetConnEventHandler>(runner);
+    std::atomic<bool> callbackInvoked = false;
+    instance_->detectResult_ = UNKNOWN_STATE;
+    instance_->netCallback_ = [&callbackInvoked](uint32_t supplierId, NetDetectionStatus netState) {
+        (void)supplierId;
+        (void)netState;
+        callbackInvoked = true;
+    };
+    std::thread runnerThread([&runner]() { runner->Run(); });
+    instance_->OnHandleNetMonitorResult(CAPTIVE_PORTAL_STATE, "http://portal.example.com", PortalCapability());
+    bool asyncHandled = false;
+    for (int32_t i = 0; i < WAIT_ASYNC_LOOP_MAX && !asyncHandled; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_ASYNC_INTERVAL_MS));
+        asyncHandled = callbackInvoked.load();
+    }
+    EXPECT_TRUE(asyncHandled);
+    runner->Stop();
+    runnerThread.join();
+
+    instance_->netCallback_ = nullptr;
+    instance_->detectResult_ = UNKNOWN_STATE;
+    instance_->eventHandler_ = std::make_shared<NetConnEventHandler>(std::shared_ptr<AppExecFwk::EventRunner>());
 }
 } // namespace NetManagerStandard
 } // namespace OHOS
