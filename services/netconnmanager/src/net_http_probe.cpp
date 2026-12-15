@@ -16,7 +16,6 @@
 #include "net_http_probe.h"
 
 #include <arpa/inet.h>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <netdb.h>
