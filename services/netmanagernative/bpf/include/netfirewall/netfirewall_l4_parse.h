@@ -139,7 +139,7 @@ static __always_inline bool parse_l4(__u32 family, struct __sk_buff *skb, struct
             return true;
         }
         __u16 frag_off = ((__u16)v4_hdr[IPV4_HDR_FRAG_OFF] << 8) | (__u16)v4_hdr[IPV4_HDR_FRAG_OFF + 1];
-        if (frag_off & IPV4_FRAG_OFFSET_MASK) {
+        if ((frag_off & IPV4_FRAG_OFFSET_MASK) != 0) {
             out->state = L4_PARSE_NO_L4;
             out->protocol = v4_hdr[IPV4_HDR_PROTOCOL]; /* real protocol: IP header is in every fragment */
             return true;
@@ -202,7 +202,7 @@ static __always_inline bool parse_l4(__u32 family, struct __sk_buff *skb, struct
                     return true;
                 }
                 __u16 frag_off = ((__u16)frag[2] << 8) | (__u16)frag[3];
-                if (frag_off & IPV4_FRAG_OFFSET_MASK) {
+                if ((frag_off & IPV4_FRAG_OFFSET_MASK) != 0) {
                     out->state = L4_PARSE_NO_L4;
                     out->protocol = frag[0]; /* best-effort inner protocol (diagnostics) */
                     return true;

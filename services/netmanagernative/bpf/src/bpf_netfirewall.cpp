@@ -19,6 +19,7 @@
 #include <ctime>
 #include <libbpf.h>
 #include <linux/bpf.h>
+#include <map>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <regex>
@@ -26,6 +27,7 @@
 #include <string>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <utility>
 #include <vector>
 
 #include "bpf_loader.h"
@@ -1990,5 +1992,611 @@ void NetsysBpfNetFirewall::FlushDnsCacheAfterRuleChange()
         NETNATIVE_LOGI("FlushDnsCacheAfterRuleChange: flushed dns cache of %{public}d netId(s)", flushed);
     }
 }
+
+void AcDomainTableBuilder::AcTrie::Insert(const std::vector<uint32_t> &pattern, uint32_t doneFlags)
+{
+    InsertAt(pattern, 0, 0, doneFlags);
+}
+
+/* A SKIP edge intercepts EVERY label length at its node: its 63-row
+ * expansion shares the map key (state, LEN(c)) with any concrete
+ * label-length edge another rule placed at the same node, and the
+ * single-writer hash map keeps only the last row — one of the two
+ * rules silently vanishes (measured: allow "www.example*" + deny
+ * "ads*" in one namespace clobbered the allow at (root, LEN(3)),
+ * AcScanPrefixWild001 m2/m2b). The invariant that keeps both alive:
+ * at a node with a SKIP edge, the SKIP target holds the UNION of
+ * every label-length continuation — the concrete ones are deep-merged
+ * into it when the SKIP edge is created, later concrete classes route
+ * through it, and the absorbed concrete edges are erased so Emit
+ * only ever emits the SKIP expansion for label lengths. Sound
+ * because a concrete continuation demands its label's exact content
+ * before the next boundary: reached via any SKIP row it self-filters
+ * to the very same labels. */
+void AcDomainTableBuilder::AcTrie::InsertAt(const std::vector<uint32_t> &pattern, size_t pos, uint32_t cur,
+                                            uint32_t doneFlags)
+{
+    while (pos < pattern.size()) {
+        const uint32_t cls = pattern[pos];
+        if (cls == AC_BUILDER_CLS_SKIP) {
+            auto it = edges[cur].find(AC_BUILDER_CLS_SKIP);
+            uint32_t target;
+            if (it == edges[cur].end()) {
+                target = static_cast<uint32_t>(edges.size());
+                edges.emplace_back();
+                enterFlags.push_back(0);
+                edges[cur].emplace(AC_BUILDER_CLS_SKIP, target);
+                /* Absorb the concrete label-length continuations already
+                 * at this node into the fresh SKIP target, then drop the
+                 * concrete edges (indices only — never hold a reference
+                 * into edges across the subtree merges below, the vector
+                 * reallocates). */
+                AbsorbLabelLengthEdges(cur, target);
+            } else {
+                target = it->second;
+            }
+            InsertAt(pattern, pos + 1, target, doneFlags);
+            return;
+        }
+        if (cls >= AC_CLS_LEN(1) && cls <= AC_CLS_LEN(DNS_LABEL_MAX_LEN)) {
+            /* A concrete label length at a SKIP node: the SKIP expansion
+             * is the only row set emitted for label lengths here, so the
+             * continuation must live under the SKIP target (the length
+             * class itself is consumed by the expansion row). */
+            auto it = edges[cur].find(AC_BUILDER_CLS_SKIP);
+            if (it != edges[cur].end()) {
+                InsertAt(pattern, pos + 1, it->second, doneFlags);
+                return;
+            }
+        }
+        auto it = edges[cur].find(cls);
+        if (it == edges[cur].end()) {
+            uint32_t child = static_cast<uint32_t>(edges.size());
+            edges.emplace_back();
+            enterFlags.push_back(0);
+            cur = edges[cur].emplace(cls, child).first->second;
+        } else {
+            cur = it->second;
+        }
+        ++pos;
+    }
+    /* Completion flags latch onto the edge that consumed the pattern's last
+     * class — OR-ed, so one edge can complete several rules, and an allow
+     * and a deny rule on the same domain keep both bits (the legacy two-map
+     * lookup pair produced exactly the same combined verdict). */
+    enterFlags[cur] |= doneFlags;
+}
+
+/* Fresh-SKIP-node absorb (see InsertAt): deep-merge every concrete
+ * label-length continuation at `node` into the SKIP target, then erase the
+ * absorbed concrete edges. Edge indices are collected first — never hold a
+ * reference into edges across the subtree merges, the vector reallocates. */
+void AcDomainTableBuilder::AcTrie::AbsorbLabelLengthEdges(uint32_t node, uint32_t target)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> absorbed;
+    for (const auto &edge : edges[node]) {
+        if (edge.first >= AC_CLS_LEN(1) && edge.first <= AC_CLS_LEN(DNS_LABEL_MAX_LEN)) {
+            absorbed.emplace_back(edge.first, edge.second);
+        }
+    }
+    for (const auto &edge : absorbed) {
+        MergeInto(edge.second, target);
+        edges[node].erase(edge.first);
+    }
+}
+
+/* Union-merge the subtrie rooted at src into the node dst: shared edge
+ * classes merge recursively (completion flags OR at every level), new
+ * classes deep-copy. The trie stays a tree — every node keeps exactly
+ * one entering edge, so per-node enterFlags remains sound. */
+void AcDomainTableBuilder::AcTrie::MergeInto(uint32_t src, uint32_t dst)
+{
+    enterFlags[dst] |= enterFlags[src];
+    std::vector<std::pair<uint32_t, uint32_t>> list(edges[src].begin(), edges[src].end());
+    for (const auto &edge : list) {
+        auto it = edges[dst].find(edge.first);
+        if (it == edges[dst].end()) {
+            CopySubtree(edge.second, dst, edge.first);
+        } else {
+            MergeInto(edge.second, it->second);
+        }
+    }
+}
+
+void AcDomainTableBuilder::AcTrie::CopySubtree(uint32_t src, uint32_t dstParent, uint32_t cls)
+{
+    uint32_t fresh = static_cast<uint32_t>(edges.size());
+    edges.emplace_back();
+    enterFlags.push_back(enterFlags[src]);
+    edges[dstParent].emplace(cls, fresh);
+    std::vector<std::pair<uint32_t, uint32_t>> list(edges[src].begin(), edges[src].end());
+    for (const auto &edge : list) {
+        CopySubtree(edge.second, fresh, edge.first);
+    }
+}
+
+/* Wildcard-LEN expansion (the MORE pattern, LEN-only): the
+ * trailing-star pattern's SKIP consumes the next label's
+ * LEN whose value the builder cannot know — one SKIP edge
+ * becomes the 63 real AC_CLS_LEN rows (the walk's whole
+ * legal length range; anything above DNS_LABEL_MAX_LEN
+ * aborts the parse upstream). ~0.2% of
+ * AC_TRANS_MAX_ENTRIES per rule; the BPF match path stays
+ * plain map lookups either way. The allow-side label
+ * confinement is NOT expressed here — it lives in
+ * ac_prefix_scan's AC_FLAG_PREFIX_ALLOW_LC clearing. */
+void AcDomainTableBuilder::AcTrie::EmitSkipRows(const std::vector<uint32_t> &newId, uint32_t uid, uint32_t appuid,
+                                                uint32_t gen, uint32_t node, uint32_t target,
+                                                std::vector<AcTransEntry> &out) const
+{
+    for (uint32_t c = 1; c <= DNS_LABEL_MAX_LEN; ++c) {
+        AcTransEntry entry;
+        entry.key.uid = uid;
+        entry.key.appuid = appuid;
+        entry.key.state = newId[node];
+        entry.key.cls = AC_CLS_LEN(c);
+        entry.key.gen = gen;
+        entry.val.next = newId[target];
+        entry.val.flags = enterFlags[target];
+        entry.val.rem = 0;
+        out.push_back(entry);
+    }
+}
+
+/* Wildcard edge expansion: the walk position after a label
+ * LEN is always a content CHAR of the preceding label, so
+ * the real class consumed here can be any CHAR; LEN rows
+ * are cheap defense (TERM was already consumed at the
+ * anchor and cannot recur mid-walk). One MORE edge becomes
+ * 63 + 256 transition rows — ~1% of AC_TRANS_MAX_ENTRIES
+ * per anchored rule, and the BPF-side scan is untouched
+ * (plain map lookups either way).
+ *
+ * Collision guard: a CONCRETE edge with the same class at
+ * this node would share the expansion row's key — the
+ * single-writer map keeps only the last row and one of the
+ * two rules silently vanishes. The concrete row wins the
+ * class (it continues into the other rule's subtrie) and
+ * the anchored rule's completion rides along on it in Emit,
+ * so the expansion just skips the covered classes (the
+ * MORE target is always a leaf — MORE is terminal —
+ * nothing of a continuation is lost). */
+void AcDomainTableBuilder::AcTrie::EmitMoreRows(const std::vector<uint32_t> &newId, uint32_t uid, uint32_t appuid,
+                                                uint32_t gen, uint32_t node,
+                                                const std::map<uint32_t, uint32_t> &nodeEdges, uint32_t target,
+                                                std::vector<AcTransEntry> &out) const
+{
+    for (uint32_t c = 1; c <= DNS_LABEL_MAX_LEN; ++c) {
+        if (nodeEdges.find(AC_CLS_LEN(c)) != nodeEdges.end()) {
+            continue;
+        }
+        AcTransEntry entry;
+        entry.key.uid = uid;
+        entry.key.appuid = appuid;
+        entry.key.state = newId[node];
+        entry.key.cls = AC_CLS_LEN(c);
+        entry.key.gen = gen;
+        entry.val.next = newId[target];
+        entry.val.flags = enterFlags[target];
+        entry.val.rem = 0;
+        out.push_back(entry);
+    }
+    for (uint32_t c = 0; c <= 0xFF; ++c) {
+        if (nodeEdges.find(AC_CLS_CHAR(c)) != nodeEdges.end()) {
+            continue;
+        }
+        AcTransEntry entry;
+        entry.key.uid = uid;
+        entry.key.appuid = appuid;
+        entry.key.state = newId[node];
+        entry.key.cls = AC_CLS_CHAR(c);
+        entry.key.gen = gen;
+        entry.val.next = newId[target];
+        entry.val.flags = enterFlags[target];
+        entry.val.rem = 0;
+        out.push_back(entry);
+    }
+}
+
+void AcDomainTableBuilder::AcTrie::Emit(uint32_t uid, uint32_t appuid, uint32_t gen,
+                                        std::vector<AcTransEntry> &out) const
+{
+    if (edges.size() <= 1) {
+        return; /* empty trie: no rows, the scan misses at the root */
+    }
+    std::vector<uint32_t> newId(edges.size(), 0);
+    std::vector<uint32_t> queue;
+    std::vector<bool> visited(edges.size(), false);
+    BfsNumber(newId, queue, visited);
+    for (size_t node = 0; node < edges.size(); ++node) {
+        if (!visited[node]) {
+            continue; /* orphan: its rows would key at state 0, see BfsNumber */
+        }
+        EmitNodeRows(newId, uid, appuid, gen, static_cast<uint32_t>(node), out);
+    }
+}
+
+void AcDomainTableBuilder::AcTrie::BfsNumber(std::vector<uint32_t> &newId, std::vector<uint32_t> &queue,
+                                             std::vector<bool> &visited) const
+{
+    /* BFS numbering from root=0: children are numbered in class order as
+     * the frontier advances. The relabeling is cosmetic — the state is an
+     * opaque hash-key scalar on the BPF side, never an index; no emitted id
+     * can ever collide with the AC_PARSE_FAIL dead marker (ids < entry
+     * count <= AC_TRANS_MAX_ENTRIES). */
+    queue.reserve(edges.size());
+    queue.push_back(0);
+    uint32_t next = 1;
+    for (size_t head = 0; head < queue.size(); ++head) {
+        for (const auto &edge : edges[queue[head]]) {
+            if (next >= edges.size()) {
+                break; /* unreachable: every child is discovered exactly once */
+            }
+            newId[edge.second] = next++;
+            queue.push_back(edge.second);
+        }
+    }
+    /* Orphan pruning: absorbed subtrees (see InsertAt) keep their nodes in
+     * the vector but lost their entering edge — the BFS above never numbers
+     * them (newId stays 0) and they must not be emitted: their rows would
+     * key at state 0 and clobber the root's real rows. */
+    for (uint32_t n : queue) {
+        visited[n] = true;
+    }
+}
+
+void AcDomainTableBuilder::AcTrie::EmitNodeRows(const std::vector<uint32_t> &newId, uint32_t uid, uint32_t appuid,
+                                                uint32_t gen, uint32_t node,
+                                                std::vector<AcTransEntry> &out) const
+{
+    const auto &nodeEdges = edges[node];
+    const bool hasSkip = nodeEdges.find(AC_BUILDER_CLS_SKIP) != nodeEdges.end();
+    for (const auto &edge : nodeEdges) {
+        if (hasSkip && edge.first >= AC_CLS_LEN(1) && edge.first <= AC_CLS_LEN(DNS_LABEL_MAX_LEN)) {
+            /* Defense-in-depth: a concrete label-length edge at a SKIP
+             * node was absorbed into the SKIP target at Insert time
+             * (see InsertAt) — emitting it would collide with the SKIP
+             * expansion below and silently clobber one of the two
+             * rules. */
+            continue;
+        }
+        if (edge.first == AC_BUILDER_CLS_SKIP) {
+            EmitSkipRows(newId, uid, appuid, gen, node, edge.second, out);
+            continue;
+        }
+        if (edge.first == AC_BUILDER_CLS_MORE) {
+            EmitMoreRows(newId, uid, appuid, gen, node, nodeEdges, edge.second, out);
+            continue;
+        }
+        EmitConcreteRow(newId, uid, appuid, gen, node, edge.first, edge.second, nodeEdges, out);
+    }
+}
+
+void AcDomainTableBuilder::AcTrie::EmitConcreteRow(const std::vector<uint32_t> &newId, uint32_t uid, uint32_t appuid,
+                                                   uint32_t gen, uint32_t node, uint32_t cls, uint32_t target,
+                                                   const std::map<uint32_t, uint32_t> &nodeEdges,
+                                                   std::vector<AcTransEntry> &out) const
+{
+    const auto moreIt = nodeEdges.find(AC_BUILDER_CLS_MORE);
+    AcTransEntry entry;
+    entry.key.uid = uid;
+    entry.key.appuid = appuid;
+    entry.key.state = newId[node];
+    entry.key.cls = cls;
+    entry.key.gen = gen;
+    entry.val.next = newId[target];
+    entry.val.flags = enterFlags[target];
+    if (moreIt != nodeEdges.end()) {
+        /* This concrete class is one the MORE expansion covers
+         * (see the collision guard in EmitNodeRows): the anchored rule
+         * completes on this very consumed class, so its
+         * completion flags ride along on the concrete row. */
+        entry.val.flags |= enterFlags[moreIt->second];
+    }
+    entry.val.rem = 0; /* reserved for the builder — the scans take
+                        * label boundaries from the forward bitmap */
+    out.push_back(entry);
+}
+
+bool AcDomainTableBuilder::CheckStarForm(const std::string &domain, const char **reason, size_t *starCount,
+                                         size_t *lastStar)
+{
+    if (reason != nullptr) {
+        *reason = nullptr;
+    }
+    size_t count = 0;
+    size_t last = 0;
+    for (size_t i = 0; i < domain.size(); ++i) {
+        if (domain[i] == '*') {
+            ++count;
+            last = i;
+        }
+    }
+    if (starCount != nullptr) {
+        *starCount = count;
+    }
+    if (lastStar != nullptr) {
+        *lastStar = last;
+    }
+    if (count == 0 || (count == 1 && (last == 0 || last + 1 == domain.size()))) {
+        return true;
+    }
+    if (reason != nullptr) {
+        *reason = (count > 1) ? "more than one '*'" : "the single '*' must be at the front or the back";
+    }
+    return false;
+}
+
+namespace {
+
+/* BuildPattern helpers: star-form normalization, label splitting and the
+ * three class encodings — file-local, they only operate on the pattern
+ * text and never touch builder state. */
+struct StarForm {
+    bool leadingFragment = false;
+    bool subdomainOnly = false;
+    bool trailingStar = false;
+    bool trailingFullLabel = false;
+};
+
+bool NormalizeStarText(const std::string &domain, bool isPrefixRule, size_t starCount, size_t lastStar,
+                       std::string &text, StarForm &form)
+{
+    /* Same normalization as GetDomainHashKey: strip every '*', then the
+     * DNS_DOMAIN_LEN cap. The label checks below are the structural ones
+     * the BPF scan enforces (label > 63 aborts the parse, an empty label
+     * can never appear in a wire name). */
+    text.reserve(domain.size());
+    for (char ch : domain) {
+        if (ch != '*') {
+            text.push_back(ch);
+        }
+    }
+    if (text.empty() || text.length() >= DNS_DOMAIN_LEN) {
+        return false;
+    }
+    const bool frontStar = starCount == 1 && lastStar == 0;
+    const bool backStar = starCount == 1 && lastStar + 1 == domain.size();
+    /* Leading-label fragment: a suffix rule whose '*' opens a NON-EMPTY
+     * first label ("*w.example.com"): the label right before the
+     * pattern's labels ends with the fragment, everything further left is
+     * the glob '*' — the label-aligned pattern body keeps every match
+     * inside the written suffix, no escape to a look-alike registrable
+     * domain. Encoded as a truncated backward pattern (see the suffix
+     * branch). Evaluated BEFORE the subdomain-anchor erase below: the
+     * anchor form "*.example.com" also has a non-dot front AFTER the
+     * erase ("example..."), which used to misclassify it here — the
+     * anchor lost its first full label's LEN class and the MORE tail
+     * then swallowed the label boundary, matching the bare domain
+     * ("example.com" hit "*.example.com", AcScanLeadingStarSuffix001). */
+    form.leadingFragment = !isPrefixRule && frontStar && text.front() != '.';
+    /* Legacy subdomain anchor: a suffix rule whose '*' leaves a LEADING dot
+     * ("*.baidu.com" -> ".baidu.com") is the spec-widening wildcard form —
+     * legacy reversed-LPM kept the dot as a one-more-label requirement
+     * (subdomains only). Strip it here and re-express the requirement as
+     * the MORE tail class below; without this the empty first label made
+     * the whole rule unrepresentable and the builder silently dropped it
+     * (measured on-device: "*.baidu.com" fuzzy rules never fired). */
+    form.subdomainOnly = !isPrefixRule && frontStar && text.front() == '.';
+    if (form.subdomainOnly) {
+        text.erase(0, 1);
+        if (text.empty()) { /* the domain was a bare "*." */
+            return false;
+        }
+    }
+    /* Trailing-star prefix rules ("www.example.c*" / "www.example.*" /
+     * "ads*"): the '*' completes the LAST label — the SKIP consumes the
+     * next label's LEN of any value, the fragment after it (nothing, for
+     * the whole-label form) prefixes that label's content. Verdict
+     * semantics: AC_BUILDER_CLS_SKIP / AC_FLAG_PREFIX_ALLOW_LC. */
+    form.trailingStar = isPrefixRule && backStar;
+    if (form.trailingStar && text.back() == '.') {
+        /* "www.example.*": the star stands for a WHOLE final label — the
+         * trailing dot is the separator the SKIP consumes, not an empty
+         * label; drop it so the split sees full labels only
+         * ("www.example..*" still fails on the empty label). */
+        text.pop_back();
+        if (text.empty()) { /* the domain was a bare ".*" */
+            return false;
+        }
+        form.trailingFullLabel = true;
+    }
+    return true;
+}
+
+bool SplitLabels(const std::string &text, std::vector<std::string> &labels)
+{
+    size_t start = 0;
+    while (true) {
+        size_t dot = text.find('.', start);
+        std::string label = text.substr(start, (dot == std::string::npos) ? std::string::npos : dot - start);
+        if (label.empty() || label.length() > DNS_LABEL_MAX_LEN) {
+            return false;
+        }
+        labels.push_back(std::move(label));
+        if (dot == std::string::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    return true;
+}
+
+bool EncodeTrailingStarPrefix(const std::vector<std::string> &labels, bool trailingFullLabel,
+                              std::vector<uint32_t> &cls)
+{
+    /* Forward encoding, anchored at the name start (single descent
+     * from root, position 0): the full labels are exact, the SKIP
+     * consumes the final label's LEN (any 1..63), the fragment that
+     * follows (nothing, for "x.*") must PREFIX that label's content.
+     * The pattern must fit the scan window before the terminator
+     * position: at most AC_NAME_SCAN_MAX - 1 content positions. */
+    size_t fullCount = trailingFullLabel ? labels.size() : labels.size() - 1;
+    for (size_t i = 0; i < fullCount; ++i) {
+        const auto &label = labels[i];
+        cls.push_back(AC_CLS_LEN(static_cast<uint32_t>(label.length())));
+        for (char ch : label) {
+            cls.push_back(AC_CLS_CHAR(static_cast<uint32_t>(AcFoldByte(static_cast<uint8_t>(ch)))));
+        }
+    }
+    cls.push_back(AC_BUILDER_CLS_SKIP);
+    if (!trailingFullLabel) {
+        for (char ch : labels.back()) {
+            cls.push_back(AC_CLS_CHAR(static_cast<uint32_t>(AcFoldByte(static_cast<uint8_t>(ch)))));
+        }
+    }
+    return cls.size() <= AC_NAME_SCAN_MAX - 1;
+}
+
+bool EncodePlainPrefix(const std::vector<std::string> &labels, std::vector<uint32_t> &cls)
+{
+    /* Plain forward encoding (no trailing star): the legacy
+     * label-exact prefix form, unchanged. */
+    for (const auto &label : labels) {
+        cls.push_back(AC_CLS_LEN(static_cast<uint32_t>(label.length())));
+        for (char ch : label) {
+            cls.push_back(AC_CLS_CHAR(static_cast<uint32_t>(AcFoldByte(static_cast<uint8_t>(ch)))));
+        }
+    }
+    return cls.size() <= AC_NAME_SCAN_MAX - 1;
+}
+
+bool EncodeSuffixPattern(const std::vector<std::string> &labels, bool leadingFragment, bool subdomainOnly,
+                         std::vector<uint32_t> &cls)
+{
+    /* Backward encoding, anchored at the name terminator: TERM, then
+     * the LAST label's content reversed, its LEN, ... down to the
+     * FIRST full label's LEN — the exact class sequence
+     * ac_suffix_scan consumes walking a matching name backwards. */
+    size_t firstFull = leadingFragment ? 1 : 0;
+    cls.push_back(AC_CLS_TERM);
+    for (size_t i = labels.size(); i-- > firstFull;) {
+        const auto &label = labels[i];
+        for (size_t j = label.length(); j-- > 0;) {
+            cls.push_back(AC_CLS_CHAR(static_cast<uint32_t>(AcFoldByte(static_cast<uint8_t>(label[j])))));
+        }
+        cls.push_back(AC_CLS_LEN(static_cast<uint32_t>(label.length())));
+    }
+    if (leadingFragment) {
+        /* Truncated tail: the fragment's reversed chars with NO closing
+         * LEN and no MORE. The AC occurrence semantics complete the
+         * pattern inside the label preceding the pattern body (that
+         * label ends with the fragment) and the latched flags survive
+         * the dead remainder of the walk — anything further left is
+         * the glob '*', including the name "w.example.com" itself
+         * (glob '*' = empty). A fragment longer than that label runs
+         * into its LEN class and misses (class disjointness). */
+        const auto &frag = labels.front();
+        for (size_t j = frag.length(); j-- > 0;) {
+            cls.push_back(AC_CLS_CHAR(static_cast<uint32_t>(AcFoldByte(static_cast<uint8_t>(frag[j])))));
+        }
+    }
+    /* The anchor tail: one MORE class demands at least one more class
+     * (hence one more label) BEFORE the pattern's first label — the
+     * "subdomains only" requirement. Bare-domain names end the
+     * backward stream right at the first label's LEN, so the MORE
+     * edge is never consumed and they do not match. */
+    if (subdomainOnly) {
+        cls.push_back(AC_BUILDER_CLS_MORE);
+    }
+    return cls.size() <= AC_NAME_SCAN_MAX;
+}
+
+} // namespace
+
+bool AcDomainTableBuilder::BuildPattern(const std::string &domain, bool isPrefixRule, std::vector<uint32_t> &cls)
+{
+    cls.clear();
+    if (domain.empty()) {
+        return false;
+    }
+    /* Star-form gate (fail-visible, CheckStarForm is the single source of
+     * truth): at most one '*', at the very front or the very back. A
+     * mid-label or duplicated star is unrepresentable in the label-aligned
+     * class space — every unsupported form is rejected so the caller skips
+     * + logs it instead of arming a rule with different semantics than the
+     * admin wrote (measured fallout: see CheckStarForm). */
+    size_t starCount = 0;
+    size_t lastStar = 0;
+    if (!CheckStarForm(domain, nullptr, &starCount, &lastStar)) {
+        return false;
+    }
+    std::string text;
+    StarForm form;
+    if (!NormalizeStarText(domain, isPrefixRule, starCount, lastStar, text, form)) {
+        return false;
+    }
+    std::vector<std::string> labels;
+    if (!SplitLabels(text, labels)) {
+        return false;
+    }
+    if (form.trailingStar) {
+        return EncodeTrailingStarPrefix(labels, form.trailingFullLabel, cls);
+    }
+    if (isPrefixRule) {
+        return EncodePlainPrefix(labels, cls);
+    }
+    return EncodeSuffixPattern(labels, form.leadingFragment, form.subdomainOnly, cls);
+}
+
+bool AcDomainTableBuilder::AddRule(uint32_t uid, uint32_t appuid, bool isAllow, const std::string &domain)
+{
+    if (domain.empty()) {
+        return false;
+    }
+    bool isPrefixRule = domain.back() == '*';
+    std::vector<uint32_t> cls;
+    if (!BuildPattern(domain, isPrefixRule, cls)) {
+        return false;
+    }
+    /* Trailing-star prefix rules carry the SKIP class (the '*' completes
+     * the last label). A DENY verdict takes the plain PREFIX_DENY bit:
+     * right-unconstrained on purpose — a deny stays valid past the last
+     * label (fail-closed: "ads*" keeps blocking ads.example.com). An
+     * ALLOW verdict must not leak past the last label ("www.example.c*"
+     * must not allow www.example.c.evil.com): it latches the provisional
+     * AC_FLAG_PREFIX_ALLOW_LC bit, which ac_prefix_scan clears at any
+     * later label boundary and promotes to the standard allow bit at the
+     * terminator. */
+    bool labelConfinedAllow = false;
+    if (isPrefixRule && isAllow) {
+        for (uint32_t c : cls) {
+            if (c == AC_BUILDER_CLS_SKIP) {
+                labelConfinedAllow = true;
+                break;
+            }
+        }
+    }
+    uint32_t done = 0;
+    if (isPrefixRule) {
+        if (isAllow) {
+            done = labelConfinedAllow ? AC_FLAG_PREFIX_ALLOW_LC : AC_FLAG_PREFIX_ALLOW;
+        } else {
+            done = AC_FLAG_PREFIX_DENY;
+        }
+    } else {
+        done = isAllow ? AC_FLAG_SUFFIX_ALLOW : AC_FLAG_SUFFIX_DENY;
+    }
+    AcNamespace &ns = namespaces_[std::make_pair(uid, appuid)];
+    AcTrie &trie = isPrefixRule ? ns.prefix : ns.suffix;
+    trie.Insert(cls, done);
+    return true;
+}
+
+bool AcDomainTableBuilder::Emit(uint32_t gen, std::vector<AcTransEntry> &prefixOut,
+                                std::vector<AcTransEntry> &suffixOut) const
+{
+    prefixOut.clear();
+    suffixOut.clear();
+    for (const auto &ns : namespaces_) {
+        ns.second.prefix.Emit(ns.first.first, ns.first.second, gen, prefixOut);
+        ns.second.suffix.Emit(ns.first.first, ns.first.second, gen, suffixOut);
+    }
+    if (prefixOut.size() > AC_TRANS_MAX_ENTRIES || suffixOut.size() > AC_TRANS_MAX_ENTRIES) {
+        return false; /* fail fast: the caller must not flip the generation */
+    }
+    return true;
+}
+
 } // namespace NetManagerStandard
 } // namespace OHOS

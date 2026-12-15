@@ -235,18 +235,20 @@ static __attribute__((noinline)) __u32 ac_prefix_scan(struct __sk_buff *skb, __u
                 k->state = state;
                 k->cls = AC_CLS_TERM;
                 struct ac_trans_val *tv = bpf_map_lookup_elem(&AC_PREFIX_TRANS_MAP, k);
-                if (tv != NULL) {
-                    flags |= tv->flags & ~AC_FLAG_PREFIX_ALLOW_LC;
-                    lcAllow |= tv->flags & AC_FLAG_PREFIX_ALLOW_LC;
-                }
+                /* Flattened on purpose: the ternaries keep the terminator
+                 * handling at four block levels (G.FUN.01). tv->flags is
+                 * only evaluated when tv is non-NULL, so the lookup-miss
+                 * path keeps a zero contribution — identical to the
+                 * previous if (tv != NULL) guard. */
+                __u32 tvflags = (tv != NULL) ? tv->flags : 0;
+                flags |= tvflags & ~AC_FLAG_PREFIX_ALLOW_LC;
+                lcAllow |= tvflags & AC_FLAG_PREFIX_ALLOW_LC;
                 /* A label-confined allow verdict survived every later
                  * label boundary: the completed fragment really sits in
                  * the name's LAST label — promote it to the standard
                  * allow bit so every downstream consumer keeps reading
                  * AC_PREFIX_MASK only. */
-                if (lcAllow != 0) {
-                    flags |= AC_FLAG_PREFIX_ALLOW;
-                }
+                flags |= (lcAllow != 0) ? AC_FLAG_PREFIX_ALLOW : 0;
                 *(volatile __u16 *)&key->prefixlen = (__u16)(i + 1);
                 return flags & AC_PREFIX_MASK;
             }
