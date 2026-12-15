@@ -4580,19 +4580,19 @@ bool NetConnService::ReadPreferredRegexFileContent(const std::string &canonicalP
     struct stat regexStat = {};
     if (fstat(regexFd, &regexStat) != 0) {
         NETMGR_LOG_E("fstat prefer cellular url file failure, errno:%{public}d", errno);
-        CloseFdOnCleanup(regexFd);
+        CloseFdOnCleanUp(regexFd);
         return false;
     }
     if (!S_ISREG(regexStat.st_mode) || regexStat.st_size > PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE) {
         NETMGR_LOG_E("prefer cellular url file invalid, size:%{public}lld",
             static_cast<long long>(regexStat.st_size));
-        CloseFdOnCleanup(regexFd);
+        CloseFdOnCleanUp(regexFd);
         return false;
     }
     FILE *regexFile = fdopen(regexFd, "rb");
     if (regexFile == nullptr) {
         NETMGR_LOG_E("fdopen prefer cellular url file failure, errno:%{public}d", errno);
-        CloseFdOnCleanup(regexFd);
+        CloseFdOnCleanUp(regexFd);
         return false;
     }
     fileContent.resize(static_cast<size_t>(regexStat.st_size));
