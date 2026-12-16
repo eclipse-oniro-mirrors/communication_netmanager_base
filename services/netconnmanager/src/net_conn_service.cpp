@@ -183,7 +183,7 @@ void SyncParentDirOfRegexCopyFile(const std::string &filePath)
     if (fsync(dirFd) != 0) {
         NETMGR_LOG_E("fsync copy file parent dir failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(), errno);
     }
-    CloseFdOnCleanup(dirFd);
+    CloseFdOnCleanUp(dirFd);
 }
 } // namespace
 
