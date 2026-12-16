@@ -169,6 +169,22 @@ void CloseFileOnCleanUp(FILE *file)
         NETMGR_LOG_W("close file stream failure on cleanup path, errno:%{public}d", errno);
     }
 }
+
+void SyncParentDirOfRegexCopyFile(const std::string &filePath)
+{
+    size_t lastSlash = filePath.find_last_of('/');
+    std::string dirPath = (lastSlash == std::string::npos) ? "." : filePath.substr(0, lastSlash);
+    int dirFd = open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) {
+        NETMGR_LOG_E("open copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(),
+            errno);
+        return;
+    }
+    if (fsync(dirFd) != 0) {
+        NETMGR_LOG_E("fsync copy file parent dir failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(), errno);
+    }
+    CloseFdOnCleanup(dirFd);
+}
 } // namespace
 
 const bool REGISTER_LOCAL_RESULT =
@@ -4496,6 +4512,7 @@ bool NetConnService::CopyCloudPushRegexFile()
         RemoveTempFileOnFailure(tmpPath);
         return false;
     }
+    SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_);
     NETMGR_LOG_I("cloud push prefer cellular url copy file replaced successfully");
     return true;
 }
