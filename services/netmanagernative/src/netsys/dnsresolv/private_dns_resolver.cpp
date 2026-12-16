@@ -1074,10 +1074,10 @@ int32_t PrivateDnsResolver::ResolveStrictAddresses(const std::vector<std::string
     ctx->pending = static_cast<int32_t>(attemptCount);
     StartStrictAttempts(addresses, hostName, ctx, deadline, netId, attemptCount);
     if (WaitStrictResults(ctx, deadline, response) == 0) {
-         return 0;
-     }
-     // LCOV_EXCL_STOP
-     return BuildServFail(query, queryLen, response);
+        return 0;
+    }
+    // LCOV_EXCL_STOP
+    return BuildServFail(query, queryLen, response);
 }
 
 void PrivateDnsResolver::StartStrictAttempts(const std::vector<std::string> &addresses,
