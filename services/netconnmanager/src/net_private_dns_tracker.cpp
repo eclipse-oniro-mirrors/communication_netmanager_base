@@ -29,6 +29,9 @@ constexpr const char *PRIVATE_DNS_SETTINGS_URI =
     "datashare:///com.ohos.settingsdata/entry/settingsdata/SETTINGSDATA?Proxy=true";
 constexpr const char *KEY_PRIVATE_DNS_MODE = "private_dns_mode";
 constexpr const char *KEY_PRIVATE_DNS_SPECIFIER = "private_dns_specifier";
+constexpr int32_t PRIVATE_DNS_SETTINGS_OK = 0;
+constexpr int32_t PRIVATE_DNS_SETTINGS_MODE_QUERY_FAILED = -1;
+constexpr int32_t PRIVATE_DNS_SETTINGS_SPECIFIER_QUERY_FAILED = -2;
 
 int32_t ParseMode(const std::string &value)
 {
