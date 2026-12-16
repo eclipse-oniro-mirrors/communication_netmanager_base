@@ -31,9 +31,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <memory>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -1125,6 +1125,7 @@ int32_t PrivateDnsResolver::WaitStrictResults(const std::shared_ptr<StrictAttemp
         return -1;
     }
     response = std::move(ctx->response);
+    return 0;
     // LCOV_EXCL_STOP
 }
 
