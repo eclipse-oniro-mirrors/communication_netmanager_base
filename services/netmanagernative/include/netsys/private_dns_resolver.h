@@ -72,12 +72,7 @@ private:
                                     const std::shared_ptr<StrictAttemptContext> &ctx, TimePoint deadline,
                                     uint16_t netId, size_t attemptCount);
     static int32_t WaitStrictResults(const std::shared_ptr<StrictAttemptContext> &ctx, TimePoint deadline,
-                                      std::vector<uint8_t> &response);
-    static int32_t WaitStrictResults(std::vector<std::future<StrictAttemptResult>> &futures, TimePoint deadline,
                                      std::vector<uint8_t> &response);
-    static bool WaitOneStrictResult(std::future<StrictAttemptResult> &future, int32_t remainingMs,
-                                    std::vector<uint8_t> &response);
-    static void WaitAllStrictAttempts(std::vector<std::future<StrictAttemptResult>> &futures);
     static int32_t ResolveAuto(const uint8_t *query, size_t queryLen, std::vector<uint8_t> &response,
                                uint16_t netId);
     static int32_t ResolveOverTls(const std::string &address, const std::string &serverName, bool strict,
