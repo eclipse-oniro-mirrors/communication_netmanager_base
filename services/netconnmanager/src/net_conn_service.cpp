@@ -105,7 +105,6 @@ constexpr long AUTH_TIME_OUT = 5L;
 constexpr uint32_t MAX_NET_EXT_ATTRIBUTE = 10240;
 constexpr int64_t DELAY_LOST_TIME = 3000;
 constexpr const char *BOOTEVENT_NETMANAGER_SERVICE_READY = "bootevent.netmanager.ready";
-constexpr const char *BOOTEVENT_NETSYSNATIVE_SERVICE_READY = "bootevent.netsysnative.ready";
 constexpr const char *PERSIST_EDM_MMS_DISABLE = "persist.edm.mms_disable";
 constexpr const char *PERSIST_EDM_AIRPLANE_MODE_DISABLE = "persist.edm.airplane_mode_disable";
 constexpr const char *PERSIST_WIFI_DELAY_ELEVATOR_ENABLE = "persist.booster.enable_wifi_delay_elevator";
@@ -3821,10 +3820,6 @@ void NetConnService::OnAddSystemAbility(int32_t systemAbilityId, const std::stri
         if (hasSARemoved_) {
             OnNetSysRestart();
             hasSARemoved_ = false;
-        }
-        if (!system::GetBoolParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, false)) {
-            system::SetParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, "true");
-            NETMGR_LOG_I("set netsysnative service start true");
         }
     } else if (systemAbilityId == ACCESS_TOKEN_MANAGER_SERVICE_ID) {
         if (!registerToService_) {
