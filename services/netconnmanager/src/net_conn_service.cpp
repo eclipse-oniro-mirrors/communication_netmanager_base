@@ -129,6 +129,7 @@ constexpr std::string_view PREFERRED_REGEX_ALLOWED_DIRS[] = {
     "/data/service/el1/public/netmanager/",
 };
 constexpr size_t PREFER_CELLULAR_REGEX_COPY_BUF_SIZE = 4096;
+constexpr mode_t PREFER_CELLULAR_REGEX_COPY_FILE_MOOE = 0644;
 constexpr off_t PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE = 1024 * 1024;
 constexpr size_t PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN = 256;
 constexpr const char *DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_UPDATED";
@@ -4490,10 +4491,12 @@ bool NetConnService::CopyCloudPushRegexFile()
     if (srcFile == nullptr) {
         return false;
     }
-    int dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    int dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                     PREFER_CELLULAR_REGEX_COPY_FILE_MOOE);
     if (dstFd < 0 && errno == EEXIST) {
         RemoveTempFileOnFailure(tmpPath);
-        dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+        dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                     PREFER_CELLULAR_REGEX_COPY_FILE_MOOE);
     }
     if (dstFd < 0) {
         NETMGR_LOG_E("open cloud push prefer cellular url copy temp file failure, errno:%{public}d", errno);
