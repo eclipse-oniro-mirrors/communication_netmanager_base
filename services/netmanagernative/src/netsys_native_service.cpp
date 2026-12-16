@@ -1140,7 +1140,7 @@ int32_t NetsysNativeService::SetIpCommandForRes(const std::string &cmd, std::str
         NETNATIVE_LOGE("SetIpCommandForRes netDiagWrapper is null");
         return NetManagerStandard::NETMANAGER_ERROR;
     }
-    int32_t ret = netDiagWrapper->ExecuteCommandForResult(cmd, respond);
+    int32_t ret = netDiagWrapper->ExecuteCommandForResStrict(cmd, respond);
     if (ret != NetManagerStandard::NETMANAGER_SUCCESS) {
         NETNATIVE_LOGE("SetIpCommandForRes command:[%{public}s] failed, ret:%{public}d", cmd.c_str(), ret);
         return ret;

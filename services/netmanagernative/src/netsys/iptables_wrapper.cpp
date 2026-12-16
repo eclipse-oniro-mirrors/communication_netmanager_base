@@ -42,9 +42,9 @@ constexpr const int32_t MAX_IPTABLES_FFRT_TASK_NUM = 200;
 constexpr const int32_t IPTABLES_PROCESS_PRIORITY = -20;
 constexpr const int32_t DEFAULT_PROCESS_PRIORITY = 0;
 
-/* 清理类 iptables 操作：删除/清空不存在的规则或链时非 0 退出是幂等清理常态。
- * 不含 -X：链仍被引用时同样返回非 0，属真实错误，不能容忍。 */
-constexpr const char *IPTABLES_CLEANUP_TOKENS[] = {" -D ", " --delete ", " -F ", " --flush "};
+/* 清理类 iptables 操作：删除/清空不存在的规则或链时非 0 退出是幂等清理常态。 */
+constexpr const char *IPTABLES_CLEANUP_TOKENS[] = {
+    " -D ", " --delete ", " -F ", " --flush ", " -X ", " --delete-chain ", " -N ", " --new-chain "};
 
 bool IsCleanupCommand(const std::string &command)
 {

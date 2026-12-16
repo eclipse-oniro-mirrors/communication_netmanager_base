@@ -344,6 +344,20 @@ int32_t NetDiagWrapper::ExecuteCommandForResult(const std::string &command, std:
         return NETMANAGER_ERR_INTERNAL;
     }
     std::string().swap(result);
+    if (CommonUtils::ForkExec(command, &result) == NETMANAGER_ERROR) {
+        NETNATIVE_LOGE("Execute command:[%{public}s] failed", command.c_str());
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    return NETMANAGER_SUCCESS;
+}
+
+int32_t NetDiagWrapper::ExecuteCommandForResStrict(const std::string &command, std::string &result)
+{
+    if (command.empty()) {
+        NETNATIVE_LOGE("ip command is empty.");
+        return NETMANAGER_ERR_INTERNAL;
+    }
+    std::string().swap(result);
     int32_t exitCode = -1;
     if (CommonUtils::ForkExecWithExitCode(command, &result, &exitCode) == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("Execute command:[%{public}s] failed", command.c_str());

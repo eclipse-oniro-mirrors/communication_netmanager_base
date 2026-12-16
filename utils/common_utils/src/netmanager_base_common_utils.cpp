@@ -758,16 +758,12 @@ static int32_t ForkExecParentProcessInternal(const int32_t *pipeFd, int32_t coun
     return WaitChildProcessExit(childPid, exitCode);
 }
 
-/* 保持既有导出符号与签名；恢复旧语义：子进程非 0 退出返回 NETMANAGER_ERROR。
+/* 保持既有导出符号与签名；历史契约：仅执行机制失败（pipe/fork/waitpid/读输出）返回
+ * NETMANAGER_ERROR，子进程非 0 退出只记日志、不向上报错。
  * 需要退出码明细的调用方使用 ForkExecWithExitCode。 */
 int32_t ForkExecParentProcess(const int32_t *pipeFd, int32_t count, pid_t childPid, std::string *out)
 {
-    int32_t exitCode = -1;
-    int32_t ret = ForkExecParentProcessInternal(pipeFd, count, childPid, out, &exitCode);
-    if (ret != NETMANAGER_SUCCESS) {
-        return ret;
-    }
-    return (exitCode == 0) ? NETMANAGER_SUCCESS : NETMANAGER_ERROR;
+    return ForkExecParentProcessInternal(pipeFd, count, childPid, out, nullptr);
 }
 
 /* 非导出共享实现：fork/exec 命令并回收子进程；exitCode 传出退出码（-1 表示未取到）。 */
@@ -798,16 +794,11 @@ static int32_t ForkExecInternal(const std::string &command, std::string *out, in
     return ForkExecParentProcessInternal(pipeFd, PIPE_FD_NUM, pid, out, exitCode);
 }
 
-/* 旧契约：子进程非 0 退出视为命令执行失败，返回 NETMANAGER_ERROR；
+/* 历史契约：仅执行机制失败时返回 NETMANAGER_ERROR，子进程非 0 退出只记日志、视为成功。
  * 需要退出码明细的调用方使用 ForkExecWithExitCode。 */
 int32_t ForkExec(const std::string &command, std::string *out)
 {
-    int32_t exitCode = -1;
-    int32_t ret = ForkExecInternal(command, out, &exitCode);
-    if (ret != NETMANAGER_SUCCESS) {
-        return ret;
-    }
-    return (exitCode == 0) ? NETMANAGER_SUCCESS : NETMANAGER_ERROR;
+    return ForkExecInternal(command, out, nullptr);
 }
 
 int32_t ForkExecWithExitCode(const std::string &command, std::string *out, int32_t *exitCode)

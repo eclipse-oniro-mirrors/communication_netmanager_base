@@ -14,6 +14,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -25,6 +26,7 @@
 #endif
 
 #include "iptables_wrapper.h"
+#include "mock_fork_exec.h"
 #include "net_manager_constants.h"
 #include "netnative_log_wrapper.h"
 
@@ -32,6 +34,13 @@ namespace OHOS {
 namespace NetsysNative {
 using namespace testing::ext;
 using namespace OHOS::nmd;
+
+namespace {
+constexpr int32_t MOCK_EXIT_SUCCESS = 0;
+constexpr int32_t MOCK_EXIT_FAILURE = 1;
+constexpr int32_t MOCK_CALLS_WITHOUT_PROBE = 1;
+} // namespace
+
 class IptablesWrapperTest : public testing::Test {
 public:
     static void SetUpTestCase();
@@ -46,7 +55,10 @@ void IptablesWrapperTest::TearDownTestCase() {}
 
 void IptablesWrapperTest::SetUp() {}
 
-void IptablesWrapperTest::TearDown() {}
+void IptablesWrapperTest::TearDown()
+{
+    ClearMockForkExecWithExitCode();
+}
 
 HWTEST_F(IptablesWrapperTest, RunCommandTest001, TestSize.Level1)
 {
@@ -169,6 +181,89 @@ HWTEST_F(IptablesWrapperTest, RunCommandForResSyncTest001, TestSize.Level1)
     std::string ret = wrapper->RunCommandForResSync(IpType::IPTYPE_IPV4, "-L -n");
     EXPECT_EQ(wrapper->result_, "stale-result");
     EXPECT_NE(ret, "stale-result");
+}
+/* -X 删除不存在的链：-X 失败按清理幂等成功处理，不再额外探测。 */
+HWTEST_F(IptablesWrapperTest, RunCommandForResAbsentChainTest001, TestSize.Level1)
+{
+    auto wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    auto savedQueue = wrapper->iptablesWrapperFfrtQueue_;
+    bool savedAccess = wrapper->isIptablesSystemAccess_;
+    if (savedQueue == nullptr) {
+        wrapper->iptablesWrapperFfrtQueue_ = std::make_shared<ffrt::queue>("IptablesWrapperTest");
+    }
+    wrapper->isIptablesSystemAccess_ = true;
+    std::atomic<int32_t> callCount {};
+    SetMockForkExecWithExitCode([&callCount](const std::string &, std::string *out, int32_t *exitCode) {
+        callCount.fetch_add(1);
+        if (out != nullptr) {
+            out->clear();
+        }
+        if (exitCode != nullptr) {
+            *exitCode = MOCK_EXIT_FAILURE;
+        }
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
+    (void)wrapper->RunCommandForRes(IpType::IPTYPE_IPV4, "-t raw -X NET_SHARING_RULES_test");
+    EXPECT_EQ(wrapper->GetLastRunExitCode(), MOCK_EXIT_SUCCESS);
+    EXPECT_EQ(callCount.load(), MOCK_CALLS_WITHOUT_PROBE);
+    wrapper->isIptablesSystemAccess_ = savedAccess;
+    wrapper->iptablesWrapperFfrtQueue_ = savedQueue;
+}
+
+/* -X 失败（如链仍被引用）同样按清理幂等成功处理，与恢复前的历史行为一致。 */
+HWTEST_F(IptablesWrapperTest, RunCommandForResDeleteChainToleratedTest001, TestSize.Level1)
+{
+    auto wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    auto savedQueue = wrapper->iptablesWrapperFfrtQueue_;
+    bool savedAccess = wrapper->isIptablesSystemAccess_;
+    if (savedQueue == nullptr) {
+        wrapper->iptablesWrapperFfrtQueue_ = std::make_shared<ffrt::queue>("IptablesWrapperTest");
+    }
+    wrapper->isIptablesSystemAccess_ = true;
+    std::atomic<int32_t> callCount {};
+    SetMockForkExecWithExitCode([&callCount](const std::string &, std::string *out, int32_t *exitCode) {
+        callCount.fetch_add(1);
+        if (out != nullptr) {
+            out->clear();
+        }
+        if (exitCode != nullptr) {
+            *exitCode = MOCK_EXIT_FAILURE;
+        }
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
+    (void)wrapper->RunCommandForRes(IpType::IPTYPE_IPV4, "-t raw -X NET_SHARING_RULES_test");
+    EXPECT_EQ(wrapper->GetLastRunExitCode(), MOCK_EXIT_SUCCESS);
+    EXPECT_EQ(callCount.load(), MOCK_CALLS_WITHOUT_PROBE);
+    wrapper->isIptablesSystemAccess_ = savedAccess;
+    wrapper->iptablesWrapperFfrtQueue_ = savedQueue;
+}
+
+/* 非删除链命令失败仍按原语义上报，确保本次放宽不影响其他 iptables 命令。 */
+HWTEST_F(IptablesWrapperTest, RunCommandForResNonDeleteFailTest001, TestSize.Level1)
+{
+    auto wrapper = DelayedSingleton<IptablesWrapper>::GetInstance();
+    auto savedQueue = wrapper->iptablesWrapperFfrtQueue_;
+    bool savedAccess = wrapper->isIptablesSystemAccess_;
+    if (savedQueue == nullptr) {
+        wrapper->iptablesWrapperFfrtQueue_ = std::make_shared<ffrt::queue>("IptablesWrapperTest");
+    }
+    wrapper->isIptablesSystemAccess_ = true;
+    std::atomic<int32_t> callCount {};
+    SetMockForkExecWithExitCode([&callCount](const std::string &, std::string *out, int32_t *exitCode) {
+        callCount.fetch_add(1);
+        if (out != nullptr) {
+            out->clear();
+        }
+        if (exitCode != nullptr) {
+            *exitCode = MOCK_EXIT_FAILURE;
+        }
+        return NetManagerStandard::NETMANAGER_SUCCESS;
+    });
+    (void)wrapper->RunCommandForRes(IpType::IPTYPE_IPV4, "-A INPUT -j LOG");
+    EXPECT_EQ(wrapper->GetLastRunExitCode(), MOCK_EXIT_FAILURE);
+    EXPECT_EQ(callCount.load(), MOCK_CALLS_WITHOUT_PROBE);
+    wrapper->isIptablesSystemAccess_ = savedAccess;
+    wrapper->iptablesWrapperFfrtQueue_ = savedQueue;
 }
 } // namespace NetsysNative
 } // namespace OHOS
