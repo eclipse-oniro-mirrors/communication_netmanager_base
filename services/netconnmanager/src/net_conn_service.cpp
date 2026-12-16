@@ -4490,7 +4490,11 @@ bool NetConnService::CopyCloudPushRegexFile()
     if (srcFile == nullptr) {
         return false;
     }
-    int dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    int dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    if (dstFd < 0 && errno == EEXIST) {
+        RemoveTempFileOnFailure(tmpPath);
+        dstFd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    }
     if (dstFd < 0) {
         NETMGR_LOG_E("open cloud push prefer cellular url copy temp file failure, errno:%{public}d", errno);
         CloseFileOnCleanUp(srcFile);
