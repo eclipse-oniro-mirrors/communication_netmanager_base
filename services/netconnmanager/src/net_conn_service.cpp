@@ -177,7 +177,7 @@ void SyncParentDirOfRegexCopyFile(const std::string &filePath)
     int dirFd = open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirFd < 0) {
         NETMGR_LOG_E("open copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(),
-            errno);
+                     errno);
         return;
     }
     if (fsync(dirFd) != 0) {
@@ -4617,7 +4617,7 @@ bool NetConnService::ReadPreferredRegexFileContent(const std::string &canonicalP
     bool readOk = (ferror(regexFile) == 0);
     int closeRet = fclose(regexFile);
     if (!readOk || closeRet != 0) {
-        NETMGR_LOG_E("read prefer cellular url file failure, errno:%{public}d", errno);
+        NETMGR_LOG_E("read prefer cellular url file failure, readOk:%{public}d, closeRet:%{public}d", readOk, closeRet);
         fileContent = {};
         return false;
     }
