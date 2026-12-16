@@ -53,7 +53,7 @@ int32_t ParseMode(const std::string &value)
 }
 } // namespace
 
-void NetPrivateDnsTracker::ReadFromSettingsData(int32_t &mode, std::string &hostName)
+int32_t NetPrivateDnsTracker::ReadFromSettingsData(int32_t &mode, std::string &hostName)
 {
     mode = PRIVATE_DNS_MODE_OFF;
     hostName.clear();
@@ -62,15 +62,18 @@ void NetPrivateDnsTracker::ReadFromSettingsData(int32_t &mode, std::string &host
     std::string modeValue;
     int32_t ret = dataShareHelperUtils->Query(modeUri, KEY_PRIVATE_DNS_MODE, modeValue);
     if (ret != NETMANAGER_SUCCESS) {
-        NETMGR_LOG_D("Query private dns mode failed.");
-        return;
+        NETMGR_LOG_W("Query private dns mode failed, ret=%{public}d.", ret);
+        return PRIVATE_DNS_SETTINGS_MODE_QUERY_FAILED;
     }
     mode = ParseMode(modeValue);
     Uri hostUri(PRIVATE_DNS_SETTINGS_URI);
     std::string hostValue;
     ret = dataShareHelperUtils->Query(hostUri, KEY_PRIVATE_DNS_SPECIFIER, hostValue);
     if (ret != NETMANAGER_SUCCESS) {
-        NETMGR_LOG_D("Query private dns specifier failed.");
+        // A failed query is not "no specifier configured": keep the caller's previous settings
+        // instead of downgrading strict mode to auto.
+        NETMGR_LOG_W("Query private dns specifier failed, ret=%{public}d.", ret);
+        return PRIVATE_DNS_SETTINGS_SPECIFIER_QUERY_FAILED;
     }
     hostName = hostValue;
     if (!hostName.empty() && !IsValidPrivateDnsHostName(hostName)) {
@@ -84,6 +87,7 @@ void NetPrivateDnsTracker::ReadFromSettingsData(int32_t &mode, std::string &host
     if (mode == PRIVATE_DNS_MODE_OFF) {
         hostName.clear();
     }
+    return PRIVATE_DNS_SETTINGS_OK;
 }
 
 } // namespace NetManagerStandard

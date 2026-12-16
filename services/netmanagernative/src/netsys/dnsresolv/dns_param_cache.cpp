@@ -221,29 +221,47 @@ std::vector<std::string> DnsParamCache::RemoveDuplicateNameservers(const std::ve
     return res;
 }
 
+namespace {
+bool IsPrivateDnsModeValid(int32_t mode)
+{
+    return mode >= NetManagerStandard::PRIVATE_DNS_MODE_OFF && mode <= NetManagerStandard::PRIVATE_DNS_MODE_STRICT;
+}
+
+bool IsPrivateDnsHostNameValid(int32_t mode, const std::string &hostName)
+{
+    if (hostName.empty()) {
+        return mode != NetManagerStandard::PRIVATE_DNS_MODE_STRICT;
+    }
+    return NetManagerStandard::IsValidPrivateDnsHostName(hostName);
+}
+
+bool IsPrivateDnsConfigSame(int32_t currentMode, const std::string &currentHostName, int32_t mode,
+                            const std::string &hostName)
+{
+    return (currentMode == mode) && (currentHostName == hostName);
+}
+} // namespace
+
 int32_t DnsParamCache::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
 {
     NETNATIVE_LOG_D("DnsParamCache::SetPrivateDnsConfig, mode:%{public}d", mode);
-    if (mode < NetManagerStandard::PRIVATE_DNS_MODE_OFF || mode > NetManagerStandard::PRIVATE_DNS_MODE_STRICT) {
+    std::string normalizedHostName = NetManagerStandard::NormalizePrivateDnsHostName(hostName);
+    if (!IsPrivateDnsModeValid(mode)) {
         NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid mode:%{public}d", mode);
         return -EINVAL;
     }
-    if (mode == NetManagerStandard::PRIVATE_DNS_MODE_STRICT && hostName.empty()) {
-        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig hostName is empty in strict mode");
-        return -EINVAL;
-    }
-    if (!hostName.empty() && !NetManagerStandard::IsValidPrivateDnsHostName(hostName)) {
-        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid hostName");
+    if (!IsPrivateDnsHostNameValid(mode, normalizedHostName)) {
+        NETNATIVE_LOGE("DnsParamCache::SetPrivateDnsConfig invalid hostName, mode:%{public}d", mode);
         return -EINVAL;
     }
 
     {
         std::lock_guard<std::mutex> guard(privateDnsMutex_);
-        if (privateDnsMode_ == mode && privateDnsServerName_ == hostName) {
+        if (IsPrivateDnsConfigSame(privateDnsMode_, privateDnsServerName_, mode, normalizedHostName)) {
             return 0;
         }
         privateDnsMode_ = mode;
-        privateDnsServerName_ = hostName;
+        privateDnsServerName_ = normalizedHostName;
     }
 #ifdef FEATURE_PRIVATE_DNS_ENABLE
     // The server or mode changed, so cached TLS connections must not be reused.

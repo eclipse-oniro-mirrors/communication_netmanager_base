@@ -2265,6 +2265,24 @@ HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigTest002, TestSize.Level1)
 }
 
 /**
+ * @tc.name  : SetPrivateDnsConfigNormalizesTrailingDot
+ * @tc.number: DNSParamCacheTest_PrivateDns_008
+ * @tc.desc  : A single trailing root dot in the host name is stripped before storage, so reading
+ *             back returns the normalized name.
+ */
+HWTEST_F(DNSParamCacheTest, SetPrivateDnsConfigNormalizesTrailingDot, TestSize.Level1)
+{
+    // Use a local instance so the stored private DNS config does not leak into the singleton.
+    DnsParamCache cache;
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub."), 0);
+    int32_t mode = NetManagerStandard::PRIVATE_DNS_MODE_OFF;
+    std::string hostName;
+    ASSERT_EQ(cache.GetPrivateDnsConfig(mode, hostName), 0);
+    EXPECT_EQ(mode, NetManagerStandard::PRIVATE_DNS_MODE_STRICT);
+    EXPECT_EQ(hostName, "dot.pub");
+}
+
+/**
  * @tc.name  : SetPrivateDnsConfigSameValueIsIdempotent
  * @tc.number: DNSParamCacheTest_PrivateDns_001
  * @tc.desc  : Re-applying the same mode and host is a no-op that still reports success and keeps

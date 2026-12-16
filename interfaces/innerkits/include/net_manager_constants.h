@@ -17,6 +17,8 @@
 #define NETMANAGER_CONSTANTS_H
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -49,7 +51,27 @@ constexpr size_t PRIVATE_DNS_MAX_HOST_NAME_LABEL_LEN = 63;
 
 inline bool IsValidHostNameChar(char c)
 {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == ':';
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '-';
+}
+
+inline bool IsValidHostNameLength(const std::string &hostName)
+{
+    return !hostName.empty() && (hostName.size() <= PRIVATE_DNS_MAX_HOST_NAME_LEN);
+}
+
+// A trailing root dot is legal in a FQDN but must not reach TLS SNI / certificate matching.
+inline std::string NormalizePrivateDnsHostName(const std::string &hostName)
+{
+    if ((hostName.size() > 1) && (hostName.back() == '.')) {
+        return hostName.substr(0, hostName.size() - 1);
+    }
+    return hostName;
+}
+
+inline bool IsValidIpv6Literal(const std::string &hostName)
+{
+    struct in6_addr addr = {};
+    return inet_pton(AF_INET6, hostName.c_str(), &addr) == 1;
 }
 
 inline size_t FindHostNameLabelEnd(const std::string &hostName, size_t start)
@@ -81,10 +103,14 @@ inline bool IsValidHostNameBody(const std::string &hostName)
 
 inline bool IsValidPrivateDnsHostName(const std::string &hostName)
 {
-    if (hostName.empty() || hostName.size() > PRIVATE_DNS_MAX_HOST_NAME_LEN) {
+    if (!IsValidHostNameLength(hostName)) {
         return false;
     }
-    return IsValidHostNameBody(hostName);
+    // A colon is only legal inside an IPv6 literal (e.g. "::1"), never as a host:port separator.
+    if (hostName.find(':') != std::string::npos) {
+        return IsValidIpv6Literal(hostName);
+    }
+    return IsValidHostNameBody(NormalizePrivateDnsHostName(hostName));
 }
 
 enum {

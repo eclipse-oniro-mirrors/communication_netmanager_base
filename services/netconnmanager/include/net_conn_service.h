@@ -742,8 +742,8 @@ private:
     std::function<void()> onChange_;
 
     std::function<void()> privateDnsOnChange_;
-    std::mutex privateDnsDataShareMutex_;
-    std::mutex privateDnsStateMutex_;
+    ffrt::mutex privateDnsDataShareMutex_;
+    ffrt::mutex privateDnsStateMutex_;
     int32_t lastPrivateDnsMode_ = 0;
     std::string lastPrivateDnsHostName_;
     bool privateDnsApplied_ = false;

@@ -17,10 +17,11 @@
 #define INCLUDE_PRIVATE_DNS_RESOLVER_H
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,18 @@ private:
         int32_t ret = -1;
         std::vector<uint8_t> response;
     };
+    // Shared slot for parallel STRICT attempts. Workers never outlive the slot: the last one
+    // releases the shared_ptr, and the query buffer is kept alive by the same object.
+    struct StrictAttemptContext {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        bool finished = false;
+        int32_t pending = 0;
+        int32_t ret = -1;
+        std::vector<uint8_t> response;
+        std::shared_ptr<std::vector<uint8_t>> query;
+    };
     static int32_t ResolveStrict(const std::string &hostName, const uint8_t *query, size_t queryLen,
                                  std::vector<uint8_t> &response, uint16_t netId);
     static int32_t ResolveStrictIpLiteral(const std::string &hostName, const uint8_t *query, size_t queryLen,
@@ -56,9 +69,10 @@ private:
                                           const uint8_t *query, size_t queryLen, std::vector<uint8_t> &response,
                                           TimePoint deadline, uint16_t netId);
     static void StartStrictAttempts(const std::vector<std::string> &addresses, const std::string &hostName,
-                                    const std::shared_ptr<std::vector<uint8_t>> &queryCopy, TimePoint deadline,
-                                    uint16_t netId, size_t attemptCount,
-                                    std::vector<std::future<StrictAttemptResult>> &futures);
+                                    const std::shared_ptr<StrictAttemptContext> &ctx, TimePoint deadline,
+                                    uint16_t netId, size_t attemptCount);
+    static int32_t WaitStrictResults(const std::shared_ptr<StrictAttemptContext> &ctx, TimePoint deadline,
+                                      std::vector<uint8_t> &response);
     static int32_t WaitStrictResults(std::vector<std::future<StrictAttemptResult>> &futures, TimePoint deadline,
                                      std::vector<uint8_t> &response);
     static bool WaitOneStrictResult(std::future<StrictAttemptResult> &future, int32_t remainingMs,

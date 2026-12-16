@@ -105,6 +105,7 @@ constexpr long AUTH_TIME_OUT = 5L;
 constexpr uint32_t MAX_NET_EXT_ATTRIBUTE = 10240;
 constexpr int64_t DELAY_LOST_TIME = 3000;
 constexpr const char *BOOTEVENT_NETMANAGER_SERVICE_READY = "bootevent.netmanager.ready";
+constexpr const char *BOOTEVENT_NETSYSNATIVE_SERVICE_READY = "bootevent.netsysnative.ready";
 constexpr const char *PERSIST_EDM_MMS_DISABLE = "persist.edm.mms_disable";
 constexpr const char *PERSIST_EDM_AIRPLANE_MODE_DISABLE = "persist.edm.airplane_mode_disable";
 constexpr const char *PERSIST_WIFI_DELAY_ELEVATOR_ENABLE = "persist.booster.enable_wifi_delay_elevator";
@@ -3331,7 +3332,12 @@ void NetConnService::LoadPrivateDnsConfig()
         scheduleRetry();
         return;
     }
-    NetPrivateDnsTracker privateDnsTracker;
+    int32_t readRet = privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    if (readRet != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_W("LoadPrivateDnsConfig read settings failed, ret=%{public}d", readRet);
+        scheduleRetry();
+        return;
+    }
     int32_t mode = PRIVATE_DNS_MODE_OFF;
     std::string hostName;
     privateDnsTracker.ReadFromSettingsData(mode, hostName);
@@ -3343,7 +3349,7 @@ void NetConnService::LoadPrivateDnsConfig()
     }
     privateDnsLoadRetryCount_.store(0);
     {
-        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        std::lock_guard<ffrt::mutex> lock(privateDnsStateMutex_);
         lastPrivateDnsMode_ = mode;
         lastPrivateDnsHostName_ = hostName;
         privateDnsApplied_ = true;
@@ -3816,6 +3822,10 @@ void NetConnService::OnAddSystemAbility(int32_t systemAbilityId, const std::stri
             OnNetSysRestart();
             hasSARemoved_ = false;
         }
+        if (!system::GetBoolParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, false)) {
+            system::SetParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, "true");
+            NETMGR_LOG_I("set netsysnative service start true");
+        }
     } else if (systemAbilityId == ACCESS_TOKEN_MANAGER_SERVICE_ID) {
         if (!registerToService_) {
 #ifndef NETMANAGER_TEST
@@ -3908,7 +3918,7 @@ void NetConnService::UnregisterNetDataShareObserver()
 
 void NetConnService::RegisterPrivateDnsDataShareObserver()
 {
-    std::lock_guard<std::mutex> lock(privateDnsDataShareMutex_);
+    std::lock_guard<ffrt::mutex> lock(privateDnsDataShareMutex_);
     if (isPrivateDnsObserverRegistered_) {
         NETMGR_LOG_E("PrivateDnsDataShareObserver already registered, skip");
         return;
@@ -3938,7 +3948,7 @@ void NetConnService::RegisterPrivateDnsDataShareObserver()
 
 void NetConnService::UnregisterPrivateDnsDataShareObserver()
 {
-    std::lock_guard<std::mutex> lock(privateDnsDataShareMutex_);
+    std::lock_guard<ffrt::mutex> lock(privateDnsDataShareMutex_);
     if (!isPrivateDnsObserverRegistered_) {
         return;
     }
@@ -3970,12 +3980,17 @@ void NetConnService::ApplyPrivateDnsSettings()
         NETMGR_LOG_E("ApplyPrivateDnsSettings data share is not ready.");
         return;
     }
-    NetPrivateDnsTracker privateDnsTracker;
+    int32_t readRet = privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    if (readRet != NETMANAGER_SUCCESS) {
+        // Keep the previously applied configuration instead of forcing OFF on a transient failure.
+        NETMGR_LOG_W("ApplyPrivateDnsSettings read settings failed, ret=%{public}d", readRet);
+        return;
+    }
     int32_t mode = PRIVATE_DNS_MODE_OFF;
     std::string hostName;
     privateDnsTracker.ReadFromSettingsData(mode, hostName);
     {
-        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        std::lock_guard<ffrt::mutex> lock(privateDnsStateMutex_);
         if (privateDnsApplied_ && (mode == lastPrivateDnsMode_) && (hostName == lastPrivateDnsHostName_)) {
             return;
         }
@@ -3986,7 +4001,7 @@ void NetConnService::ApplyPrivateDnsSettings()
         return;
     }
     {
-        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        std::lock_guard<ffrt::mutex> lock(privateDnsStateMutex_);
         lastPrivateDnsMode_ = mode;
         lastPrivateDnsHostName_ = hostName;
         privateDnsApplied_ = true;

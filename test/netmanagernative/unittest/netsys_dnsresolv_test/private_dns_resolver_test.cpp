@@ -23,7 +23,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
+#include <fector>
 
 #ifdef GTEST_API_
 #define private public
@@ -387,7 +387,10 @@ HWTEST_F(PrivateDnsResolverTest, IsValidPrivateDnsHostNameShouldAcceptValidNames
     EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("1dot1dot1dot1.cloudflare-dns.com"));
     EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("8.8.8.8"));
     EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("::1"));
-    EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("a-b_c"));
+    EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("2001:db8::1"));
+    EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("a-b"));
+    // A single trailing root dot is normalized away before the label check.
+    EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName("dot.pub."));
     // A 63-byte label is the maximum allowed.
     EXPECT_TRUE(NetManagerStandard::IsValidPrivateDnsHostName(std::string(63, 'a')));
     // 253 bytes total is the maximum allowed.
@@ -405,13 +408,35 @@ HWTEST_F(PrivateDnsResolverTest, IsValidPrivateDnsHostNameShouldRejectInvalidNam
 {
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName(""));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName(".dot.pub"));
-    EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("dot.pub."));
+    EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("."));
+    EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("dot.pub.."));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("a..b"));
+    // A colon is only legal inside an IPv6 literal, never as a host:port separator.
+    EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("dot.pub:853"));
+    // Underscore is no longer a legal host-name character.
+    EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("a-b_c"));
+    EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("_"));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName(std::string(64, 'a')));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName(std::string(254, 'a')));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("bad host"));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("dot/pub"));
     EXPECT_FALSE(NetManagerStandard::IsValidPrivateDnsHostName("dot!pub"));
+}
+
+/**
+ * @tc.name  : NormalizePrivateDnsHostNameShouldTrimSingleTrailingDot
+ * @tc.number: PrivateDnsResolverTest_PrivateDns_006
+ * @tc.desc  : A single trailing root dot is removed from an FQDN; a lone dot, the empty string and
+ *             an already-normalized name are returned unchanged.
+ */
+HWTEST_F(PrivateDnsResolverTest, NormalizePrivateDnsHostNameShouldTrimSingleTrailingDot, TestSize.Level1)
+{
+    EXPECT_EQ(NetManagerStandard::NormalizePrivateDnsHostName("dot.pub."), "dot.pub");
+    EXPECT_EQ(NetManagerStandard::NormalizePrivateDnsHostName("dot.pub"), "dot.pub");
+    EXPECT_EQ(NetManagerStandard::NormalizePrivateDnsHostName("."), ".");
+    EXPECT_EQ(NetManagerStandard::NormalizePrivateDnsHostName(""), "");
+    // Only one trailing dot is trimmed; a second root dot leaves an empty label behind.
+    EXPECT_EQ(NetManagerStandard::NormalizePrivateDnsHostName("dot.pub.."), "dot.pub.");
 }
 
 HWTEST_F(PrivateDnsResolverTest, SetPrivateDnsConfigShouldValidateModeAndHostName, TestSize.Level1)
