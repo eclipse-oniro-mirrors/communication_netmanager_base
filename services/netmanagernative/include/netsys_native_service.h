@@ -279,6 +279,7 @@ protected:
 private:
     NetsysNativeService();
     bool Init();
+    void MarkBooteventReady();
     bool CreateSubManagers();
     void InitWatermark(bool bpfLoaded);
     void GetDumpMessage(std::string &message);

@@ -42,6 +42,7 @@
 #include "dns_param_cache.h"
 #include "net_stats_constants.h"
 #include "netsys_native_service.h"
+#include "parameters.h"
 #include "tproxy_socket_manager.h"
 #ifdef FEATURE_NET_FIREWALL_ENABLE
 #include "netfirewall_parcel.h"
@@ -55,6 +56,7 @@ using namespace testing::ext;
 static constexpr uint32_t TEST_UID = 1;
 static constexpr uint64_t TEST_COOKIE = 1;
 static constexpr uint32_t TEST_STATS_TYPE1 = 0;
+constexpr const char *BOOTEVENT_NETSYSNATIVE_SERVICE_READY = "bootevent.netsysnative.ready";
 #define DTEST_LOG std::cout << __func__ << ":" << __LINE__ << ":"
 } // namespace
 
@@ -249,6 +251,20 @@ HWTEST_F(NetsysNativeServiceTest, DumpTest001, TestSize.Level1)
     int32_t testFd = 11;
     int32_t ret = instance_->Dump(testFd, {});
     EXPECT_LE(ret, NETMANAGER_SUCCESS);
+}
+
+HWTEST_F(NetsysNativeServiceTest, MarkBooteventReadyTest001, TestSize.Level1)
+{
+    OHOS::system::SetParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, "false");
+    instance_->MarkBooteventReady();
+    EXPECT_TRUE(OHOS::system::GetBoolParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, false));
+}
+
+HWTEST_F(NetsysNativeServiceTest, MarkBooteventReadyTest002, TestSize.Level1)
+{
+    OHOS::system::SetParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, "true");
+    instance_->MarkBooteventReady();
+    EXPECT_TRUE(OHOS::system::GetBoolParameter(BOOTEVENT_NETSYSNATIVE_SERVICE_READY, false));
 }
 
 HWTEST_F(NetsysNativeServiceTest, SetResolverConfigTest001, TestSize.Level1)
