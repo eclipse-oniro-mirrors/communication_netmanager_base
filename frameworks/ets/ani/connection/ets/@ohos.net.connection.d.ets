@@ -47,7 +47,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as NetHandle);
     }, (err: Error): void => {
-        callback(err as BusinessError, new NetHandleInner);
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -72,7 +72,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as Array<NetHandle>);
     }, (err: Error): void => {
-        callback(err as BusinessError, new Array<NetHandle>());
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -97,7 +97,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as ConnectionProperties);
     }, (err: Error): void => {
-        callback(err as BusinessError, new ConnectionPropertiesInner());
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -122,7 +122,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as NetCapabilities);
     }, (err: Error): void => {
-        callback(err as BusinessError, new NetCapabilitiesInner);
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -337,7 +337,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as NetHandle);
     }, (err: Error): void => {
-        callback(err as BusinessError, new NetHandleInner);
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -387,7 +387,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as HttpProxy);
     }, (err: Error): void => {
-        callback(err as BusinessError, new HttpProxyInner);
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -412,7 +412,7 @@ export default namespace connection {
     p1.then((content: Any) => {
         callback(new BusinessError(), content as HttpProxy);
     }, (err: Error): void => {
-        callback(err as BusinessError, new HttpProxyInner);
+        callback(err as BusinessError, undefined);
     });
   }
 
@@ -1000,7 +1000,7 @@ export default namespace connection {
       p1.then((content: Any) => {
           callback(new BusinessError(), content as NetAddress);
       }, (err: Error): void => {
-          callback(err as BusinessError, new NetAddressInner);
+          callback(err as BusinessError, undefined);
       });
     }
 
