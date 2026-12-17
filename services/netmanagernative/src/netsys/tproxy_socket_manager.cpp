@@ -258,7 +258,7 @@ int32_t TproxySocketManager::TproxySocketOpen(uint16_t port, uint8_t family,
     }
 
     // 调用方归属：binder 线程上取真实调用方 uid，用于配额记账与 Close 归属校验
-    const uid_t callerUid = IPCSkeleton::GetCallingUid();
+    const uid_t callerUid = static_cast<uid_t>(IPCSkeleton::GetCallingUid());
     // 分配特权 socket 前先做配额判定，超限直接拒绝，避免无谓的内核资源占用
     int32_t ret = CheckResourceLimit(callerUid);
     if (ret != NETMANAGER_SUCCESS) {
@@ -283,7 +283,7 @@ int32_t TproxySocketManager::TproxySocketOpen(uint16_t port, uint8_t family,
 
 int32_t TproxySocketManager::TproxySocketClose(int32_t tproxyId)
 {
-    const uid_t callerUid = IPCSkeleton::GetCallingUid();
+    const uid_t callerUid = static_cast<uid_t>(IPCSkeleton::GetCallingUid());
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = tproxyTable_.find(tproxyId);
     if (it == tproxyTable_.end()) {
