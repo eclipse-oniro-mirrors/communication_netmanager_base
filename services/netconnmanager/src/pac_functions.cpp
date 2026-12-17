@@ -85,13 +85,18 @@ static jerry_char_t *JERRY_CHAR(char *str)
     return reinterpret_cast<jerry_char_t *>(str);
 }
 
-static bool JerryStringToBuf(jerry_value_t strVal, char (&buf)[PAC_MAX_STR_LEN], jerry_size_t &len)
+template <size_t N>
+static bool JerryStringToBuf(jerry_value_t strVal, char (&buf)[N], jerry_size_t &len)
 {
+    buf[0] = NULL_CHAR;
     jerry_size_t strSize = jerry_get_string_size(strVal);
-    if (strSize >= sizeof(buf)) {
+    // Need strSize data bytes + 1 '\0'; strSize == N - 1 writes terminator to buf[N - 1]
+    if (strSize >= N) {
         return false;
     }
-    jerry_string_to_char_buffer(strVal, JERRY_CHAR(buf), strSize);
+    if (jerry_string_to_char_buffer(strVal, JERRY_CHAR(buf), strSize) != strSize) {
+        return false;
+    }
     buf[strSize] = NULL_CHAR;
     len = strSize;
     return true;
