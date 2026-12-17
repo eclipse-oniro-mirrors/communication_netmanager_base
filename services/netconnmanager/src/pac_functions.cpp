@@ -85,10 +85,10 @@ static jerry_char_t *JERRY_CHAR(char *str)
     return reinterpret_cast<jerry_char_t *>(str);
 }
 
-static bool JerryStringToBuf(jerry_value_t strVal, char buf[PAC_MAX_STR_LEN], jerry_size_t &len)
+static bool JerryStringToBuf(jerry_value_t strVal, char (&buf)[PAC_MAX_STR_LEN], jerry_size_t &len)
 {
     jerry_size_t strSize = jerry_get_string_size(strVal);
-    if (strSize >= PAC_MAX_STR_LEN) {
+    if (strSize >= sizeof(buf)) {
         return false;
     }
     jerry_string_to_char_buffer(strVal, JERRY_CHAR(buf), strSize);
