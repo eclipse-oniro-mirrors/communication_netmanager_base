@@ -20,6 +20,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <tuple>
@@ -4079,6 +4080,19 @@ class ExhaustedFdGuard {
 public:
     ExhaustedFdGuard()
     {
+        struct rlimit curLimit = {};
+        if (getrlimit(RLIMIT_NOFILE, &curLimit) == 0) {
+            originalLimit_ = curLimit;
+            hasOriginalLimit_ = true;
+            entrySoftLimit_ = curLimit.rlim_cur;
+            if (curLimit.rlim_cur > targetSoftLimit) {
+                struct rlimit loweredLimit = curLimit;
+                loweredLimit.rlim_cur = targetSoftLimit;
+                if (setrlimit(RLIMIT_NOFILE, &loweredLimit) == 0) {
+                    lowered_ = true;
+                }
+            }
+        }
         int fd = -1;
         while (heldFds_.size() < maxHeldFds && (fd = dup(STDERR_FILENO)) >= 0) {
             heldFds_.push_back(fd);
@@ -4089,16 +4103,30 @@ public:
         for (const int fd : heldFds_) {
             close(fd);
         }
+        if (lowered_ && hasOriginalLimit_) {
+            if (setrlimit(RLIMIT_NOFILE, &originalLimit_) != 0) {
+                GTEST_LOG_(WARNING) << "restore RLIMIT_NOFILE failed, errno=" << errno;
+            }
+        }
     }
     bool Exhausted() const
     {
         errno = 0;
         return dup(STDERR_FILENO) < 0 && errno == EMFILE;
     }
+    rlim_t EntrySoftLimit() const
+    {
+        return entrySoftLimit_;
+    }
 
 private:
     static constexpr size_t maxHeldFds = 8192;
+    static constexpr rlim_t targetSoftLimit = 256;
     std::vector<int> heldFds_;
+    struct rlimit originalLimit_ = {};
+    bool hasOriginalLimit_ = false;
+    bool lowered_ = false;
+    rlim_t entrySoftLimit_ = 0;
 };
 
 void BuildTestPreferSubscriber(const std::shared_ptr<NetConnService> &service)
@@ -4412,7 +4440,8 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSn
     {
         ExhaustedFdGuard fdGuard;
         if (!fdGuard.Exhausted()) {
-            GTEST_SKIP() << "cannot exhaust process fds on this environment";
+            GTEST_SKIP() << "cannot exhaust process fds on this environment, RLIMIT_NOFILE soft limit="
+                         << fdGuard.EntrySoftLimit();
         }
         service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
         auto snapshot = service->GetPreferredRegexFromCache();
