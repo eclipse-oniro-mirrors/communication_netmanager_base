@@ -23,7 +23,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <fector>
+#include <vector>
 
 #ifdef GTEST_API_
 #define private public
