@@ -19,6 +19,8 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <string_view>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <tuple>
@@ -1772,7 +1774,8 @@ HWTEST_F(NetConnServiceTest, NetConnServiceBranchTest005, TestSize.Level1)
     PointRegexPathsToTest(service);
     NetHttpProxyTracker httpProxyTracker;
     std::string exclusions = "";
-    service->GetPreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> unusedRegexLists;
+    (void)service->GetPreferredRegex(unusedRegexLists);
     std::list<std::string> list = httpProxyTracker.ParseExclusionList(exclusions);
     EXPECT_TRUE(list.empty());
 
@@ -3940,7 +3943,27 @@ constexpr const char *TEST_DUE_SA_CFG_UPDATED_ACTION = "usual.event.DUE_SA_CFG_U
 constexpr const char *TEST_RECEIVE_UPDATE_PERMISSION = "ohos.permission.RECEIVE_UPDATE_MESSAGE";
 constexpr int32_t TEST_PREFER_CELLULAR_SUBSCRIBE_RETRY_MAX = 10;
 constexpr const char *TEST_TEMP_REGEX_PATH = "/data/local/tmp/prefer_cellular_regex_list_dt_test.txt";
+constexpr const char *TEST_REGEX_SYMLINK_ESCAPE_PATH =
+    "/data/local/tmp/prefer_cellular_regex_symlink_escape_dt_test";
+constexpr const char *TEST_REGEX_SYMLINK_OK_PATH =
+    "/data/local/tmp/prefer_cellular_regex_symlink_ok_dt_test";
+constexpr const char *TEST_OUTSIDE_DIR_REGEX_PATH = "/proc/version";
 constexpr size_t TEST_CLOUD_PUSH_OVERSIZE_FILE_SIZE = 1024 * 1024 + 1;
+constexpr std::string_view TEST_REGEX_ALLOWED_DIR = "/data/local/tmp/";
+
+constexpr bool StartsWithAllowedDir(std::string_view path)
+{
+    return path.substr(0, TEST_REGEX_ALLOWED_DIR.size()) == TEST_REGEX_ALLOWED_DIR;
+}
+
+static_assert(StartsWithAllowedDir(TEST_CLOUD_PUSH_DIR));
+static_assert(StartsWithAllowedDir(TEST_CLOUD_PUSH_REGEX_PATH));
+static_assert(StartsWithAllowedDir(TEST_CLOUD_PUSH_COPY_DIR));
+static_assert(StartsWithAllowedDir(TEST_CLOUD_PUSH_COPY_PATH));
+static_assert(StartsWithAllowedDir(TEST_CLOUD_PUSH_COPY_TMP_PATH));
+static_assert(StartsWithAllowedDir(TEST_TEMP_REGEX_PATH));
+static_assert(StartsWithAllowedDir(TEST_REGEX_SYMLINK_ESCAPE_PATH));
+static_assert(StartsWithAllowedDir(TEST_REGEX_SYMLINK_OK_PATH));
 
 bool FileExists(const std::string &path)
 {
@@ -3986,18 +4009,32 @@ void RemoveTestPath(const std::string &path)
     (void)rmdir(path.c_str());
 }
 
+std::string BaseNameOf(const std::string &path)
+{
+    const auto lastSlashPos = path.find_last_of('/');
+    return lastSlashPos == std::string::npos ? path : path.substr(lastSlashPos + 1);
+}
+
 void RemoveTestRegexFiles()
 {
     RemoveTestPath(TEST_CLOUD_PUSH_REGEX_PATH);
     RemoveTestPath(TEST_TEMP_REGEX_PATH);
     RemoveTestPath(TEST_CLOUD_PUSH_COPY_PATH);
     RemoveTestPath(TEST_CLOUD_PUSH_COPY_TMP_PATH);
+    RemoveTestPath(TEST_REGEX_SYMLINK_ESCAPE_PATH);
+    RemoveTestPath(TEST_REGEX_SYMLINK_OK_PATH);
+}
+
+void AllowTempRegexDirForTest(const std::shared_ptr<NetConnService> &service)
+{
+    service->preferredRegexAllowedDirs_.push_back(std::string(TEST_REGEX_ALLOWED_DIR));
 }
 
 void PointRegexPathsToTest(const std::shared_ptr<NetConnService> &service)
 {
     service->cloudPushRegexPath_ = TEST_CLOUD_PUSH_REGEX_PATH;
     service->cloudPushRegexCopyPath_ = TEST_CLOUD_PUSH_COPY_PATH;
+    AllowTempRegexDirForTest(service);
 }
 
 bool EnsureCloudRegexTestEnvOrSkip()
@@ -4038,6 +4075,59 @@ EventFwk::CommonEventData MakeCfgUpdateEvent(const std::string &action)
 {
     return MakeCfgUpdateEvent(action, "RcpCellular", "generic");
 }
+
+class ExhaustedFdGuard {
+public:
+    ExhaustedFdGuard()
+    {
+        struct rlimit curLimit = {};
+        if (getrlimit(RLIMIT_NOFILE, &curLimit) == 0) {
+            originalLimit_ = curLimit;
+            hasOriginalLimit_ = true;
+            entrySoftLimit_ = curLimit.rlim_cur;
+            if (curLimit.rlim_cur > targetSoftLimit) {
+                struct rlimit loweredLimit = curLimit;
+                loweredLimit.rlim_cur = targetSoftLimit;
+                if (setrlimit(RLIMIT_NOFILE, &loweredLimit) == 0) {
+                    lowered_ = true;
+                }
+            }
+        }
+        int fd = -1;
+        while (heldFds_.size() < maxHeldFds && (fd = dup(STDERR_FILENO)) >= 0) {
+            heldFds_.push_back(fd);
+        }
+    }
+    ~ExhaustedFdGuard()
+    {
+        for (const int fd : heldFds_) {
+            close(fd);
+        }
+        if (lowered_ && hasOriginalLimit_) {
+            if (setrlimit(RLIMIT_NOFILE, &originalLimit_) != 0) {
+                GTEST_LOG_(WARNING) << "restore RLIMIT_NOFILE failed, errno=" << errno;
+            }
+        }
+    }
+    bool Exhausted() const
+    {
+        errno = 0;
+        return dup(STDERR_FILENO) < 0 && errno == EMFILE;
+    }
+    rlim_t EntrySoftLimit() const
+    {
+        return entrySoftLimit_;
+    }
+
+private:
+    static constexpr size_t maxHeldFds = 8192;
+    static constexpr rlim_t targetSoftLimit = 256;
+    std::vector<int> heldFds_;
+    struct rlimit originalLimit_ = {};
+    bool hasOriginalLimit_ = false;
+    bool lowered_ = false;
+    rlim_t entrySoftLimit_ = 0;
+};
 
 void BuildTestPreferSubscriber(const std::shared_ptr<NetConnService> &service)
 {
@@ -4104,7 +4194,9 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_WithSpecifiedPath,
         "##########\n";
     ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
     auto service = std::make_shared<NetConnService>();
-    auto lists = service->GetPreferredRegex(TEST_TEMP_REGEX_PATH);
+    AllowTempRegexDirForTest(service);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
+    EXPECT_TRUE(service->GetPreferredRegex(lists, TEST_TEMP_REGEX_PATH));
     const auto &legacy = std::get<0>(lists);
     const auto &current = std::get<1>(lists);
     ASSERT_EQ(legacy.size(), 3U);
@@ -4120,9 +4212,12 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_WithSpecifiedPath,
 HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_EmptyPathFallsBackToLocal, TestSize.Level1)
 {
     auto service = std::make_shared<NetConnService>();
-    auto byNoArg = service->GetPreferredRegex();
-    auto byExplicitLocal = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
-    auto byEmptyPath = service->GetPreferredRegex("");
+    std::tuple<std::vector<std::string>, std::vector<std::string>> byNoArg;
+    std::tuple<std::vector<std::string>, std::vector<std::string>> byExplicitLocal;
+    std::tuple<std::vector<std::string>, std::vector<std::string>> byEmptyPath;
+    EXPECT_TRUE(service->GetPreferredRegex(byNoArg));
+    EXPECT_TRUE(service->GetPreferredRegex(byExplicitLocal, TEST_LOCAL_REGEX_PATH));
+    EXPECT_TRUE(service->GetPreferredRegex(byEmptyPath, ""));
     EXPECT_EQ(byEmptyPath, byExplicitLocal);
     EXPECT_EQ(byNoArg, byExplicitLocal);
 }
@@ -4130,9 +4225,75 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_EmptyPathFallsBack
 HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_FileNotExistReturnsEmpty, TestSize.Level1)
 {
     auto service = std::make_shared<NetConnService>();
-    auto lists = service->GetPreferredRegex("/data/local/tmp/no_such_regex_file_dt_test.txt");
+    std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
+    EXPECT_TRUE(service->GetPreferredRegex(lists, "/data/local/tmp/no_such_regex_file_dt_test.txt"));
     EXPECT_TRUE(std::get<0>(lists).empty());
     EXPECT_TRUE(std::get<1>(lists).empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_PathOutsideExpectedDirsRejected, TestSize.Level1)
+{
+    if (!FileExists(TEST_OUTSIDE_DIR_REGEX_PATH)) {
+        GTEST_SKIP() << "outside-dir sample file not available";
+    }
+    auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
+    EXPECT_FALSE(service->GetPreferredRegex(lists, TEST_OUTSIDE_DIR_REGEX_PATH));
+    EXPECT_TRUE(std::get<0>(lists).empty());
+    EXPECT_TRUE(std::get<1>(lists).empty());
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_SymlinkEscapeRejected, TestSize.Level1)
+{
+    if (!FileExists(TEST_OUTSIDE_DIR_REGEX_PATH)) {
+        GTEST_SKIP() << "outside-dir sample file not available";
+    }
+    RemoveTestPath(TEST_REGEX_SYMLINK_ESCAPE_PATH);
+    if (symlink(TEST_OUTSIDE_DIR_REGEX_PATH, TEST_REGEX_SYMLINK_ESCAPE_PATH) != 0) {
+        GTEST_SKIP() << "cannot prepare escaping symlink, errno=" << errno;
+    }
+    auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
+    EXPECT_FALSE(service->GetPreferredRegex(lists, TEST_REGEX_SYMLINK_ESCAPE_PATH));
+    EXPECT_TRUE(std::get<0>(lists).empty());
+    EXPECT_TRUE(std::get<1>(lists).empty());
+    (void)unlink(TEST_REGEX_SYMLINK_ESCAPE_PATH);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_SymlinkToAllowedFileReadable, TestSize.Level1)
+{
+    const std::string content = "^legacy\\.symlink\\.example\\.com$\n";
+    RemoveTestPath(TEST_REGEX_SYMLINK_OK_PATH);
+    if (!WriteFileToString(TEST_TEMP_REGEX_PATH, content) ||
+        symlink(TEST_TEMP_REGEX_PATH, TEST_REGEX_SYMLINK_OK_PATH) != 0) {
+        (void)unlink(TEST_TEMP_REGEX_PATH);
+        GTEST_SKIP() << "cannot prepare symlink test files under /data/local/tmp, errno=" << errno;
+    }
+    auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
+    EXPECT_TRUE(service->GetPreferredRegex(lists, TEST_REGEX_SYMLINK_OK_PATH));
+    EXPECT_EQ(std::get<0>(lists).size(), 1U);
+    EXPECT_EQ(std::get<0>(lists)[0], "^legacy\\.symlink\\.example\\.com$");
+    (void)unlink(TEST_REGEX_SYMLINK_OK_PATH);
+    (void)unlink(TEST_TEMP_REGEX_PATH);
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegex_DotDotSegmentsCanonicalizedToAllowedDir, TestSize.Level1)
+{
+    const std::string content = "^legacy\\.dots\\.example\\.com$\n";
+    ASSERT_TRUE(WriteFileToString(TEST_TEMP_REGEX_PATH, content));
+    const std::string dottedPath =
+        std::string(TEST_REGEX_ALLOWED_DIR) + "./../tmp/" + BaseNameOf(TEST_TEMP_REGEX_PATH);
+    auto service = std::make_shared<NetConnService>();
+    AllowTempRegexDirForTest(service);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> lists;
+    EXPECT_TRUE(service->GetPreferredRegex(lists, dottedPath));
+    EXPECT_EQ(std::get<0>(lists).size(), 1U);
+    EXPECT_EQ(std::get<0>(lists)[0], "^legacy\\.dots\\.example\\.com$");
+    (void)unlink(TEST_TEMP_REGEX_PATH);
 }
 
 HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_CloudFileMissing, TestSize.Level1)
@@ -4140,8 +4301,10 @@ HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_CloudFileMissing
     RemoveTestRegexFiles();
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
-    auto merged = service->MergePreferredRegex();
-    auto local = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> merged;
+    EXPECT_TRUE(service->MergePreferredRegex(merged));
+    std::tuple<std::vector<std::string>, std::vector<std::string>> local;
+    EXPECT_TRUE(service->GetPreferredRegex(local, TEST_LOCAL_REGEX_PATH));
     EXPECT_EQ(std::get<0>(merged), MergeUniqueKeepOrder(std::get<0>(local), {}));
     EXPECT_EQ(std::get<1>(merged), MergeUniqueKeepOrder(std::get<1>(local), {}));
     RemoveTestRegexFiles();
@@ -4155,13 +4318,16 @@ HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_UnionDedupKeepOr
         "^dupline\\.example\\.com$\n"
         "#####.*\\.cloudcur\\.example\\.com#####\n";
     if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
-    auto merged = service->MergePreferredRegex();
-    auto local = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
-    auto cloud = service->GetPreferredRegex(TEST_CLOUD_PUSH_REGEX_PATH);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> merged;
+    EXPECT_TRUE(service->MergePreferredRegex(merged));
+    std::tuple<std::vector<std::string>, std::vector<std::string>> local;
+    std::tuple<std::vector<std::string>, std::vector<std::string>> cloud;
+    EXPECT_TRUE(service->GetPreferredRegex(local, TEST_LOCAL_REGEX_PATH));
+    EXPECT_TRUE(service->GetPreferredRegex(cloud, TEST_CLOUD_PUSH_REGEX_PATH));
     EXPECT_EQ(std::get<0>(merged), MergeUniqueKeepOrder(std::get<0>(local), std::get<0>(cloud)));
     EXPECT_EQ(std::get<1>(merged), MergeUniqueKeepOrder(std::get<1>(local), std::get<1>(cloud)));
     EXPECT_EQ(CountEntry(std::get<0>(merged), "^dupline\\.example\\.com$"), 1U);
@@ -4175,7 +4341,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_GetPreferredRegexFromCache_LazyLoadO
     const std::string cloudFileA = "^cachelazyA[0-9]+\\.example\\.com$\n";
     const std::string cloudFileB = "^cachelazyB[0-9]+\\.example\\.com$\n";
     if (!PrepareCloudRegexFileOrSkip(cloudFileA)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
@@ -4225,7 +4391,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_ValidA
 {
     const std::string cloudContent = "^idempotent[0-9]+\\.example\\.com$\n";
     if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
@@ -4238,6 +4404,58 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_ValidA
     auto second = service->GetPreferredRegexFromCache();
     ASSERT_EQ(second->legacyRegex.size(), 1U);
     EXPECT_TRUE(service->IsInPreferredList("idempotent1.example.com", second->legacyRegex));
+    RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSnapshotOnMergeFailure, TestSize.Level1)
+{
+    if (!FileExists(TEST_OUTSIDE_DIR_REGEX_PATH)) {
+        GTEST_SKIP() << "outside-dir sample file not available";
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"^keepsnap[0-9]+\\.example\\.com$"}, std::vector<std::string>{}));
+    auto sentinel = service->preferredRegexSnapshot_;
+    service->cloudPushRegexCopyPath_ = TEST_OUTSIDE_DIR_REGEX_PATH;
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto snapshot = service->GetPreferredRegexFromCache();
+    ASSERT_NE(snapshot, nullptr);
+    EXPECT_EQ(snapshot, sentinel);
+    EXPECT_TRUE(service->IsInPreferredList("keepsnap1.example.com", snapshot->legacyRegex));
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSnapshotOnOpenFailure, TestSize.Level1)
+{
+    const std::string cloudContent = "^keepopen[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        GTEST_SKIP() << "regex test env unavailable";
+    }
+    auto service = std::make_shared<NetConnService>();
+    PointRegexPathsToTest(service);
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto sentinel = service->GetPreferredRegexFromCache();
+    ASSERT_NE(sentinel, nullptr);
+    ASSERT_TRUE(service->IsInPreferredList("keepopen1.example.com", sentinel->legacyRegex));
+    {
+        ExhaustedFdGuard fdGuard;
+        if (!fdGuard.Exhausted()) {
+            GTEST_SKIP() << "cannot exhaust process fds on this environment, RLIMIT_NOFILE soft limit=" <<
+                fdGuard.EntrySoftLimit();
+        }
+        service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+        auto snapshot = service->GetPreferredRegexFromCache();
+        ASSERT_NE(snapshot, nullptr);
+        EXPECT_EQ(snapshot, sentinel);
+        EXPECT_TRUE(service->IsInPreferredList("keepopen1.example.com", snapshot->legacyRegex));
+    }
+    const std::string healedContent = "^keepopenhealed[0-9]+\\.example\\.com$\n";
+    ASSERT_TRUE(WriteFileToString(TEST_CLOUD_PUSH_REGEX_PATH, healedContent));
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto healed = service->GetPreferredRegexFromCache();
+    ASSERT_NE(healed, nullptr);
+    EXPECT_NE(healed, sentinel);
+    EXPECT_TRUE(service->IsInPreferredList("keepopenhealed1.example.com", healed->legacyRegex));
     RemoveTestRegexFiles();
 }
 
@@ -4276,7 +4494,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CloudPushDispatchToUnionVerdict, Tes
         "^cloudlegacy[0-9]+\\.example\\.com$\n"
         "#####.*\\.cloudcur\\.example\\.com#####\n";
     if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
@@ -4386,7 +4604,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_SubscribeCallback_WeakPtrLifecycle, 
     BuildTestPreferSubscriber(aliveService);
     ASSERT_NE(aliveService->preferCellularSubscriberPtr_, nullptr);
     if (!EnsureCloudRegexTestEnvOrSkip()) {
-        return;
+        GTEST_SKIP() << "regex test dirs under /data/local/tmp unavailable";
     }
     PointRegexPathsToTest(aliveService);
     auto sentinel = aliveService->BuildPreferredRegexSnapshot(
@@ -4396,8 +4614,9 @@ HWTEST_F(NetConnServiceTest, NetConnService_SubscribeCallback_WeakPtrLifecycle, 
     auto refreshed = aliveService->GetPreferredRegexFromCache();
     ASSERT_NE(refreshed, nullptr);
     EXPECT_NE(refreshed, sentinel);
-    EXPECT_EQ(refreshed->legacyRegex.size(),
-              aliveService->CompilePreferredRegexList(std::get<0>(aliveService->MergePreferredRegex())).size());
+    std::tuple<std::vector<std::string>, std::vector<std::string>> mergedLists;
+    EXPECT_TRUE(aliveService->MergePreferredRegex(mergedLists));
+    EXPECT_EQ(refreshed->legacyRegex.size(), aliveService->CompilePreferredRegexList(std::get<0>(mergedLists)).size());
 }
 
 HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceMissing, TestSize.Level1)
@@ -4418,7 +4637,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandContentId
     }
     ASSERT_TRUE(cloudContent.size() > 4096);
     if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
@@ -4438,20 +4657,24 @@ HWTEST_F(NetConnServiceTest, NetConnService_MergePreferredRegex_SourceMissingKee
 {
     const std::string cloudContent = "^retaincopy[0-9]+\\.example\\.com$\n";
     if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
-    auto withSource = service->MergePreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> withSource;
+    EXPECT_TRUE(service->MergePreferredRegex(withSource));
     EXPECT_TRUE(HasEntry(std::get<0>(withSource), "^retaincopy[0-9]+\\.example\\.com$"));
     ASSERT_TRUE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
     (void)unlink(TEST_CLOUD_PUSH_REGEX_PATH);
-    auto afterSourceGone = service->MergePreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> afterSourceGone;
+    EXPECT_TRUE(service->MergePreferredRegex(afterSourceGone));
     EXPECT_TRUE(HasEntry(std::get<0>(afterSourceGone), "^retaincopy[0-9]+\\.example\\.com$"));
     (void)unlink(TEST_CLOUD_PUSH_COPY_PATH);
-    auto localOnly = service->MergePreferredRegex();
+    std::tuple<std::vector<std::string>, std::vector<std::string>> localOnly;
+    EXPECT_TRUE(service->MergePreferredRegex(localOnly));
     EXPECT_FALSE(HasEntry(std::get<0>(localOnly), "^retaincopy[0-9]+\\.example\\.com$"));
-    auto local = service->GetPreferredRegex(TEST_LOCAL_REGEX_PATH);
+    std::tuple<std::vector<std::string>, std::vector<std::string>> local;
+    EXPECT_TRUE(service->GetPreferredRegex(local, TEST_LOCAL_REGEX_PATH));
     EXPECT_EQ(std::get<0>(localOnly), MergeUniqueKeepOrder(std::get<0>(local), {}));
     RemoveTestRegexFiles();
 }
@@ -4530,11 +4753,10 @@ HWTEST_F(NetConnServiceTest, NetConnService_OnRemoveSystemAbility_CesDeathAsyncR
 HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_CopyDirMissingFails, TestSize.Level1)
 {
     if (!PrepareCloudRegexFileOrSkip("^diropenfail[0-9]+\\.example\\.com$\n")) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     if (rmdir(TEST_CLOUD_PUSH_COPY_DIR) != 0 && errno != ENOENT) {
-        GTEST_LOG_(WARNING) << "test copy dir not empty, skip DT_CASE_CopyDirMissingFails";
-        return;
+        GTEST_SKIP() << "test copy dir not empty, skip DT_CASE_CopyDirMissingFails";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
@@ -4546,7 +4768,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_CopyDirMissin
 HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandingBlockedFails, TestSize.Level1)
 {
     if (!PrepareCloudRegexFileOrSkip("^landingblocked[0-9]+\\.example\\.com$\n")) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     ASSERT_EQ(mkdir(TEST_CLOUD_PUSH_COPY_PATH, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH), 0);
     auto service = std::make_shared<NetConnService>();
@@ -4561,7 +4783,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandingBlocke
 HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_LandingSymlinkBlocked, TestSize.Level1)
 {
     if (!PrepareCloudRegexFileOrSkip("^symlinkblocked[0-9]+\\.example\\.com$\n")) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     std::string canaryPath = std::string(TEST_CLOUD_PUSH_COPY_DIR) + "/prefer_cellular_canary.txt";
     ASSERT_TRUE(WriteFileToString(canaryPath, "canary"));
@@ -4583,7 +4805,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_FailureKeepsO
     const std::string oldContent = "^oldlanding[0-9]+\\.example\\.com$\n";
     const std::string newContent = "^newlanding[0-9]+\\.example\\.com$\n";
     if (!PrepareCloudRegexFileOrSkip(oldContent)) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
@@ -4604,7 +4826,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_FailureKeepsO
 HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceSymlinkBlocked, TestSize.Level1)
 {
     if (!EnsureCloudRegexTestEnvOrSkip()) {
-        return;
+        GTEST_SKIP() << "regex test dirs under /data/local/tmp unavailable";
     }
     std::string canaryPath = std::string(TEST_CLOUD_PUSH_DIR) + "/prefer_cellular_src_canary.txt";
     ASSERT_TRUE(WriteFileToString(canaryPath, "^srcsymlink[0-9]+\\.example\\.com$\n"));
@@ -4624,7 +4846,7 @@ HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceSymlink
 HWTEST_F(NetConnServiceTest, NetConnService_CopyCloudPushRegexFile_SourceTooLargeFails, TestSize.Level1)
 {
     if (!PrepareCloudRegexFileOrSkip(std::string(TEST_CLOUD_PUSH_OVERSIZE_FILE_SIZE, 'x'))) {
-        return;
+        GTEST_SKIP() << "regex test env unavailable";
     }
     auto service = std::make_shared<NetConnService>();
     PointRegexPathsToTest(service);
