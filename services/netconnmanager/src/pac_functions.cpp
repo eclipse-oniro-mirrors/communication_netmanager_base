@@ -65,13 +65,12 @@ constexpr const char DEFAULT_URL[] = "127.0.0.1";
 constexpr const char DEFAULT_IPV6_ADDR[] = "::1";
 constexpr const char IPV6_LINK_LOCAL_PREFIX[] = "fe80:";
 constexpr const char INVALID_ARGUMENT[] = "Invalid argument";
-constexpr const char MEMORY_ALLOCATION_FAILED[] = "Memory allocation failed";
 constexpr const char *MONTH_NAMES[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
     "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 constexpr size_t MONTH_COUNT = std::size(MONTH_NAMES);
 constexpr const char *DAY_NAMES[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
 constexpr size_t DAY_COUNT = std::size(DAY_NAMES);
-constexpr size_t PAC_MAX_STR_LEN = 1024;
+constexpr size_t PAC_MAX_STR_LEN = 512;
 using Checker = std::function<bool(const jerry_length_t argsCnt, const jerry_value_t args[])>;
 using Handler = std::function<jerry_value_t(const jerry_value_t args[], struct tm *timeinfo)>;
 } // namespace
@@ -86,18 +85,16 @@ static jerry_char_t *JERRY_CHAR(char *str)
     return reinterpret_cast<jerry_char_t *>(str);
 }
 
-static char *JerryStringToChar(jerry_value_t strVal)
+static bool JerryStringToBuf(jerry_value_t strVal, char buf[PAC_MAX_STR_LEN], jerry_size_t &len)
 {
     jerry_size_t strSize = jerry_get_string_size(strVal);
-    if (strSize > PAC_MAX_STR_LEN - 1) {
-        return nullptr;
+    if (strSize >= PAC_MAX_STR_LEN) {
+        return false;
     }
-    char *str = (char *)malloc(strSize + 1);
-    if (str) {
-        jerry_string_to_char_buffer(strVal, JERRY_CHAR(str), strSize);
-        str[strSize] = NULL_CHAR;
-    }
-    return str;
+    jerry_string_to_char_buffer(strVal, JERRY_CHAR(buf), strSize);
+    buf[strSize] = NULL_CHAR;
+    len = strSize;
+    return true;
 }
 
 static jerry_value_t CreateJerryString(const char *str)
@@ -111,17 +108,12 @@ jerry_value_t PacFunctions::JsIsPlainHostname(const jerry_value_t funcObjVal, co
     if (argsCnt < ARG_COUNT_1 || !jerry_value_is_string(args[ARG_INDEX_0])) {
         return jerry_create_boolean(false);
     }
-    char *host = JerryStringToChar(args[ARG_INDEX_0]);
-    if (host) {
-        if (host[0] == NULL_CHAR) {
-            free(host);
-            return jerry_create_boolean(true);
-        }
-        bool result = (strchr(host, DOT_CHAR) == nullptr);
-        free(host);
-        return jerry_create_boolean(result);
+    char host[PAC_MAX_STR_LEN];
+    jerry_size_t hostLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], host, hostLen)) {
+        return jerry_create_boolean(false);
     }
-    return jerry_create_boolean(false);
+    return jerry_create_boolean(strchr(host, DOT_CHAR) == nullptr);
 }
 
 jerry_value_t PacFunctions::JsDnsDomainIs(const jerry_value_t funcObjVal, const jerry_value_t thisVal,
@@ -131,29 +123,25 @@ jerry_value_t PacFunctions::JsDnsDomainIs(const jerry_value_t funcObjVal, const 
         !jerry_value_is_string(args[ARG_INDEX_1])) {
         return jerry_create_boolean(false);
     }
-    char *host = JerryStringToChar(args[ARG_INDEX_0]);
-    char *domain = JerryStringToChar(args[ARG_INDEX_1]);
-    if (host && domain) {
-        if (strlen(domain) == 0) {
-            free(host);
-            free(domain);
-            return jerry_create_boolean(false);
-        }
-        bool result = false;
-        if (strcasecmp(host, domain) == 0) {
-            result = true;
-        } else if (domain[0] == DOT_CHAR && strcasecmp(host, domain + 1) == 0) {
-            result = true;
-        } else {
-            int hostLen = strlen(host);
-            int domainLen = strlen(domain);
-            if (hostLen >= domainLen) {
-                result = (strcasecmp(host + (hostLen - domainLen), domain) == 0);
-            }
-        }
-        free(host);
-        free(domain);
-        return jerry_create_boolean(result);
+    char host[PAC_MAX_STR_LEN];
+    char domain[PAC_MAX_STR_LEN];
+    jerry_size_t hostLen;
+    jerry_size_t domainLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], host, hostLen) ||
+        !JerryStringToBuf(args[ARG_INDEX_1], domain, domainLen)) {
+        return jerry_create_boolean(false);
+    }
+    if (domainLen == 0) {
+        return jerry_create_boolean(false);
+    }
+    if (strcasecmp(host, domain) == 0) {
+        return jerry_create_boolean(true);
+    }
+    if (domain[0] == DOT_CHAR && strcasecmp(host, domain + 1) == 0) {
+        return jerry_create_boolean(true);
+    }
+    if (hostLen >= domainLen) {
+        return jerry_create_boolean(strcasecmp(host + (hostLen - domainLen), domain) == 0);
     }
     return jerry_create_boolean(false);
 }
@@ -165,16 +153,13 @@ jerry_value_t PacFunctions::JsLocalHostOrDomainIs(const jerry_value_t funcObjVal
         !jerry_value_is_string(args[ARG_INDEX_1])) {
         return jerry_create_boolean(false);
     }
-    char *host = JerryStringToChar(args[ARG_INDEX_0]);
-    char *hostdom = JerryStringToChar(args[ARG_INDEX_1]);
-    if (!host || !hostdom) {
-        free(host);
-        free(hostdom);
+    char host[PAC_MAX_STR_LEN];
+    char hostdom[PAC_MAX_STR_LEN];
+    jerry_size_t len;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], host, len) || !JerryStringToBuf(args[ARG_INDEX_1], hostdom, len)) {
         return jerry_create_boolean(false);
     }
     if (strcasecmp(host, hostdom) == 0) {
-        free(host);
-        free(hostdom);
         return jerry_create_boolean(true);
     }
     if (strchr(host, DOT_CHAR) == nullptr) {
@@ -183,14 +168,10 @@ jerry_value_t PacFunctions::JsLocalHostOrDomainIs(const jerry_value_t funcObjVal
             size_t hostLen = strlen(host);
             size_t prefixLen = dot - hostdom;
             if (hostLen == prefixLen && strncasecmp(host, hostdom, hostLen) == 0) {
-                free(host);
-                free(hostdom);
                 return jerry_create_boolean(true);
             }
         }
     }
-    free(host);
-    free(hostdom);
     return jerry_create_boolean(false);
 }
 
@@ -200,15 +181,12 @@ jerry_value_t PacFunctions::JsIsResolvable(const jerry_value_t funcObjVal, const
     if (argsCnt < ARG_COUNT_1 || !jerry_value_is_string(args[ARG_INDEX_0])) {
         return jerry_create_boolean(false);
     }
-    char *host = JerryStringToChar(args[ARG_INDEX_0]);
-    if (host) {
-        struct hostent *he = gethostbyname(host);
-        bool result = (he != nullptr);
-        free(host);
-        return jerry_create_boolean(result);
-    } else {
+    char host[PAC_MAX_STR_LEN];
+    jerry_size_t hostLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], host, hostLen)) {
         return jerry_create_boolean(false);
     }
+    return jerry_create_boolean(gethostbyname(host) != nullptr);
 }
 
 jerry_value_t PacFunctions::JsMyIpAddress(const jerry_value_t funcObjVal, const jerry_value_t thisVal,
@@ -279,31 +257,25 @@ jerry_value_t PacFunctions::JsMyIpAddressEx(const jerry_value_t funcObjVal, cons
 jerry_value_t PacFunctions::JsIsInNet(const jerry_value_t funcObjVal, const jerry_value_t thisVal,
     const jerry_value_t args[], const jerry_length_t argsCnt)
 {
-    if (argsCnt < ARG_COUNT_3) {
+    if (argsCnt < ARG_COUNT_3 || !jerry_value_is_string(args[ARG_INDEX_0]) ||
+        !jerry_value_is_string(args[ARG_INDEX_1]) || !jerry_value_is_string(args[ARG_INDEX_2])) {
         return jerry_create_boolean(false);
     }
-    char *ip = JerryStringToChar(args[ARG_INDEX_0]);
-    char *net = JerryStringToChar(args[ARG_INDEX_1]);
-    char *mask = JerryStringToChar(args[ARG_INDEX_2]);
-    if (ip && net && mask) {
-        struct in_addr ipAddr;
-        struct in_addr netAddr;
-        struct in_addr maskAddr;
-        bool result = false;
-        if (inet_pton(AF_INET, ip, &ipAddr) == 1 && inet_pton(AF_INET, net, &netAddr) == 1 &&
-            inet_pton(AF_INET, mask, &maskAddr) == 1) {
-            result = ((ipAddr.s_addr & maskAddr.s_addr) == (netAddr.s_addr & maskAddr.s_addr));
-        }
-        free(ip);
-        free(net);
-        free(mask);
-        return jerry_create_boolean(result);
-    } else {
-        free(ip);
-        free(net);
-        free(mask);
+    char buf[PAC_MAX_STR_LEN];
+    jerry_size_t bufLen;
+    struct in_addr ipAddr;
+    struct in_addr netAddr;
+    struct in_addr maskAddr;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], buf, bufLen) || inet_pton(AF_INET, buf, &ipAddr) != 1) {
         return jerry_create_boolean(false);
     }
+    if (!JerryStringToBuf(args[ARG_INDEX_1], buf, bufLen) || inet_pton(AF_INET, buf, &netAddr) != 1) {
+        return jerry_create_boolean(false);
+    }
+    if (!JerryStringToBuf(args[ARG_INDEX_2], buf, bufLen) || inet_pton(AF_INET, buf, &maskAddr) != 1) {
+        return jerry_create_boolean(false);
+    }
+    return jerry_create_boolean((ipAddr.s_addr & maskAddr.s_addr) == (netAddr.s_addr & maskAddr.s_addr));
 }
 
 jerry_value_t PacFunctions::JsSortIpAddressList(const jerry_value_t funcObjVal, const jerry_value_t thisVal,
@@ -321,23 +293,17 @@ jerry_value_t PacFunctions::JsDnsResolve(const jerry_value_t funcObjVal, const j
     if (!jerry_value_is_string(args[ARG_INDEX_0])) {
         return jerry_create_error(JERRY_ERROR_TYPE, JERRY_CONCHAR(INVALID_ARGUMENT));
     }
-    jerry_size_t host_size = jerry_get_string_size(args[ARG_INDEX_0]);
-    if (host_size < 0) {
-        return jerry_create_boolean(false);
+    char host[PAC_MAX_STR_LEN];
+    jerry_size_t hostLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], host, hostLen)) {
+        return jerry_create_error(JERRY_ERROR_TYPE, JERRY_CONCHAR(INVALID_ARGUMENT));
     }
-    char *host = (char *)malloc(host_size + 1);
-    if (host == nullptr) {
-        return jerry_create_error(JERRY_ERROR_COMMON, JERRY_CONCHAR(MEMORY_ALLOCATION_FAILED));
-    }
-    jerry_string_to_char_buffer(args[ARG_INDEX_0], JERRY_CHAR(host), host_size);
-    host[host_size] = NULL_CHAR;
     struct addrinfo hints;
     explicit_bzero(&hints, sizeof(hints));
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = nullptr;
     int status = getaddrinfo(host, nullptr, &hints, &res);
-    free(host);
     if (status != 0 || res == nullptr) {
         char empty[] = "";
         return jerry_create_string_sz(JERRY_CHAR(empty), 0);
@@ -383,23 +349,17 @@ jerry_value_t PacFunctions::JsDnsDomainLevels(const jerry_value_t funcObjVal, co
     if (!jerry_value_is_string(args[ARG_INDEX_0])) {
         return jerry_create_error(JERRY_ERROR_TYPE, JERRY_CONCHAR(INVALID_ARGUMENT));
     }
-    jerry_size_t host_size = jerry_get_string_size(args[ARG_INDEX_0]);
-    if (host_size < 0) {
-        return jerry_create_boolean(false);
+    char host[PAC_MAX_STR_LEN];
+    jerry_size_t hostLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], host, hostLen)) {
+        return jerry_create_error(JERRY_ERROR_TYPE, JERRY_CONCHAR(INVALID_ARGUMENT));
     }
-    char *host = (char *)malloc(host_size + 1);
-    if (host == nullptr) {
-        return jerry_create_error(JERRY_ERROR_COMMON, JERRY_CONCHAR(MEMORY_ALLOCATION_FAILED));
-    }
-    jerry_string_to_char_buffer(args[ARG_INDEX_0], JERRY_CHAR(host), host_size);
-    host[host_size] = NULL_CHAR;
     int levels = 0;
     char *p = host;
     while ((p = strchr(p, DOT_CHAR)) != nullptr) {
         levels++;
         p++;
     }
-    free(host);
     return jerry_create_number(levels);
 }
 
@@ -412,32 +372,15 @@ jerry_value_t PacFunctions::JsShExpMatch(const jerry_value_t funcObjVal, const j
     if (!jerry_value_is_string(args[ARG_INDEX_0]) || !jerry_value_is_string(args[ARG_INDEX_1])) {
         return jerry_create_error(JERRY_ERROR_TYPE, JERRY_CONCHAR(INVALID_ARGUMENT));
     }
-    jerry_size_t str_size = jerry_get_string_size(args[ARG_INDEX_0]);
-    jerry_size_t pattern_size = jerry_get_string_size(args[ARG_INDEX_1]);
-    if (str_size < 0) {
-        return jerry_create_error(JERRY_ERROR_COMMON, JERRY_CONCHAR(INVALID_ARGUMENT));
+    char str[PAC_MAX_STR_LEN];
+    jerry_size_t strLen;
+    char pattern[PAC_MAX_STR_LEN];
+    jerry_size_t patternLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], str, strLen) ||
+        !JerryStringToBuf(args[ARG_INDEX_1], pattern, patternLen)) {
+        return jerry_create_error(JERRY_ERROR_TYPE, JERRY_CONCHAR(INVALID_ARGUMENT));
     }
-    char *str = (char *)malloc(str_size + 1);
-    if (str == nullptr) {
-        return jerry_create_error(JERRY_ERROR_COMMON, JERRY_CONCHAR(MEMORY_ALLOCATION_FAILED));
-    }
-    if (pattern_size < 0) {
-        free(str);
-        return jerry_create_error(JERRY_ERROR_COMMON, JERRY_CONCHAR(INVALID_ARGUMENT));
-    }
-    char *pattern = (char *)malloc(pattern_size + 1);
-    if (pattern == nullptr) {
-        free(str);
-        return jerry_create_error(JERRY_ERROR_COMMON, JERRY_CONCHAR(MEMORY_ALLOCATION_FAILED));
-    }
-    jerry_string_to_char_buffer(args[ARG_INDEX_0], JERRY_CHAR(str), str_size);
-    jerry_string_to_char_buffer(args[ARG_INDEX_1], JERRY_CHAR(pattern), pattern_size);
-    str[str_size] = NULL_CHAR;
-    pattern[pattern_size] = NULL_CHAR;
-    int result = MatchPattern(str, pattern);
-    free(str);
-    free(pattern);
-    return jerry_create_boolean(result);
+    return jerry_create_boolean(MatchPattern(str, pattern));
 }
 
 static int MonthAbbrToNumber(const char *abbr)
@@ -471,17 +414,23 @@ static jerry_value_t JsDateRangeArg1Num(const jerry_value_t args[], struct tm *t
 static jerry_value_t JsDateRangeArg61(const jerry_value_t args[], struct tm *timeinfo)
 {
     int day0 = jerry_get_number_value(args[ARG_INDEX_0]);
-    char *mon0 = JerryStringToChar(args[ARG_INDEX_1]);
-    int m0 = (mon0 != nullptr) ? MonthAbbrToNumber(mon0) : -1;
-    free(mon0);
+    char mon0[PAC_MAX_STR_LEN];
+    jerry_size_t mon0Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_1], mon0, mon0Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m0 = MonthAbbrToNumber(mon0);
     if (m0 < 0) {
         return jerry_create_boolean(false);
     }
     int year0 = jerry_get_number_value(args[ARG_INDEX_2]);
     int day1 = jerry_get_number_value(args[ARG_INDEX_3]);
-    char *mon1 = JerryStringToChar(args[ARG_INDEX_4]);
-    int m1 = (mon1 != nullptr) ? MonthAbbrToNumber(mon1) : -1;
-    free(mon1);
+    char mon1[PAC_MAX_STR_LEN];
+    jerry_size_t mon1Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_4], mon1, mon1Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m1 = MonthAbbrToNumber(mon1);
     if (m1 < 0) {
         return jerry_create_boolean(false);
     }
@@ -496,17 +445,23 @@ static jerry_value_t JsDateRangeArg61(const jerry_value_t args[], struct tm *tim
 static jerry_value_t JsDateRangeArg42(const jerry_value_t args[], struct tm *timeinfo)
 {
     int day0 = 1;
-    char *mon0 = JerryStringToChar(args[ARG_INDEX_0]);
-    int m0 = (mon0 != nullptr) ? MonthAbbrToNumber(mon0) : -1;
-    free(mon0);
+    char mon0[PAC_MAX_STR_LEN];
+    jerry_size_t mon0Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], mon0, mon0Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m0 = MonthAbbrToNumber(mon0);
     if (m0 < 0) {
         return jerry_create_boolean(false);
     }
     int year0 = jerry_get_number_value(args[ARG_INDEX_1]);
     int day1 = ARG_COUNT_31;
-    char *mon1 = JerryStringToChar(args[ARG_INDEX_2]);
-    int m1 = (mon1 != nullptr) ? MonthAbbrToNumber(mon1) : -1;
-    free(mon1);
+    char mon1[PAC_MAX_STR_LEN];
+    jerry_size_t mon1Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_2], mon1, mon1Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m1 = MonthAbbrToNumber(mon1);
     if (m1 < 0) {
         return jerry_create_boolean(false);
     }
@@ -521,16 +476,22 @@ static jerry_value_t JsDateRangeArg42(const jerry_value_t args[], struct tm *tim
 static jerry_value_t JsDateRangeArg41(const jerry_value_t args[], struct tm *timeinfo)
 {
     int day0 = jerry_get_number_value(args[ARG_INDEX_0]);
-    char *mon0 = JerryStringToChar(args[ARG_INDEX_1]);
-    int m0 = (mon0 != nullptr) ? MonthAbbrToNumber(mon0) : -1;
-    free(mon0);
+    char mon0[PAC_MAX_STR_LEN];
+    jerry_size_t mon0Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_1], mon0, mon0Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m0 = MonthAbbrToNumber(mon0);
     if (m0 < 0) {
         return jerry_create_boolean(false);
     }
     int day1 = jerry_get_number_value(args[ARG_INDEX_2]);
-    char *mon1 = JerryStringToChar(args[ARG_INDEX_3]);
-    int m1 = (mon1 != nullptr) ? MonthAbbrToNumber(mon1) : -1;
-    free(mon1);
+    char mon1[PAC_MAX_STR_LEN];
+    jerry_size_t mon1Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_3], mon1, mon1Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m1 = MonthAbbrToNumber(mon1);
     if (m1 < 0) {
         return jerry_create_boolean(false);
     }
@@ -542,15 +503,21 @@ static jerry_value_t JsDateRangeArg41(const jerry_value_t args[], struct tm *tim
 
 static jerry_value_t JsDateRangeArg2StrStr(const jerry_value_t args[], struct tm *timeinfo)
 {
-    char *mon0 = JerryStringToChar(args[ARG_INDEX_0]);
-    int m0 = (mon0 != nullptr) ? MonthAbbrToNumber(mon0) : -1;
-    free(mon0);
+    char mon0[PAC_MAX_STR_LEN];
+    jerry_size_t mon0Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], mon0, mon0Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m0 = MonthAbbrToNumber(mon0);
     if (m0 < 0) {
         return jerry_create_boolean(false);
     }
-    char *mon1 = JerryStringToChar(args[ARG_INDEX_1]);
-    int m1 = (mon1 != nullptr) ? MonthAbbrToNumber(mon1) : -1;
-    free(mon1);
+    char mon1[PAC_MAX_STR_LEN];
+    jerry_size_t mon1Len;
+    if (!JerryStringToBuf(args[ARG_INDEX_1], mon1, mon1Len)) {
+        return jerry_create_boolean(false);
+    }
+    int m1 = MonthAbbrToNumber(mon1);
     if (m1 < 0) {
         return jerry_create_boolean(false);
     }
@@ -571,12 +538,12 @@ static jerry_value_t JsDateRangeArg2NumNum(const jerry_value_t args[], struct tm
 static jerry_value_t JsDateRangeArg2NumStr(const jerry_value_t args[], struct tm *timeinfo)
 {
     int num = jerry_get_number_value(args[ARG_INDEX_0]);
-    char *strBuff = JerryStringToChar(args[ARG_INDEX_1]);
-    if (strBuff == nullptr) {
+    char strBuff[PAC_MAX_STR_LEN];
+    jerry_size_t strBuffLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_1], strBuff, strBuffLen)) {
         return jerry_create_boolean(false);
     }
-    if (strcmp((strBuff), GMT) == 0) {
-        free(strBuff);
+    if (strcmp(strBuff, GMT) == 0) {
         time_t rawtimeGmt;
         struct tm *timeinfoGmt;
         time(&rawtimeGmt);
@@ -587,8 +554,10 @@ static jerry_value_t JsDateRangeArg2NumStr(const jerry_value_t args[], struct tm
             return jerry_create_boolean(timeinfoGmt->tm_mday == num);
         }
     } else {
-        int mon = MonthAbbrToNumber((strBuff));
-        free(strBuff);
+        int mon = MonthAbbrToNumber(strBuff);
+        if (mon < 0) {
+            return jerry_create_boolean(false);
+        }
         return jerry_create_boolean(mon == timeinfo->tm_mon && num == timeinfo->tm_mday);
     }
 }
@@ -637,9 +606,12 @@ static std::vector<Checker> jsDateRangeCheckers = {
 static jerry_value_t JsDateRangeArg3(const jerry_value_t args[], struct tm *timeinfo)
 {
     int day = jerry_get_number_value(args[0]);
-    char *monthChar = JerryStringToChar(args[1]);
-    int month = (monthChar != nullptr) ? MonthAbbrToNumber(monthChar) : -1;
-    free(monthChar);
+    char monthChar[PAC_MAX_STR_LEN];
+    jerry_size_t monthCharLen;
+    if (!JerryStringToBuf(args[1], monthChar, monthCharLen)) {
+        return jerry_create_boolean(false);
+    }
+    int month = MonthAbbrToNumber(monthChar);
     if (month < 0) {
         return jerry_create_boolean(false);
     }
@@ -670,6 +642,9 @@ jerry_value_t PacFunctions::JsDateRange(const jerry_value_t funcObjVal, const je
     }
     int useGmt = 0;
     timeinfo = localtime(&rawtime);
+    if (timeinfo == nullptr) {
+        return jerry_create_boolean(false);
+    }
     for (size_t i = 0; i < jsDateRangeCheckers.size(); i++) {
         if (jsDateRangeCheckers[i](argsCnt, args)) {
             return jsDateRangeHandler[i](args, timeinfo);
@@ -718,19 +693,18 @@ static TimezoneResult ProcessTimezone(time_t rawtime, const jerry_value_t args[]
     struct tm *timeinfo = localtime(&rawtime);
     bool useGMT = false;
     if (argsCnt < ARG_COUNT_2 || !jerry_value_is_string(args[ARG_INDEX_1])) {
-        return {timeinfo, useGMT, true};
+        return {timeinfo, useGMT, timeinfo != nullptr};
     }
-    char *strBuf = JerryStringToChar(args[ARG_INDEX_1]);
-    if (strBuf == nullptr) {
+    char strBuf[PAC_MAX_STR_LEN];
+    jerry_size_t strBufLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_1], strBuf, strBufLen)) {
         return {nullptr, false, false};
     }
     if (strcmp(strBuf, GMT) == 0) {
         timeinfo = gmtime(&rawtime);
         useGMT = true;
-        free(strBuf);
-        return {timeinfo, useGMT, true};
+        return {timeinfo, useGMT, timeinfo != nullptr};
     }
-    free(strBuf);
     return {nullptr, false, false};
 }
 
@@ -830,17 +804,16 @@ static int ParseDayName(jerry_value_t dayArg)
     if (!jerry_value_is_string(dayArg)) {
         return -1;
     }
-    char *strBuf = JerryStringToChar(dayArg);
-    if (strBuf == nullptr) {
+    char strBuf[PAC_MAX_STR_LEN];
+    jerry_size_t strBufLen;
+    if (!JerryStringToBuf(dayArg, strBuf, strBufLen)) {
         return -1;
     }
     for (int i = 0; i < DAY_COUNT; i++) {
         if (strcmp(strBuf, DAY_NAMES[i]) == 0) {
-            free(strBuf);
             return i;
         }
     }
-    free(strBuf);
     return -1;
 }
 
@@ -868,13 +841,12 @@ static bool ShouldUseGmt(const jerry_value_t args[], jerry_length_t argsCnt)
     if (!jerry_value_is_string(lastArg)) {
         return false;
     }
-    char *strBuf = JerryStringToChar(lastArg);
-    if (strBuf == nullptr) {
+    char strBuf[PAC_MAX_STR_LEN];
+    jerry_size_t strBufLen;
+    if (!JerryStringToBuf(lastArg, strBuf, strBufLen)) {
         return false;
     }
-    bool result = (strcmp(strBuf, GMT) == 0);
-    free(strBuf);
-    return result;
+    return (strcmp(strBuf, GMT) == 0);
 }
 
 struct DayRange {
@@ -977,28 +949,25 @@ static bool CheckIpv6InNet(const char *ip, const char *cidr, int prefixLen)
 jerry_value_t PacFunctions::JsIsInNetEx(const jerry_value_t funcObjVal, const jerry_value_t thisVal,
     const jerry_value_t args[], const jerry_length_t argsCnt)
 {
-    if (argsCnt < ARG_COUNT_2) {
+    if (argsCnt < ARG_COUNT_2 || !jerry_value_is_string(args[ARG_INDEX_0]) ||
+        !jerry_value_is_string(args[ARG_INDEX_1])) {
         return jerry_create_boolean(false);
     }
-    char *ip = JerryStringToChar(args[ARG_INDEX_0]);
-    char *cidr = JerryStringToChar(args[ARG_INDEX_1]);
-    if (!ip || !cidr) {
-        free(ip);
-        free(cidr);
+    char ip[PAC_MAX_STR_LEN];
+    jerry_size_t ipLen;
+    char cidr[PAC_MAX_STR_LEN];
+    jerry_size_t cidrLen;
+    if (!JerryStringToBuf(args[ARG_INDEX_0], ip, ipLen) || !JerryStringToBuf(args[ARG_INDEX_1], cidr, cidrLen)) {
         return jerry_create_boolean(false);
     }
     char *slash = strchr(cidr, PATH_CHAR);
     if (!slash) {
-        free(ip);
-        free(cidr);
         return jerry_create_boolean(false);
     }
     *slash = NULL_CHAR;
     int prefixLen = atoi(slash + 1);
     bool isIpv4 = (strchr(ip, COLON_CHAR) == nullptr && strchr(cidr, COLON_CHAR) == nullptr);
     bool result = isIpv4 ? CheckIpv4InNet(ip, cidr, prefixLen) : CheckIpv6InNet(ip, cidr, prefixLen);
-    free(ip);
-    free(cidr);
     return jerry_create_boolean(result);
 }
 
