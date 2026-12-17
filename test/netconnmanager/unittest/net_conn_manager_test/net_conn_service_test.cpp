@@ -4440,8 +4440,8 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSn
     {
         ExhaustedFdGuard fdGuard;
         if (!fdGuard.Exhausted()) {
-            GTEST_SKIP() << "cannot exhaust process fds on this environment, RLIMIT_NOFILE soft limit="
-                         << fdGuard.EntrySoftLimit();
+            GTEST_SKIP() << "cannot exhaust process fds on this environment, RLIMIT_NOFILE soft limit=" <<
+                fdGuard.EntrySoftLimit();
         }
         service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
         auto snapshot = service->GetPreferredRegexFromCache();
