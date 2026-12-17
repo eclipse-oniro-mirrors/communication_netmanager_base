@@ -118,10 +118,17 @@ static int32_t ParseNetlinkAck(const void *buffer, ssize_t readLength, uint32_t 
         return -ENODATA;
     }
 
-    uint32_t remaining = static_cast<uint32_t>(readLength);
-    for (nlmsghdr *header = reinterpret_cast<nlmsghdr *>(const_cast<void *>(buffer)); NLMSG_OK(header, remaining);
-         header = NLMSG_NEXT(header, remaining)) {
+    ssize_t remaining = readLength;
+    nlmsghdr *header = reinterpret_cast<nlmsghdr *>(const_cast<void *>(buffer));
+    while (remaining >= static_cast<ssize_t>(sizeof(nlmsghdr)) && header->nlmsg_len >= sizeof(nlmsghdr) &&
+           header->nlmsg_len <= static_cast<uint32_t>(remaining) && header->nlmsg_type != NLMSG_DONE) {
         if (header->nlmsg_seq != expectedSeq) {
+            ssize_t alignedLen = static_cast<ssize_t>(NLMSG_ALIGN(static_cast<uint32_t>(header->nlmsg_len)));
+            if (alignedLen > remaining) {
+                break;
+            }
+            header = reinterpret_cast<nlmsghdr *>(reinterpret_cast<char *>(header) + alignedLen);
+            remaining -= alignedLen;
             continue;
         }
         if (header->nlmsg_type != NLMSG_ERROR) {
