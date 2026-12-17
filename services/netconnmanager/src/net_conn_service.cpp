@@ -3171,7 +3171,7 @@ uint32_t NetConnService::SetProxyOff()
     HttpProxy globalProxy;
     globalProxy.SetHost("");
     globalProxy.SetPort(0);
-    uint32_t ret = SetGlobalHttpProxy(globalProxy);
+    uint32_t ret = static_cast<uint32_t>(SetGlobalHttpProxy(globalProxy));
     pacController_.Refresh();
     return ret;
 }
