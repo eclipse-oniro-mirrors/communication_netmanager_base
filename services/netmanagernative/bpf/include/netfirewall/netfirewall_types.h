@@ -314,9 +314,6 @@ struct dns_query_pending {
  * translation units. int is used instead of bool to stay valid in both the
  * C (BPF) and C++ (user) compilations of this header. ===== */
 
-/* Reverse the response (server -> client) 5-tuple into the query
- * (client -> server) view used by the record key. 0 on success. */
-
 /* 1 when family is one of the two address families a DNS record can be
  * keyed under. Split out of build_dns_query_record_key so every inline
  * helper stays within the 10-line inline budget (G.FUD.06). */
@@ -338,6 +335,8 @@ static inline void swap_dns_flow_addrs(const struct dns_flow_info *flow, struct 
     }
 }
 
+/* Reverse the response (server -> client) 5-tuple into the query
+ * (client -> server) view used by the record key. 0 on success. */
 static inline int build_dns_query_record_key(const struct dns_flow_info *flow, struct dns_query_record_key *key)
 {
     if (flow == 0 || key == 0 || dns_flow_family_valid(flow) == 0) {
