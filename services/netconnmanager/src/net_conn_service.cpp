@@ -4364,8 +4364,14 @@ void NetConnService::OnNetSysRestart()
 
 bool NetConnService::IsInPreferredList(const std::string &hostName, const std::vector<std::regex> &regexList)
 {
-    return std::any_of(regexList.begin(), regexList.end(),
-                       [&hostName](const std::regex &regex) -> bool { return std::regex_match(hostName, regex); });
+    return std::any_of(regexList.begin(), regexList.end(), [&hostName](const std::regex &regex) -> bool {
+        try {
+            return std::regex_match(hostName, regex);
+        } catch (const std::regex_error &e) {
+            NETMGR_LOG_E("regex_match exception!");
+            return false;
+        }
+    });
 }
 
 int32_t NetConnService::IsPreferCellularUrl(const std::string &url, PreferCellularType &preferCellular)
@@ -4388,21 +4394,15 @@ std::vector<std::regex> NetConnService::CompilePreferredRegexList(const std::vec
     std::vector<std::regex> compiled;
     compiled.reserve(patterns.size());
     for (const auto &pattern : patterns) {
-        if (pattern.find('\0') != std::string::npos) {
-            NETMGR_LOG_W("discard invalid prefer cellular url regex, length:%{public}zu", pattern.size());
-            continue;
-        }
         if (pattern.size() > PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN) {
             NETMGR_LOG_W("discard oversized prefer cellular url regex, length:%{public}zu", pattern.size());
             continue;
         }
-        regex_t posixRegex = {};
-        if (regcomp(&posixRegex, pattern.c_str(), REG_EXTENDED | REG_NOSUB) != 0) {
-            NETMGR_LOG_W("discard invalid prefer cellular url regex, length:%{public}zu", pattern.size());
-            continue;
+        try {
+            compiled.emplace_back(pattern);
+        } catch (const std::regex_error &e) {
+            NETMGR_LOG_W("discard invalid prefer cellular url regex, pattern:%{public}s", pattern.c_str());
         }
-        regfree(&posixRegex);
-        compiled.emplace_back(pattern, std::regex_constants::extended);
     }
     return compiled;
 }
