@@ -4352,20 +4352,20 @@ int32_t NetConnService::RegisterNetFactoryResetCallback(const sptr<INetFactoryRe
 
 void NetConnService::OnNetSysRestart()
 {
-    return std::any_of(regexList.begin(), regexList.end(),
-                       [&hostName](const std::regex &regex) -> bool { return std::regex_match(hostName, regex); });
+    if (netConnEventHandler_) {
+        netConnEventHandler_->PostSyncTask([this]() {
+            NETMGR_LOG_I("OnNetSysRestart");
+            this->RecoverNetSys();
+            this->privateDnsLoadRetryCount_.store(0);
+            this->LoadPrivateDnsConfig();
+        });
+    }
 }
 
 bool NetConnService::IsInPreferredList(const std::string &hostName, const std::vector<std::regex> &regexList)
 {
-    return std::any_of(regexList.begin(), regexList.end(), [&hostName](const std::regex &regex) -> bool {
-        try {
-            return std::regex_match(hostName, regex);
-        } catch (const std::regex_error &e) {
-            NETMGR_LOG_E("regex_match exception!");
-            return false;
-        }
-    });
+    return std::any_of(regexList.begin(), regexList.end(),
+                       [&hostName](const std::regex &regex) -> bool { return std::regex_match(hostName, regex); });
 }
 
 int32_t NetConnService::IsPreferCellularUrl(const std::string &url, PreferCellularType &preferCellular)
@@ -4552,7 +4552,6 @@ bool NetConnService::CopyCloudPushRegexFile()
         RemoveTempFileOnFailure(tmpPath);
         return false;
     }
-    SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_);
     if (!SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_, preferredRegexAllowedDirs_)) {
         NETMGR_LOG_W("sync cloud push prefer cellular url copy file parent dir failed");
         return false;
