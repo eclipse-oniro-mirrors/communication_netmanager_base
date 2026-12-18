@@ -4471,6 +4471,10 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSn
 HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_CopyDirNotInAllowedDirsKeepsSnapshot,
     TestSize.Level1)
 {
+    struct CleanupGuard {
+        ~CleanupGuard() { RemoveTestRegexFiles(); }
+    } cleanupGuard;
+    RemoveTestRegexFiles();
     const std::string cloudContent = "^outsidedir[0-9]+\\.example\\.com$\n";
     if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
         GTEST_SKIP() << "regex test env unavailable";
@@ -4481,14 +4485,20 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_CopyDi
     service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
         std::make_tuple(std::vector<std::string>{"^outsidekeep[0-9]+\\.example\\.com$"}, std::vector<std::string>{}));
     auto sentinel = service->preferredRegexSnapshot_;
+
+    // allowedDirs 前置校验：目录不在白名单时在 tmp 创建/rename 之前直接拒绝，不得触碰目标目录
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+
+    // 端到端：事件驱动后快照仍保留旧内容
     service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
     auto snapshot = service->GetPreferredRegexFromCache();
     ASSERT_NE(snapshot, nullptr);
     EXPECT_EQ(snapshot, sentinel);
+    EXPECT_EQ(snapshot->legacyRegex.size(), 1U);
+    EXPECT_TRUE(service->IsInPreferredList("outsidekeep1.example.com", snapshot->legacyRegex));
     EXPECT_FALSE(service->IsInPreferredList("outsidedir1.example.com", snapshot->legacyRegex));
-    RemoveTestRegexFiles();
 }
-
 
 HWTEST_F(NetConnServiceTest, NetConnService_IsPreferCellularUrl_GroupsAndPriority, TestSize.Level1)
 {
