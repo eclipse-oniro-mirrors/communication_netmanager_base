@@ -228,18 +228,32 @@ static int32_t GetResolvConfigForClient(uint16_t netId, uint32_t uid, ResolvConf
                                                                 query.baseTimeoutMsec, query.retryCount);
 }
 
+#ifdef FEATURE_PRIVATE_DNS_ENABLE
+static bool IsVpnPerUidConfigUsed(uint16_t netId, uint32_t uid)
+{
+    // VPN per-uid DNS config takes precedence over private DNS on the default network.
+    DnsParamCache &cache = DnsParamCache::GetInstance();
+    return cache.IsVpnOpen() && netId == 0 && cache.IsVpnUid(uid);
+}
+
+static bool IsProxyServedNet(uint16_t netId)
+{
+    // The local private DNS proxy only resolves through the default network. An app that explicitly
+    // binds a secondary network keeps that network's own resolvers instead of being redirected.
+    if (netId == 0) {
+        return true;
+    }
+    uint16_t defaultNetId = static_cast<uint16_t>(DnsParamCache::GetInstance().GetDefaultNetwork());
+    return netId == defaultNetId;
+}
+#endif
+
 static void ApplyPrivateDnsOverride(uint16_t netId, uint32_t uid, std::vector<std::string> &servers,
     int32_t &status, bool &privateDnsEnabled)
 {
     privateDnsEnabled = false;
 #ifdef FEATURE_PRIVATE_DNS_ENABLE
-    if (!IsPrivateDnsEnabled()) {
-        return;
-    }
-    // VPN per-uid DNS config takes precedence over private DNS on the default network.
-    bool vpnConfigUsed = DnsParamCache::GetInstance().IsVpnOpen() && netId == 0 &&
-                         DnsParamCache::GetInstance().IsVpnUid(uid);
-    if (vpnConfigUsed) {
+    if (!IsPrivateDnsEnabled() || IsVpnPerUidConfigUsed(netId, uid) || !IsProxyServedNet(netId)) {
         return;
     }
     servers.assign(1, LOOP_BACK_ADDR1);

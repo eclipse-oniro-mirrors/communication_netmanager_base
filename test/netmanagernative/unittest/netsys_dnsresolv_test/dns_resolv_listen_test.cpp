@@ -465,6 +465,8 @@ HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldReturnLoopbackWhenSt
     auto &cache = DnsParamCache::GetInstance();
     ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
     ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    // The loopback proxy only serves the default network; make this explicit net the default.
+    cache.SetDefaultNetwork(physicalNetId);
     ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
     DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], physicalNetId, 1000);
     ResolvConfig config = {};
@@ -507,6 +509,8 @@ HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandExtShouldSkipPublicDnsWhen
     auto &cache = DnsParamCache::GetInstance();
     ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
     ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"8.8.8.8"}, {}), 0);
+    // The loopback proxy only serves the default network; make this explicit net the default.
+    cache.SetDefaultNetwork(physicalNetId);
     ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
     DnsResolvListenInternal::ProcGetConfigCommandExt(sockets[0], physicalNetId, 1000);
     ResolvConfigExt config = {};
@@ -615,6 +619,8 @@ HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldOverrideResolverErro
     // ApplyPrivateDnsOverride forces status=0 and servers=loopback so the error path is bypassed.
     auto &cache = DnsParamCache::GetInstance();
     constexpr uint16_t unconfiguredNetId = 60410;
+    // The loopback proxy only serves the default network; make this unconfigured net the default.
+    cache.SetDefaultNetwork(unconfiguredNetId);
     ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
     DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], unconfiguredNetId, 1000);
     ResolvConfig config = {};
@@ -636,12 +642,38 @@ HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandExtShouldOverrideResolverE
     // Branch: Ext path, GetResolvConfigForClient <0 overridden to status=0 + loopback.
     auto &cache = DnsParamCache::GetInstance();
     constexpr uint16_t unconfiguredNetId = 60411;
+    // The loopback proxy only serves the default network; make this unconfigured net the default.
+    cache.SetDefaultNetwork(unconfiguredNetId);
     ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
     DnsResolvListenInternal::ProcGetConfigCommandExt(sockets[0], unconfiguredNetId, 1000);
     ResolvConfigExt config = {};
     ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
     EXPECT_EQ(config.error, 0);
     EXPECT_EQ(std::string(config.nameservers[0]), LOOP_BACK_ADDR1);
+    EXPECT_EQ(config.nonPublicNum, 1u);
+}
+
+/**
+ * @tc.name  : ProcGetConfigCommandShouldKeepExplicitNonDefaultNetServersWhenPrivateDns
+ * @tc.number: DnsResolvListenTest_PrivateDns_010
+ * @tc.desc  : A request that explicitly binds a network other than the default keeps that network's
+ *             own resolver under private DNS instead of being redirected to the loopback proxy.
+ */
+HWTEST_F(DnsPrivateDnsListenTest, ProcGetConfigCommandShouldKeepExplicitNonDefaultNetServersWhenPrivateDns,
+    TestSize.Level1)
+{
+    auto &cache = DnsParamCache::GetInstance();
+    // A default network different from the explicitly bound physicalNetId.
+    constexpr int32_t otherDefaultNetId = 60299;
+    ASSERT_EQ(cache.CreateCacheForNet(physicalNetId), 0);
+    ASSERT_EQ(cache.SetResolverConfig(physicalNetId, 1000, 3, {"9.9.9.9"}, {}), 0);
+    cache.SetDefaultNetwork(otherDefaultNetId);
+    ASSERT_EQ(cache.SetPrivateDnsConfig(NetManagerStandard::PRIVATE_DNS_MODE_STRICT, "dot.pub"), 0);
+    DnsResolvListenInternal::ProcGetConfigCommand(sockets[0], physicalNetId, 1000);
+    ResolvConfig config = {};
+    ASSERT_EQ(recv(sockets[1], &config, sizeof(config), 0), static_cast<ssize_t>(sizeof(config)));
+    EXPECT_EQ(config.error, 0);
+    EXPECT_EQ(std::string(config.nameservers[0]), "9.9.9.9");
     EXPECT_EQ(config.nonPublicNum, 1u);
 }
 #endif

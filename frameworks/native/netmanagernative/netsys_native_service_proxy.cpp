@@ -125,6 +125,19 @@ int32_t NetsysNativeServiceProxy::SetResolverConfig(uint16_t netId, uint16_t bas
 int32_t NetsysNativeServiceProxy::SetPrivateDnsConfig(int32_t mode, const std::string &hostName)
 {
     NETNATIVE_LOGI("NetsysNativeServiceProxy Begin to SetPrivateDnsConfig mode: %{public}d", mode);
+    if ((mode < NetManagerStandard::PRIVATE_DNS_MODE_OFF) ||
+        (mode > NetManagerStandard::PRIVATE_DNS_MODE_STRICT)) {
+        NETNATIVE_LOGE("SetPrivateDnsConfig invalid mode: %{public}d", mode);
+        return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    if ((mode == NetManagerStandard::PRIVATE_DNS_MODE_STRICT) && hostName.empty()) {
+        NETNATIVE_LOGE("SetPrivateDnsConfig empty hostname in strict mode");
+        return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
+    }
+    if (!hostName.empty() && !NetManagerStandard::IsValidPrivateDnsHostName(hostName)) {
+        NETNATIVE_LOGE("SetPrivateDnsConfig invalid hostname");
+        return NetManagerStandard::NETMANAGER_ERR_INVALID_PARAMETER;
+    }
     MessageParcel data;
     if (!WriteInterfaceToken(data)) {
         return ERR_FLATTEN_OBJECT;

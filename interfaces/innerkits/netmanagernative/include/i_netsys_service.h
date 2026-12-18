@@ -92,7 +92,6 @@ public:
     virtual int32_t SetResolverConfig(uint16_t netId, uint16_t baseTimeoutMsec, uint8_t retryCount,
                                       const std::vector<std::string> &servers,
                                       const std::vector<std::string> &domains) = 0;
-    virtual int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) = 0;
     virtual int32_t GetResolverConfig(uint16_t netId, std::vector<std::string> &servers,
                                       std::vector<std::string> &domains, uint16_t &baseTimeoutMsec,
                                       uint8_t &retryCount) = 0;
@@ -292,6 +291,8 @@ public:
     virtual int32_t NfqPktVerdictMark(sptr<NfqCtx> &ctx, const sptr<NfqQueue> &qh,
         uint32_t packetId, uint32_t verdict, uint32_t mark) = 0;
 #endif
+    // Keep new virtuals at the end of the list so existing vtable slots stay stable.
+    virtual int32_t SetPrivateDnsConfig(int32_t mode, const std::string &hostName) = 0;
 };
 } // namespace NetsysNative
 } // namespace OHOS

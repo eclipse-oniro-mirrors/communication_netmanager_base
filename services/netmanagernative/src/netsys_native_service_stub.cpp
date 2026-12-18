@@ -682,17 +682,17 @@ int32_t NetsysNativeServiceStub::CmdSetResolverConfig(MessageParcel &data, Messa
 
 int32_t NetsysNativeServiceStub::CmdSetPrivateDnsConfig(MessageParcel &data, MessageParcel &reply)
 {
-    NETNATIVE_LOGI("SetPrivateDnsConfig ENTER");
     int32_t mode = 0;
     if (!data.ReadInt32(mode)) {
-        NETNATIVE_LOGI("SetPrivateDnsConfig ENTER 1");
+        NETNATIVE_LOGE("SetPrivateDnsConfig read mode failed");
         return ERR_FLATTEN_OBJECT;
     }
     std::string hostName;
     if (!data.ReadString(hostName)) {
-        NETNATIVE_LOGI("SetPrivateDnsConfig ENTER 2");
+        NETNATIVE_LOGE("SetPrivateDnsConfig read hostName failed, mode:%{public}d", mode);
         return ERR_FLATTEN_OBJECT;
     }
+    NETNATIVE_LOGI("SetPrivateDnsConfig mode:%{public}d", mode);
 
     int32_t result = SetPrivateDnsConfig(mode, hostName);
     reply.WriteInt32(result);

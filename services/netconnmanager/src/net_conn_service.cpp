@@ -3381,7 +3381,12 @@ void NetConnService::LoadPrivateDnsConfig()
     NetPrivateDnsTracker privateDnsTracker;
     int32_t mode = PRIVATE_DNS_MODE_OFF;
     std::string hostName;
-    privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    int32_t readRet = privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    if (readRet != NETMANAGER_SUCCESS) {
+        NETMGR_LOG_W("LoadPrivateDnsConfig read settings failed, ret=%{public}d", readRet);
+        scheduleRetry();
+        return;
+    }
     auto ret = NetsysController::GetInstance().SetPrivateDnsConfig(mode, hostName);
     if (ret != NETMANAGER_SUCCESS) {
         NETMGR_LOG_E("LoadPrivateDnsConfig restore failed, ret=%{public}d", ret);
@@ -3390,7 +3395,7 @@ void NetConnService::LoadPrivateDnsConfig()
     }
     privateDnsLoadRetryCount_.store(0);
     {
-        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        std::lock_guard<ffrt::mutex> lock(privateDnsStateMutex_);
         lastPrivateDnsMode_ = mode;
         lastPrivateDnsHostName_ = hostName;
         privateDnsApplied_ = true;
@@ -3959,7 +3964,7 @@ void NetConnService::UnregisterNetDataShareObserver()
 
 void NetConnService::RegisterPrivateDnsDataShareObserver()
 {
-    std::lock_guard<std::mutex> lock(privateDnsDataShareMutex_);
+    std::lock_guard<ffrt::mutex> lock(privateDnsDataShareMutex_);
     if (isPrivateDnsObserverRegistered_) {
         NETMGR_LOG_E("PrivateDnsDataShareObserver already registered, skip");
         return;
@@ -3989,7 +3994,7 @@ void NetConnService::RegisterPrivateDnsDataShareObserver()
 
 void NetConnService::UnregisterPrivateDnsDataShareObserver()
 {
-    std::lock_guard<std::mutex> lock(privateDnsDataShareMutex_);
+    std::lock_guard<ffrt::mutex> lock(privateDnsDataShareMutex_);
     if (!isPrivateDnsObserverRegistered_) {
         return;
     }
@@ -4024,9 +4029,14 @@ void NetConnService::ApplyPrivateDnsSettings()
     NetPrivateDnsTracker privateDnsTracker;
     int32_t mode = PRIVATE_DNS_MODE_OFF;
     std::string hostName;
-    privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    int32_t readRet = privateDnsTracker.ReadFromSettingsData(mode, hostName);
+    if (readRet != NETMANAGER_SUCCESS) {
+        // Keep the previously applied configuration instead of forcing OFF on a transient failure.
+        NETMGR_LOG_W("ApplyPrivateDnsSettings read settings failed, ret=%{public}d", readRet);
+        return;
+    }
     {
-        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        std::lock_guard<ffrt::mutex> lock(privateDnsStateMutex_);
         if (privateDnsApplied_ && (mode == lastPrivateDnsMode_) && (hostName == lastPrivateDnsHostName_)) {
             return;
         }
@@ -4037,7 +4047,7 @@ void NetConnService::ApplyPrivateDnsSettings()
         return;
     }
     {
-        std::lock_guard<std::mutex> lock(privateDnsStateMutex_);
+        std::lock_guard<ffrt::mutex> lock(privateDnsStateMutex_);
         lastPrivateDnsMode_ = mode;
         lastPrivateDnsHostName_ = hostName;
         privateDnsApplied_ = true;

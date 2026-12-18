@@ -29,8 +29,10 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
-#include <future>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -52,6 +54,7 @@ constexpr uint16_t DNS_TLS_PORT = 853;
 constexpr uint16_t DNS_UDP_PORT = 53;
 constexpr int32_t DNS_CONNECT_TIMEOUT_MS = 3000;
 constexpr int32_t DNS_IO_TIMEOUT_MS = 3000;
+constexpr int32_t DNS_TLS_ATTEMPT_TIMEOUT_MS = 1000;
 constexpr size_t DNS_HEADER_LEN = 12;
 constexpr size_t DNS_MAX_QUERY_LEN = 4096;
 constexpr size_t DNS_MAX_RESPONSE_LEN = 65535;
@@ -352,7 +355,7 @@ int32_t ConnectTcp(const std::string &address, uint16_t port, std::chrono::stead
     return fd;
 }
 
-SSL_CTX *CreateSslCtx(bool strict)
+SSL_CTX *CreateSslCtx()
 {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     // LCOV_EXCL_START
@@ -368,10 +371,6 @@ SSL_CTX *CreateSslCtx(bool strict)
         return nullptr;
     }
     // LCOV_EXCL_STOP
-    if (!strict) {
-        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
-        return ctx;
-    }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
     // LCOV_EXCL_START
     // Depends on the on-device CA directory; unit tests have no certificate store to fail on.
@@ -589,16 +588,14 @@ std::unordered_map<std::string, std::shared_ptr<TlsConnection>> g_tlsCache;
 
 std::mutex g_sslCtxMutex;
 SSL_CTX *g_strictSslCtx = nullptr;
-SSL_CTX *g_opportunisticSslCtx = nullptr;
 
-SSL_CTX *GetSslCtx(bool strict)
+SSL_CTX *GetSslCtx()
 {
     std::lock_guard<std::mutex> lock(g_sslCtxMutex);
-    SSL_CTX *&slot = strict ? g_strictSslCtx : g_opportunisticSslCtx;
-    if (slot == nullptr) {
-        slot = CreateSslCtx(strict);
+    if (g_strictSslCtx == nullptr) {
+        g_strictSslCtx = CreateSslCtx();
     }
-    return slot;
+    return g_strictSslCtx;
 }
 
 void CloseTlsConnection(TlsConnection &conn)
@@ -733,7 +730,7 @@ int32_t OpenTlsConnection(TlsConnection &conn, const std::string &address, const
         CloseTlsConnection(conn);
         return -1;
     }
-    SSL_CTX *ctx = GetSslCtx(strict);
+    SSL_CTX *ctx = GetSslCtx();
     if (ctx == nullptr) {
         CloseTlsConnection(conn);
         return -1;
@@ -906,6 +903,77 @@ std::vector<uint8_t> BuildServFailResponse(const uint8_t *query, size_t queryLen
     }
     return response;
 }
+
+// Bounded pool for STRICT-mode TLS attempts. A per-query detached thread would let a DNS query storm
+// create unbounded threads, so all attempts share this fixed-size pool instead.
+class AttemptPool {
+public:
+    static AttemptPool &Instance();
+    void Submit(std::function<void()> task);
+
+private:
+    AttemptPool();
+    ~AttemptPool();
+    void WorkerLoop();
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<std::function<void()>> tasks_;
+    std::vector<std::thread> workers_;
+    bool stopped_ = false;
+};
+
+AttemptPool &AttemptPool::Instance()
+{
+    static AttemptPool pool;
+    return pool;
+}
+
+AttemptPool::AttemptPool()
+{
+    for (size_t i = 0; i < DNS_MAX_PARALLEL_TLS_ATTEMPT; i++) {
+        workers_.emplace_back([this]() { WorkerLoop(); });
+    }
+}
+
+AttemptPool::~AttemptPool()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopped_ = true;
+    }
+    cv_.notify_all();
+    for (auto &worker : workers_) {
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+}
+
+void AttemptPool::Submit(std::function<void()> task)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        tasks_.push_back(std::move(task));
+    }
+    cv_.notify_one();
+}
+
+void AttemptPool::WorkerLoop()
+{
+    for (;;) {
+        std::function<void()> task;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait(lock, [this]() { return stopped_ || !tasks_.empty(); });
+            if (stopped_) {
+                return;
+            }
+            task = std::move(tasks_.front());
+            tasks_.pop_front();
+        }
+        task();
+    }
+}
 } // namespace
 
 PrivateDnsResolver &PrivateDnsResolver::GetInstance()
@@ -994,86 +1062,70 @@ int32_t PrivateDnsResolver::ResolveStrictAddresses(const std::vector<std::string
     // LCOV_EXCL_START
     // Reached only after Bootstrap succeeds against a real DNS server; async TLS attempts cannot run in UT.
     size_t attemptCount = std::min(addresses.size(), DNS_MAX_PARALLEL_TLS_ATTEMPT);
-    std::vector<std::future<StrictAttemptResult>> futures;
-    futures.reserve(attemptCount);
-    // Keep the query alive for every async attempt: the caller may free its buffer as soon as
-    // ResolveStrict returns, while a timed-out attempt can still be running.
-    auto queryCopy = std::make_shared<std::vector<uint8_t>>(query, query + queryLen);
-    StartStrictAttempts(addresses, hostName, queryCopy, deadline, netId, attemptCount, futures);
-    if (WaitStrictResults(futures, deadline, response) == 0) {
+    if (attemptCount == 0) {
+        // LCOV_EXCL_STOP
+        return BuildServFail(query, queryLen, response);
+        // LCOV_EXCL_START
+    }
+    // The context owns the query buffer and the shared result slot, so a slow attempt that outlives
+    // the first success can finish safely without the caller waiting for it.
+    auto ctx = std::make_shared<StrictAttemptContext>();
+    ctx->query = std::make_shared<std::vector<uint8_t>>(query, query + queryLen);
+    ctx->pending = static_cast<int32_t>(attemptCount);
+    StartStrictAttempts(addresses, hostName, ctx, deadline, netId, attemptCount);
+    if (WaitStrictResults(ctx, deadline, response) == 0) {
         return 0;
     }
-    WaitAllStrictAttempts(futures);
     // LCOV_EXCL_STOP
     return BuildServFail(query, queryLen, response);
 }
 
 void PrivateDnsResolver::StartStrictAttempts(const std::vector<std::string> &addresses,
                                              const std::string &hostName,
-                                             const std::shared_ptr<std::vector<uint8_t>> &queryCopy,
-                                             TimePoint deadline, uint16_t netId, size_t attemptCount,
-                                             std::vector<std::future<StrictAttemptResult>> &futures)
+                                             const std::shared_ptr<StrictAttemptContext> &ctx,
+                                             TimePoint deadline, uint16_t netId, size_t attemptCount)
 {
     // LCOV_EXCL_START
     // Async TLS attempts are unreachable in UT (see ResolveStrictAddresses).
     for (size_t i = 0; i < attemptCount; i++) {
         const std::string address = addresses[i];
-        futures.push_back(std::async(std::launch::async,
-            [address, hostName, queryCopy, deadline, netId]() {
-                StrictAttemptResult result;
-                result.ret = ResolveOverTls(address, hostName, true, queryCopy->data(), queryCopy->size(),
-                                            result.response, deadline, netId);
-                return result;
-            }));
+        auto attemptDeadline = std::chrono::steady_clock::now() +
+                               std::chrono::milliseconds(DNS_TLS_ATTEMPT_TIMEOUT_MS);
+        if (attemptDeadline > deadline) {
+            attemptDeadline = deadline;
+        }
+        auto worker = [ctx, address, hostName, netId, attemptDeadline]() {
+            StrictAttemptResult result;
+            result.ret = ResolveOverTls(address, hostName, true, ctx->query->data(), ctx->query->size(),
+                                        result.response, attemptDeadline, netId);
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            if ((result.ret == 0) && !ctx->done) {
+                ctx->done = true;
+                ctx->ret = 0;
+                ctx->response = std::move(result.response);
+            }
+            if (--ctx->pending == 0) {
+                ctx->finished = true;
+            }
+            ctx->cv.notify_all();
+        };
+        AttemptPool::Instance().Submit(worker);
     }
     // LCOV_EXCL_STOP
 }
 
-int32_t PrivateDnsResolver::WaitStrictResults(std::vector<std::future<StrictAttemptResult>> &futures,
+int32_t PrivateDnsResolver::WaitStrictResults(const std::shared_ptr<StrictAttemptContext> &ctx,
                                               TimePoint deadline, std::vector<uint8_t> &response)
 {
     // LCOV_EXCL_START
     // Async TLS attempts are unreachable in UT (see ResolveStrictAddresses).
-    for (auto &future : futures) {
-        int32_t remainingMs = GetRemainingMs(deadline);
-        if (remainingMs <= 0) {
-            break;
-        }
-        if (WaitOneStrictResult(future, remainingMs, response)) {
-            WaitAllStrictAttempts(futures);
-            return 0;
-        }
+    std::unique_lock<std::mutex> lock(ctx->mutex);
+    ctx->cv.wait_until(lock, deadline, [&ctx]() { return ctx->done || ctx->finished; });
+    if (!ctx->done) {
+        return -1;
     }
-    // LCOV_EXCL_STOP
-    return -1;
-}
-
-bool PrivateDnsResolver::WaitOneStrictResult(std::future<StrictAttemptResult> &future, int32_t remainingMs,
-                                             std::vector<uint8_t> &response)
-{
-    // LCOV_EXCL_START
-    // Async TLS attempts are unreachable in UT (see ResolveStrictAddresses).
-    if (future.wait_for(std::chrono::milliseconds(remainingMs)) != std::future_status::ready) {
-        return false;
-    }
-    auto result = future.get();
-    if (result.ret != 0) {
-        return false;
-    }
-    response = std::move(result.response);
-    // LCOV_EXCL_STOP
-    return true;
-}
-
-void PrivateDnsResolver::WaitAllStrictAttempts(std::vector<std::future<StrictAttemptResult>> &futures)
-{
-    // LCOV_EXCL_START
-    // Async TLS attempts are unreachable in UT (see ResolveStrictAddresses).
-    for (auto &future : futures) {
-        if (future.valid()) {
-            future.wait();
-        }
-    }
+    response = std::move(ctx->response);
+    return 0;
     // LCOV_EXCL_STOP
 }
 

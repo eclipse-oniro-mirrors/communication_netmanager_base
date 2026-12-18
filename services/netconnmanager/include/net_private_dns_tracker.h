@@ -26,7 +26,7 @@ public:
     NetPrivateDnsTracker() = default;
     ~NetPrivateDnsTracker() = default;
 
-    void ReadFromSettingsData(int32_t &mode, std::string &hostName);
+    int32_t ReadFromSettingsData(int32_t &mode, std::string &hostName);
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

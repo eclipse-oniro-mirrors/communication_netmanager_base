@@ -67,6 +67,13 @@ bool NetDnsResultServerInfo::Unmarshalling(Parcel &parcel, NetDnsResultServerInf
     if (!parcel.ReadUint8(serverInfo.protocol_)) {
         return false;
     }
+    if ((serverInfo.protocol_ < SERVER_PROTOCOL_TCP) || (serverInfo.protocol_ > SERVER_PROTOCOL_DOT)) {
+        // Newer peers may send protocol values this build does not know yet. Fall back to UDP
+        // instead of letting downstream switches handle an out-of-range value.
+        NETNATIVE_LOGW("Unknown dns server protocol:%{public}u, fallback to udp",
+                       static_cast<uint32_t>(serverInfo.protocol_));
+        serverInfo.protocol_ = SERVER_PROTOCOL_UDP;
+    }
     if (!parcel.ReadString(serverInfo.addr_)) {
         return false;
     }

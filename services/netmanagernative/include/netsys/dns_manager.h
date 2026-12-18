@@ -202,15 +202,31 @@ private:
     };
 
     int32_t AcquireDnsProxyListen(DnsProxyOwner owner, bool &firstAcquire);
-    void ReleaseDnsProxyListen(DnsProxyOwner owner);
+    int32_t ReleaseDnsProxyListen(DnsProxyOwner owner);
+    bool IsProxyAlreadyHeldLocked(DnsProxyOwner owner, bool &shareHeld);
+    bool NoProxyOwnerHeld() const;
+    bool NeedRebindOnRelease(bool needStop, bool loopbackOnly) const;
     int32_t EnsureDnsProxyListening(bool loopbackOnly);
     bool IsDnsProxyHeldBy(DnsProxyOwner owner) const;
     bool IsPrivateDnsProxyHeld();
+    bool WaitPreviousProxyStopped();
+    void SetProxyOwnerHeld(DnsProxyOwner owner, bool held);
+    void MarkProxyStartFailed();
+    int32_t StopProxyListenOnRelease();
+    int32_t RebindProxyOnRelease(bool loopbackOnly);
+    int32_t PrepareDnsProxyRebind(bool loopbackOnly, bool &alreadyListening);
+    int32_t StartProxyThreadAndWait();
 
     std::shared_ptr<DnsProxyListen> dnsProxyListen_;
-    std::mutex proxyOwnerMutex_;
+    ffrt::mutex proxyOwnerMutex_;
+    // Serializes the actual start/stop waits. proxyOwnerMutex_ only protects the flags and must
+    // never be held while waiting for the listen thread.
+    ffrt::mutex proxyLifecycleMutex_;
     bool privateDnsProxyHeld_ = false;
     bool shareProxyHeld_ = false;
+    // The listen thread may still be alive after OffListen timed out. While this is set, no new
+    // listen thread may be started.
+    bool proxyStopPending_ = false;
     int32_t FillAddrInfo(std::vector<AddrInfo> &addrInfo, addrinfo *res);
 #ifdef FEATURE_NET_FIREWALL_ENABLE
     void EeffectDomainRules(NetFirewallRuleType type, const std::vector<sptr<NetFirewallBaseRule>> &ruleList,
