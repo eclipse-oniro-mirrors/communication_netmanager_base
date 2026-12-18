@@ -27,7 +27,6 @@
 #include <unistd.h>
 #include <utility>
 #include <regex>
-#include <regex.h>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -179,6 +178,17 @@ bool IsDirInAllowedDirs(const std::string &canonicalDir, const std::vector<std::
         while (!allowedDir.empty() && allowedDir.back() == '/') {
             allowedDir.pop_back();
         }
+        if (allowedDir.empty()) {
+            NETMGR_LOG_E("allowed dir entry is empty or root, skip it");
+            continue;
+        }
+        char resolvedDir[PATH_MAX] = {0};
+        if (realpath(allowedDir.c_str(), resolvedDir) == nullptr) {
+            NETMGR_LOG_W("canonicalize allowed dir entry failed, discard it, dir:%{private}s, errno:%{public}d",
+                allowedDir.c_str(), errno);
+            continue;
+        }
+        allowedDir = resolvedDir;
         if (canonicalDir.size() < allowedDir.size() ||
             canonicalDir.compare(0, allowedDir.size(), allowedDir) != 0) {
             continue;
@@ -190,30 +200,40 @@ bool IsDirInAllowedDirs(const std::string &canonicalDir, const std::vector<std::
     return false;
 }
 
-bool SyncParentDirOfRegexCopyFile(const std::string &filePath, const std::vector<std::string> &allowedDirs)
+std::string GetCanonicalAllowedDir(const std::string &filePath, const std::vector<std::string> &allowedDirs)
 {
     size_t lastSlash = filePath.find_last_of('/');
     std::string dirPath = (lastSlash == std::string::npos) ? "." : filePath.substr(0, lastSlash);
     char canonicalDir[PATH_MAX] = {0};
     if (realpath(dirPath.c_str(), canonicalDir) == nullptr) {
-        NETMGR_LOG_E("canonicalize copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d",
+        NETMGR_LOG_E("canonicalize copy file parent dir failure, dir:%{private}s, errno:%{public}d",
                      dirPath.c_str(), errno);
-        return false;
+        return "";
     }
     std::string canonicalDirStr(canonicalDir);
     if (!IsDirInAllowedDirs(canonicalDirStr, allowedDirs)) {
         NETMGR_LOG_E("copy file parent dir is not in expected directories, dir:%{private}s", dirPath.c_str());
+        return "";
+    }
+    return canonicalDirStr;
+}
+
+bool SyncParentDirOfRegexCopyFile(const std::string &filePath, const std::vector<std::string> &allowedDirs)
+{
+    std::string canonicalDirStr = GetCanonicalAllowedDir(filePath, allowedDirs);
+    if (canonicalDirStr.empty()) {
         return false;
     }
     int dirFd = open(canonicalDirStr.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (dirFd < 0) {
-        NETMGR_LOG_E("open copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(),
-                     errno);
+        NETMGR_LOG_E("open copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d",
+                     canonicalDirStr.c_str(), errno);
         return false;
     }
     bool syncOk = true;
     if (fsync(dirFd) != 0) {
-        NETMGR_LOG_E("fsync copy file parent dir failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(), errno);
+        NETMGR_LOG_E("fsync copy file parent dir failure, dir:%{private}s, errno:%{public}d",
+                     canonicalDirStr.c_str(), errno);
         syncOk = false;
     }
     CloseFdOnCleanUp(dirFd);
@@ -4490,7 +4510,15 @@ bool NetConnService::PersistPreferredRegexCopy(FILE *srcFile, FILE *dstFile)
     char copyBuf[PREFER_CELLULAR_REGEX_COPY_BUF_SIZE] = {0};
     bool copyOk = true;
     size_t bytesRead = 0;
+    size_t totalCopied = 0;
     while ((bytesRead = fread(copyBuf, 1, PREFER_CELLULAR_REGEX_COPY_BUF_SIZE, srcFile)) > 0) {
+        if (bytesRead > PREFER_CELLULAR_REGEX_SRC_FILE_MAX_SIZE - totalCopied) {
+            NETMGR_LOG_E("cloud push prefer cellular url source file exceeds max size, copied:%{public}zu",
+                         totalCopied);
+            copyOk = false;
+            break;
+        }
+        totalCopied += bytesRead;
         if (fwrite(copyBuf, 1, bytesRead, dstFile) < bytesRead) {
             copyOk = false;
             break;
@@ -4515,9 +4543,14 @@ bool NetConnService::CopyCloudPushRegexFile()
 {
     std::lock_guard<ffrt::mutex> lock(preferredRegexCopyMutex_);
     const std::string tmpPath = cloudPushRegexCopyPath_ + ".tmp";
+    if (GetCanonicalAllowedDir(cloudPushRegexCopyPath_, preferredRegexAllowedDirs_).empty()) {
+        return false;
+    }
     struct stat landingStat = {};
-    if (lstat(cloudPushRegexCopyPath_.c_str(), &landingStat) == 0 && !S_ISREG(landingStat.st_mode)) {
-        NETMGR_LOG_E("cloud push prefer cellular url copy path is not a regular file.");
+    int lstatRet = lstat(cloudPushRegexCopyPath_.c_str(), &landingStat);
+    if ((lstatRet != 0 && errno != ENOENT) || (lstatRet == 0 && !S_ISREG(landingStat.st_mode))) {
+        NETMGR_LOG_E("cloud push prefer cellular url copy path invalid or lstat failure, ret:%{public}d, "
+                     "errno:%{public}d", lstatRet, errno);
         return false;
     }
     FILE *srcFile = OpenCloudPushRegexSourceFile();
@@ -4552,11 +4585,8 @@ bool NetConnService::CopyCloudPushRegexFile()
         RemoveTempFileOnFailure(tmpPath);
         return false;
     }
-    if (!SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_, preferredRegexAllowedDirs_)) {
-        NETMGR_LOG_W("sync cloud push prefer cellular url copy file parent dir failed");
-        return false;
-    }
-    NETMGR_LOG_I("cloud push prefer cellular url copy file replaced successfully");
+    bool syncOk = SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_, preferredRegexAllowedDirs_);
+    NETMGR_LOG_I("cloud push prefer cellular url copy file replaced, dir sync ok:%{public}d", syncOk);
     return true;
 }
 
