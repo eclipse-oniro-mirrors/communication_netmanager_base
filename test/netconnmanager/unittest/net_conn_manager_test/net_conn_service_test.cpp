@@ -2885,6 +2885,15 @@ HWTEST_F(NetConnServiceTest, IsInPreferredListTest007, TestSize.Level1) {
     EXPECT_FALSE(ret);
 }
 
+HWTEST_F(NetConnServiceTest, IsInPreferredListTest008, TestSize.Level1) {
+    std::string hostName = "example.com";
+    std::vector<std::string> patterns = {std::string("inv\0alid[", 9), "^example\\.[a-z]{2,}$"};
+    auto compiled = NetConnService::GetInstance()->CompilePreferredRegexList(patterns);
+    ASSERT_EQ(compiled.size(), 1);
+    auto ret = NetConnService::GetInstance()->IsInPreferredList(hostName, compiled);
+    EXPECT_TRUE(ret);
+}
+
 HWTEST_F(NetConnServiceTest, UpdateUidDeadFlowResetTest001, TestSize.Level1)
 {
     std::vector<std::string> bundleNameVec;
@@ -4457,6 +4466,38 @@ HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_KeepSn
     EXPECT_NE(healed, sentinel);
     EXPECT_TRUE(service->IsInPreferredList("keepopenhealed1.example.com", healed->legacyRegex));
     RemoveTestRegexFiles();
+}
+
+HWTEST_F(NetConnServiceTest, NetConnService_HandlePreferCellularCfgUpdate_CopyDirNotInAllowedDirsKeepsSnapshot,
+    TestSize.Level1)
+{
+    struct CleanupGuard {
+        ~CleanupGuard() { RemoveTestRegexFiles(); }
+    } cleanupGuard;
+    RemoveTestRegexFiles();
+    const std::string cloudContent = "^outsidedir[0-9]+\\.example\\.com$\n";
+    if (!PrepareCloudRegexFileOrSkip(cloudContent)) {
+        GTEST_SKIP() << "regex test env unavailable";
+    }
+    auto service = std::make_shared<NetConnService>();
+    service->cloudPushRegexPath_ = TEST_CLOUD_PUSH_REGEX_PATH;
+    service->cloudPushRegexCopyPath_ = TEST_CLOUD_PUSH_COPY_PATH;
+    service->preferredRegexSnapshot_ = service->BuildPreferredRegexSnapshot(
+        std::make_tuple(std::vector<std::string>{"^outsidekeep[0-9]+\\.example\\.com$"}, std::vector<std::string>{}));
+    auto sentinel = service->preferredRegexSnapshot_;
+
+    // allowedDirs 前置校验：目录不在白名单时在 tmp 创建/rename 之前直接拒绝，不得触碰目标目录
+    EXPECT_FALSE(service->CopyCloudPushRegexFile());
+    EXPECT_FALSE(FileExists(TEST_CLOUD_PUSH_COPY_PATH));
+
+    // 端到端：事件驱动后快照仍保留旧内容
+    service->OnReceiveEvent(MakeCfgUpdateEvent(TEST_DUE_SA_CFG_UPDATED_ACTION));
+    auto snapshot = service->GetPreferredRegexFromCache();
+    ASSERT_NE(snapshot, nullptr);
+    EXPECT_EQ(snapshot, sentinel);
+    EXPECT_EQ(snapshot->legacyRegex.size(), 1U);
+    EXPECT_TRUE(service->IsInPreferredList("outsidekeep1.example.com", snapshot->legacyRegex));
+    EXPECT_FALSE(service->IsInPreferredList("outsidedir1.example.com", snapshot->legacyRegex));
 }
 
 HWTEST_F(NetConnServiceTest, NetConnService_IsPreferCellularUrl_GroupsAndPriority, TestSize.Level1)
