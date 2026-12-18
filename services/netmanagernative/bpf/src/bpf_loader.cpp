@@ -690,6 +690,35 @@ private:
         return -1;
     }
 
+    /* Marks every callee of one kept function (callerEdges = its edge row)
+     * as kept; returns true when any new function was marked. */
+    static bool MarkCalleesKept(const std::vector<bool> &callerEdges, std::vector<TextFunc> &funcs)
+    {
+        bool changed = false;
+        for (size_t b = 0; b < funcs.size(); b++) {
+            if (callerEdges[b] && !funcs[b].kept) {
+                funcs[b].kept = true;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /* One reachability sweep of the caller -> callee closure (step 4 of
+     * MergeTextInsns): propagates `kept` from every already-kept function
+     * to its callees; returns true when anything changed. */
+    static bool SweepKept(const std::vector<std::vector<bool>> &edge, std::vector<TextFunc> &funcs)
+    {
+        bool changed = false;
+        for (size_t a = 0; a < funcs.size(); a++) {
+            if (!funcs[a].kept) {
+                continue;
+            }
+            changed = MarkCalleesKept(edge[a], funcs) || changed;
+        }
+        return changed;
+    }
+
     /* Build the .text function table from the STT_FUNC symbols whose
      * section index is the .text section, sorted by insn offset. */
     bool BuildTextFuncTable(const ELFIO::section *textSec, std::vector<TextFunc> &funcs) const
@@ -894,18 +923,7 @@ private:
         }
         bool changed = true;
         while (changed) {
-            changed = false;
-            for (size_t a = 0; a < funcs.size(); a++) {
-                if (!funcs[a].kept) {
-                    continue;
-                }
-                for (size_t b = 0; b < funcs.size(); b++) {
-                    if (edge[a][b] && !funcs[b].kept) {
-                        funcs[b].kept = true;
-                        changed = true;
-                    }
-                }
-            }
+            changed = SweepKept(edge, funcs);
         }
 
         /* 5) layout: kept functions in original .text order behind the prog insns */

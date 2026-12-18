@@ -193,22 +193,33 @@ static inline __u32 skb_family(const struct __sk_buff *skb)
     return skb->family;
 }
 
-static inline __u32 get_data_len(__u32 family, struct __sk_buff *skb)
+/* Per-GSO-segment transport overhead: the inner IP+transport header is
+ * carried by every additional segment. 0 for families without one.
+ * Self-contained clamp: gso_segs may read 0 (non-GSO paths leave the
+ * field unset), the 0th segment carries no extra header — clamp to 1
+ * here so (packages - 1) can never wrap the __u32 multiply, whatever
+ * the caller passes (the clamp used to live in get_data_len and was
+ * moved in with the split so the contract travels with the helper).
+ * Split out of get_data_len so each inline stays within the 10-line
+ * inline budget (G.FUD.06). */
+static inline __u32 get_transport_len(__u32 family, __u32 packages)
 {
-    __u32 length = skb->len;
-    __u32 packages = skb->gso_segs;
-    if (packages < 1) {
-        packages = 1;
-    }
-
-    if (skb->vlan_present == 1) {
-        length += VLAN_HEADER_LENGTH;
-    }
+    packages = (packages < 1) ? 1 : packages;
+    __u32 header = 0;
     if (family == AF_INET) {
-        length += (IPV4_HEADER_LENGTH + TRANSFER_HEADER_LENGTH) * (packages - 1);
+        header = IPV4_HEADER_LENGTH + TRANSFER_HEADER_LENGTH;
     }
     if (family == AF_INET6) {
-        length += (IPV6_HEADER_LENGTH + TRANSFER_HEADER_LENGTH) * (packages - 1);
+        header = IPV6_HEADER_LENGTH + TRANSFER_HEADER_LENGTH;
+    }
+    return header * (packages - 1);
+}
+
+static inline __u32 get_data_len(__u32 family, struct __sk_buff *skb)
+{
+    __u32 length = skb->len + get_transport_len(family, skb->gso_segs);
+    if (skb->vlan_present == 1) {
+        length += VLAN_HEADER_LENGTH;
     }
     return length;
 }

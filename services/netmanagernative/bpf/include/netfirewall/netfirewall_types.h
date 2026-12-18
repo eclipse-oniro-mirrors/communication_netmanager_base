@@ -314,29 +314,42 @@ struct dns_query_pending {
  * translation units. int is used instead of bool to stay valid in both the
  * C (BPF) and C++ (user) compilations of this header. ===== */
 
+/* 1 when family is one of the two address families a DNS record can be
+ * keyed under. Split out of build_dns_query_record_key so every inline
+ * helper stays within the 10-line inline budget (G.FUD.06). */
+static inline int dns_flow_family_valid(const struct dns_flow_info *flow)
+{
+    return (flow->family == AF_INET) || (flow->family == AF_INET6);
+}
+
+/* Swap the source/destination addresses of the validated family into the
+ * query view (response dst = query src, response src = query dst). */
+static inline void swap_dns_flow_addrs(const struct dns_flow_info *flow, struct dns_query_record_key *key)
+{
+    if (flow->family == AF_INET) {
+        key->ipv4.saddr = flow->ipv4.daddr;
+        key->ipv4.daddr = flow->ipv4.saddr;
+    } else {
+        key->ipv6.saddr = flow->ipv6.daddr;
+        key->ipv6.daddr = flow->ipv6.saddr;
+    }
+}
+
 /* Reverse the response (server -> client) 5-tuple into the query
  * (client -> server) view used by the record key. 0 on success. */
 static inline int build_dns_query_record_key(const struct dns_flow_info *flow, struct dns_query_record_key *key)
 {
-    if (flow == 0 || key == 0) {
+    if (flow == 0 || key == 0 || dns_flow_family_valid(flow) == 0) {
         return -1;
     }
     key->txid = flow->txid;
     key->protocol = flow->protocol;
     key->family = flow->family;
     /* response dst port (client ephemeral) = query src port; response src
-     * port (53) = query dst port; same swap for the addresses. */
+     * port (53) = query dst port. */
     key->sport = flow->dport;
     key->dport = flow->sport;
-    if (flow->family == AF_INET) {
-        key->ipv4.saddr = flow->ipv4.daddr;
-        key->ipv4.daddr = flow->ipv4.saddr;
-    } else if (flow->family == AF_INET6) {
-        key->ipv6.saddr = flow->ipv6.daddr;
-        key->ipv6.daddr = flow->ipv6.saddr;
-    } else {
-        return -1;
-    }
+    swap_dns_flow_addrs(flow, key);
     return 0;
 }
 
