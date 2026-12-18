@@ -87,7 +87,13 @@ NetHttpProbe::~NetHttpProbe() {}
 
 void NetHttpProbe::SetXReqId(const std::string& xReqId, int8_t xReqIdLen)
 {
-    xReqId_ = xReqId;
+    /* Config values look like "X-Hwcloud-ReqId:"; the http client stores response
+     * header names lower-cased without the trailing colon. */
+    std::string normalized = CommonUtils::Trim(xReqId);
+    while (!normalized.empty() && normalized.back() == ':') {
+        normalized.pop_back();
+    }
+    xReqId_ = CommonUtils::ToLower(CommonUtils::Trim(normalized));
     xReqIdLen_ = xReqIdLen;
 }
 
@@ -437,7 +443,7 @@ int32_t NetHttpProbe::CheckSuccessRespCode(const NetHttp::HttpResponse &response
         return result;
     }
     std::string requestId;
-    auto iter = response.headers.find(CommonUtils::ToLower(xReqId_));
+    auto iter = response.headers.find(xReqId_);
     if (iter != response.headers.end()) {
         requestId = iter->second;
     }

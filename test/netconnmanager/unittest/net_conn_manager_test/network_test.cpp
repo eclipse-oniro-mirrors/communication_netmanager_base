@@ -2024,7 +2024,8 @@ HWTEST_F(NetworkTest, CheckSuccessRespCodeTest001, TestSize.Level1)
     ret = probe->CheckSuccessRespCode(response, respCode);
     EXPECT_EQ(ret, SUCCESS_CODE);
 
-    probe->SetXReqId("X-Hwcloud-ReqId", 11);
+    /* The config value carries a trailing colon: "XReqId:X-Hwcloud-ReqId:". */
+    probe->SetXReqId("X-Hwcloud-ReqId:", 11);
     ret = probe->CheckSuccessRespCode(response, respCode);
     EXPECT_EQ(ret, FAIL_CODE);
 
