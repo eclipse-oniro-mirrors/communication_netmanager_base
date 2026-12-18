@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include "ffrt.h"
@@ -25,6 +26,12 @@
 
 namespace OHOS {
 namespace NetManagerStandard {
+// Pure parser for /sys/class/net/<if>/type content. Returns true only for ARPHRD_ETHER (1).
+// A null content (an unreadable or unassigned sysfs value) and unparseable content both fall back
+// to true (attach): a read failure must not silently disable watermarking, and the bpf-side
+// version nibble check is the second line of defence.
+bool IsEthernetTypeContent(const char *content);
+
 class WatermarkManager {
 public:
     static WatermarkManager &GetInstance();
@@ -34,7 +41,7 @@ public:
     int32_t SetMark(int32_t mark);
 
 private:
-    WatermarkManager() = default;
+    WatermarkManager();
     ~WatermarkManager() = default;
     WatermarkManager(const WatermarkManager &) = delete;
     WatermarkManager &operator=(const WatermarkManager &) = delete;
@@ -43,8 +50,9 @@ private:
     int32_t UpdateMap(int32_t mark);
     int32_t AttachAllInterfaces();
     int32_t AttachInterface(const std::string &ifName);
-    void ListenLinkEvent(int32_t fd, int32_t wakeFd);
+    void ListenLinkEvent(int32_t fd, int32_t wakeFd, uint64_t generation);
     void ReleaseLinkResources(int32_t fd, int32_t wakeFd);
+    void ClosePinnedObjects();
     void DetachAllInterfaces();
 
     ffrt::mutex mutex_;
@@ -60,10 +68,18 @@ private:
     // listener exit notification: Stop() waits on it instead of polling a sleep budget
     ffrt::condition_variable listenerExitCv_;
     ffrt::mutex listenerExitMutex_;
-    bool listenerExited_ = true;
+    // Monotonic listener identity, incremented under mutex_ for every InitGeneration(). An fd is
+    // reused by the kernel and cannot identify a generation (ABA), a generation number never repeats.
+    uint64_t generation_ = 0;
+    // generation of the listener that has exited, 0 means no listener has exited yet. A late exit
+    // from an older generation writes its own number and can never satisfy Stop() of a newer one.
+    uint64_t listenerExitedGeneration_ = 0;
     int32_t mapFd_ = -1;
     int32_t progFd_ = -1;
     std::atomic<int32_t> linkFd_{-1};
+    // test seam for the sysfs interface-type read; production binds IsEthernetInterface in the ctor,
+    // tests may substitute a fake to drive the non-Ethernet skip branch of AttachAllInterfaces()
+    std::function<bool(const char *ifName)> interfaceTypeChecker_;
 };
 } // namespace NetManagerStandard
 } // namespace OHOS

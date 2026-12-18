@@ -61,6 +61,8 @@ constexpr uint32_t IPV4_ADDR_LEN = 8;
 constexpr uint32_t IPV6_HDR_LEN = 40;
 constexpr uint32_t IPV6_FIRST_WORD_LEN = 6;
 constexpr uint32_t IPV6_PREFIX_WITH_NEXT_HDR = 7;
+// IPv6 byte 0 carries version(4bit)=6 in the high nibble, the classifier rejects any other value
+constexpr uint8_t IPV6_VERSION_BYTE = 0x60;
 constexpr uint32_t EXT_HDR_UNIT = 8;
 constexpr uint32_t EXT_HDR_HEADER_LEN = 2;
 constexpr uint8_t EXT_HDR_LEN_ONE = 1;
@@ -111,18 +113,21 @@ constexpr __u32 MARK_OUT_OF_RANGE = 100;
 constexpr int32_t TCP_WORD_LOAD_STEP = 5;
 // WatermarkL4Offset reads the ether type first, then the IP header fields.
 constexpr int32_t IPV4_VERSION_LOAD_STEP = 2;
-constexpr int32_t IPV6_NEXT_HDR_LOAD_STEP = 2;
+constexpr int32_t IPV6_VERSION_LOAD_STEP = 2;
+constexpr int32_t IPV6_NEXT_HDR_LOAD_STEP = 3;
 // Number of bpf_skb_load_bytes calls each parse path performs: the ether type alone for a packet that
 // is neither IPv4 nor IPv6, the ether type plus the three IPv4 header fields, and the ether type plus
-// the IPv6 next header plus the first extension header field.
+// the IPv6 version, next header and first extension header field.
 constexpr int32_t ETH_TYPE_ONLY_LOAD_CALLS = 1;
 constexpr int32_t IPV4_L4_OFFSET_LOAD_CALLS = 4;
-constexpr int32_t IPV6_EXT_HDR_LOAD_CALLS = 3;
+constexpr int32_t IPV6_EXT_HDR_LOAD_CALLS = 4;
 // VLAN adds one inner ether type read on top of the ether type itself.
 constexpr int32_t VLAN_ETH_TYPE_LOAD_CALLS = 2;
-// watermark_l4_offset and watermark_egress return -1 / ACT_OK on failure;
-// use this constant to avoid the magic-number rule in test assertions.
+// watermark_l4_offset returns -1 on parse failure. watermark_egress returns TC_ACT_OK both when it
+// stamps a packet and when it skips one; use a constant instead of a magic number in assertions.
 constexpr int32_t K_PARSE_FAILED = -1;
+constexpr int32_t K_TC_ACT_OK = 0;
+constexpr int32_t K_TC_ACT_SHOT = 2;
 
 std::vector<uint8_t> g_packet;
 __u32 g_mark = MARK_DISABLED;
@@ -136,7 +141,11 @@ __u32 g_csumOffset = 0;
 long g_csumRet = 0;
 int32_t g_storeCalls = 0;
 __u32 g_storeOffset = 0;
+__u16 g_storeWord = 0;
 long g_storeRet = 0;
+// optional per-call results; an empty sequence falls back to g_storeRet
+std::vector<long> g_storeRetSeq;
+size_t g_storeRetIndex = 0;
 
 long MockLoadBytes(const void *skb, __u32 offset, void *to, __u32 len)
 {
@@ -177,16 +186,26 @@ long MockStoreBytes(struct __sk_buff *skb, __u32 offset, const void *from, __u32
     (void)flags;
     ++g_storeCalls;
     g_storeOffset = offset;
-    if (g_storeRet == 0) {
+    long ret = g_storeRet;
+    if (g_storeRetIndex < g_storeRetSeq.size()) {
+        ret = g_storeRetSeq[g_storeRetIndex];
+    }
+    ++g_storeRetIndex;
+    if (ret == 0) {
         // Mirror the kernel bpf_skb_store_bytes bounds check: an out-of-range offset must fail the
         // case instead of writing past the mock packet buffer.
         if (static_cast<size_t>(offset) + len > g_packet.size()) {
             return -1;
         }
+        // Only a write the mock actually accepted may update the observed word, otherwise a failed
+        // or out-of-range store would still look like it landed.
+        if (len == sizeof(g_storeWord)) {
+            g_storeWord = *static_cast<const __u16 *>(from);
+        }
         const uint8_t *src = static_cast<const uint8_t *>(from);
         std::copy_n(src, len, g_packet.begin() + offset);
     }
-    return g_storeRet;
+    return ret;
 }
 
 void Push16(std::vector<uint8_t> &pkt, uint16_t value)
@@ -225,9 +244,18 @@ void AppendIpv4Header(std::vector<uint8_t> &pkt, uint8_t ihl, uint8_t protocol, 
 
 void AppendIpv6Header(std::vector<uint8_t> &pkt, uint8_t nextHeader)
 {
-    pkt.insert(pkt.end(), IPV6_FIRST_WORD_LEN, 0);
+    const size_t headerStart = pkt.size();
+    constexpr uint32_t payloadLen = 0;
+    constexpr uint32_t firstWord =
+        (static_cast<uint32_t>(IPV6_VERSION_BYTE) << ((BYTES_PER_WORD - 1) * BYTE_BITS)) | payloadLen;
+    for (uint32_t i = 0; i < BYTES_PER_WORD; ++i) {
+        const uint32_t shift = (BYTES_PER_WORD - i - 1) * BYTE_BITS;
+        pkt.push_back(static_cast<uint8_t>((firstWord >> shift) & BYTE_MASK));
+    }
+    pkt.insert(pkt.end(), IPV6_FIRST_WORD_LEN - BYTES_PER_WORD, 0);
     pkt.push_back(nextHeader);
     pkt.insert(pkt.end(), IPV6_HDR_LEN - IPV6_PREFIX_WITH_NEXT_HDR, 0);
+    EXPECT_EQ(pkt.size(), headerStart + IPV6_HDR_LEN);
 }
 
 void AppendExtHeader(std::vector<uint8_t> &pkt, uint8_t nextHeader, uint8_t extLen)
@@ -272,7 +300,10 @@ protected:
         g_csumRet = 0;
         g_storeCalls = 0;
         g_storeOffset = 0;
+        g_storeWord = 0;
         g_storeRet = 0;
+        g_storeRetSeq.clear();
+        g_storeRetIndex = 0;
         WmTestSetSkbLoadBytes(MockLoadBytes);
         WmTestSetMapLookupElem(MockLookupElem);
         WmTestSetL4CsumReplace(MockCsumReplace);
@@ -444,6 +475,23 @@ HWTEST_F(WatermarkNetsysTest, Ipv6TcpTest001, TestSize.Level1)
     EXPECT_EQ(offset, ETH_HLEN + IPV6_HDR_LEN);
 }
 
+HWTEST_F(WatermarkNetsysTest, Ipv6BadVersionTest001, TestSize.Level1)
+{
+    AppendEthHeader(g_packet, ETH_TYPE_IPV6);
+    AppendIpv6Header(g_packet, IP_PROTO_TCP);
+    AppendTcpHeader(g_packet, TCP_RESERVED_BYTE);
+    constexpr uint8_t badVersions[] = {0x00, 0x40, 0x70};
+    for (uint8_t badVersion : badVersions) {
+        g_packet[ETH_HLEN] = badVersion;
+        g_loadCalls = 0;
+        __u32 offset = 0;
+        EXPECT_EQ(RunL4Offset(offset), K_PARSE_FAILED);
+        EXPECT_EQ(offset, 0u);
+        // the version is rejected before next_header is read, so only eth type + version are loaded
+        EXPECT_EQ(g_loadCalls, IPV6_VERSION_LOAD_STEP);
+    }
+}
+
 HWTEST_F(WatermarkNetsysTest, Ipv6HopoptsTest001, TestSize.Level1)
 {
     AppendEthHeader(g_packet, ETH_TYPE_IPV6);
@@ -507,6 +555,8 @@ HWTEST_F(WatermarkNetsysTest, Ipv6ExtLoadFailTest001, TestSize.Level1)
 {
     AppendEthHeader(g_packet, ETH_TYPE_IPV6);
     AppendIpv6Header(g_packet, IP_PROTO_HOPOPTS);
+    AppendExtHeader(g_packet, IP_PROTO_TCP, 0);
+    g_failLoadAt = IPV6_EXT_HDR_LOAD_CALLS;
     __u32 offset = 0;
     EXPECT_EQ(RunL4Offset(offset), K_PARSE_FAILED);
     EXPECT_EQ(offset, 0u);
@@ -527,7 +577,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkNullTest001, TestSize.Level1)
 {
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_markNull = true;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 0);
 }
@@ -536,7 +586,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkDisabledTest001, TestSize.Level1)
 {
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_mark = MARK_DISABLED;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     // Disabled mark bypasses the csum and store paths entirely.
     EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 0);
@@ -546,7 +596,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkOutOfRangeTest001, TestSize.Level1)
 {
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_mark = MARK_OUT_OF_RANGE;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 0);
 }
@@ -557,7 +607,7 @@ HWTEST_F(WatermarkNetsysTest, EgressNonTcpNoopTest001, TestSize.Level1)
     AppendIpv4Header(g_packet, IPV4_BASE_IHL, IP_PROTO_UDP, 0);
     AppendTcpHeader(g_packet, TCP_RESERVED_BYTE);
     g_mark = MARK_TEST;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     // Non-TCP packets must leave the csum and store paths untouched.
     EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 0);
@@ -568,7 +618,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkZeroClearReservedTest001, TestSize.Level
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE_MARK_7);
     g_mark = MARK_CLEAR;
     const __u32 l4 = ETH_HLEN + IPV4_HDR_MIN;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_packet[l4 + TCP_WORD_OFFSET], TCP_RESERVED_BYTE);
     EXPECT_EQ(g_csumCalls, 1);
     EXPECT_EQ(g_csumOffset, l4 + TCP_CSUM_OFFSET);
@@ -582,7 +632,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkZeroNoopTest001, TestSize.Level1)
 {
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_mark = MARK_CLEAR;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     // The old_word already has no watermark bits set, so no mutation path runs.
     EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 0);
@@ -593,7 +643,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkThreeWriteTest001, TestSize.Level1)
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_mark = MARK_TEST;
     const __u32 l4 = ETH_HLEN + IPV4_HDR_MIN;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_packet[l4 + TCP_WORD_OFFSET], TCP_RESERVED_BYTE_MARK_3);
     EXPECT_EQ(g_packet[l4 + TCP_WORD_OFFSET + 1], TCP_ACK_FLAG);
     EXPECT_EQ(g_csumFrom, TCP_WORD_PLAIN);
@@ -606,7 +656,7 @@ HWTEST_F(WatermarkNetsysTest, EgressOldWordLoadFailTest001, TestSize.Level1)
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_mark = MARK_TEST;
     g_failLoadAt = TCP_WORD_LOAD_STEP;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 0);
 }
@@ -616,19 +666,44 @@ HWTEST_F(WatermarkNetsysTest, EgressCsumFailTest001, TestSize.Level1)
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
     g_mark = MARK_TEST;
     g_csumRet = K_PARSE_FAILED;
-    EXPECT_EQ(RunEgress(), 0);
+    const __u32 l4 = ETH_HLEN + IPV4_HDR_MIN;
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_csumCalls, 1);
-    EXPECT_EQ(g_storeCalls, 0);
+    // store runs before the checksum now: one write of new_word, then one rollback of old_word
+    // when the checksum update fails, so the packet is left unchanged.
+    EXPECT_EQ(g_storeCalls, 2);
+    EXPECT_EQ(g_storeOffset, l4 + TCP_WORD_OFFSET);
+    EXPECT_EQ(g_storeWord, TCP_WORD_PLAIN);
+    EXPECT_EQ(g_packet[l4 + TCP_WORD_OFFSET], TCP_RESERVED_BYTE);
+    EXPECT_EQ(g_packet[l4 + TCP_WORD_OFFSET + 1], TCP_ACK_FLAG);
 }
 
 HWTEST_F(WatermarkNetsysTest, EgressStoreFailTest001, TestSize.Level1)
 {
     g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
+    const std::vector<uint8_t> originalPacket = g_packet;
     g_mark = MARK_TEST;
     g_storeRet = K_PARSE_FAILED;
-    EXPECT_EQ(RunEgress(), 0);
-    EXPECT_EQ(g_csumCalls, 1);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
+    // store runs first now; when it fails the checksum update is never reached, so neither the
+    // TCP word nor the checksum field is modified and the packet leaves consistent.
+    EXPECT_EQ(g_csumCalls, 0);
     EXPECT_EQ(g_storeCalls, 1);
+    EXPECT_EQ(g_packet, originalPacket);
+}
+
+HWTEST_F(WatermarkNetsysTest, EgressCsumRollbackFailTest001, TestSize.Level1)
+{
+    // The first store writes new_word, then the checksum update fails and the rollback store of
+    // old_word fails as well. Emitting the packet would leave the new reserved bits under the old
+    // checksum, so the program must drop it instead of returning TC_ACT_OK.
+    g_packet = MakeIpv4TcpPacket(TCP_RESERVED_BYTE);
+    g_mark = MARK_TEST;
+    g_csumRet = K_PARSE_FAILED;
+    g_storeRetSeq = {0, K_PARSE_FAILED};
+    EXPECT_EQ(RunEgress(), K_TC_ACT_SHOT);
+    EXPECT_EQ(g_csumCalls, 1);
+    EXPECT_EQ(g_storeCalls, 2);
 }
 
 HWTEST_F(WatermarkNetsysTest, EgressMarkSevenVlanTest001, TestSize.Level1)
@@ -639,7 +714,7 @@ HWTEST_F(WatermarkNetsysTest, EgressMarkSevenVlanTest001, TestSize.Level1)
     AppendTcpHeader(g_packet, TCP_RESERVED_BYTE);
     g_mark = MARK_VLAN;
     const __u32 l4 = ETH_HLEN + VLAN_TAG_LEN + IPV4_HDR_MIN;
-    EXPECT_EQ(RunEgress(), 0);
+    EXPECT_EQ(RunEgress(), K_TC_ACT_OK);
     EXPECT_EQ(g_packet[l4 + TCP_WORD_OFFSET], TCP_RESERVED_BYTE_MARK_7);
     EXPECT_EQ(g_csumTo, TCP_WORD_MARK_7);
 }
@@ -662,5 +737,7 @@ HWTEST_F(WatermarkNetsysTest, Ipv6NextHeaderLoadFailTest001, TestSize.Level1)
     g_failLoadAt = IPV6_NEXT_HDR_LOAD_STEP;
     __u32 offset = 0;
     EXPECT_EQ(RunL4Offset(offset), K_PARSE_FAILED);
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(g_loadCalls, IPV6_NEXT_HDR_LOAD_STEP);
 }
 } // namespace

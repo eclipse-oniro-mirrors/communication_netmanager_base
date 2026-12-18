@@ -59,6 +59,8 @@ constexpr uint32_t INIT_TEST_FLAG_SETSOCKOPT_FAIL = 1u << 6;
 constexpr uint32_t INIT_TEST_FLAG_BIND_FAIL = 1u << 7;
 // Replaces the netlink socket with a local datagram pair so the listener path needs no privilege.
 constexpr uint32_t INIT_TEST_FLAG_FAKE_SOCKET = 1u << 8;
+// Sentinel that can never be a real descriptor; using 0 here would alias the test process stdin.
+constexpr int32_t FAKE_LISTENER_FD = 0x7FFFFFF0;
 // Enumerates a fixed lo/wm0 pair instead of the host interfaces.
 constexpr uint32_t INIT_TEST_FLAG_FAKE_IFINDEX = 1u << 9;
 constexpr uint32_t INIT_TEST_FLAG_TC_ATTACH_FAIL = 1u << 10;
@@ -75,10 +77,12 @@ constexpr uint32_t INIT_TEST_FLAG_POLL_RETRY_SEQ = 1u << 11;
 constexpr uint32_t INIT_TEST_FLAG_RECV_EIO = 1u << 12;
 constexpr uint32_t INIT_TEST_FLAG_RECV_EBADF = 1u << 13;
 constexpr uint32_t INIT_TEST_FLAG_RECV_EINTR_ONCE = 1u << 14;
-// The dependency failure set of the case that only lets SO_RCVBUFFORCE fail: a fake link socket, no
-// wake event and a failing setsockopt.
+// recv() reports EOF (0) while errno still carries ENOBUFS from an earlier overflow.
+constexpr uint32_t INIT_TEST_FLAG_RECV_EOF = 1u << 19;
+// The dependency failure set of the case that only lets SO_RCVBUFFORCE fail: a fake link socket and
+// a failing setsockopt. The wake event remains available so Init() can start the listener.
 constexpr uint32_t INIT_TEST_FLAGS_SETSOCKOPT_FORCE_FAIL =
-    INIT_TEST_FLAG_FAKE_SOCKET | INIT_TEST_FLAG_NO_WAKE_EVENT | INIT_TEST_FLAG_SETSOCKOPT_FORCE_FAIL;
+    INIT_TEST_FLAG_FAKE_SOCKET | INIT_TEST_FLAG_SETSOCKOPT_FORCE_FAIL;
 std::atomic<uint32_t> g_initTestFlags{INIT_TEST_FLAG_REAL};
 // counts the pinned object opens so one mode can let the map succeed and the program fail
 std::atomic<int32_t> g_bpfObjGetCalls{0};
@@ -98,6 +102,10 @@ std::atomic<int32_t> g_recvErrorBudget{0};
 constexpr int32_t LINK_ERROR_RECV_TIMES = 2;
 // lets the listener thread reach poll() before the test changes the manager state
 constexpr int64_t LISTENER_STARTUP_WAIT_MS = 50;
+// Give Stop() time to enter its generation-bound wait, then observe that an older generation's
+// exit signal does not release it. Both stays well below WATERMARK_LISTENER_WAIT_MS (500ms).
+constexpr int64_t STOP_ENTER_WAIT_MS = 50;
+constexpr int64_t OLD_GENERATION_EXIT_OBSERVE_MS = 100;
 // poll() calls issued by the retry-sequence case before the fatal error
 std::atomic<int32_t> g_pollSeqCalls{0};
 // number of injected EINTR results left for the recv() wrapper
@@ -328,6 +336,12 @@ unsigned int WrapIfNametoindex(const char *ifName)
 ssize_t WrapRecv(int32_t fd, void *buf, size_t len, int32_t flags)
 {
     uint32_t testFlags = g_initTestFlags.load();
+    if ((testFlags & INIT_TEST_FLAG_RECV_EOF) != 0) {
+        // recv() returning 0 is EOF and does not update errno. Leave a stale ENOBUFS behind so a
+        // listener that reads errno before checking len == 0 would reconcile and keep polling.
+        errno = ENOBUFS;
+        return 0;
+    }
     if ((testFlags & INIT_TEST_FLAG_RECV_STOPPED) != 0) {
         // Stop() can flip stopped_ while recv() is failing: the listener must leave quietly
         OHOS::NetManagerStandard::WatermarkManager::GetInstance().stopped_ = true;
@@ -431,7 +445,11 @@ void ResetManagerState()
     watermark.ready_ = false;
     // the next generation restores lastMark_, so each case must start from the disabled default
     watermark.lastMark_ = NETWORK_WATER_MARK_DISABLED;
-    watermark.listenerExited_ = true;
+    watermark.listenerExitedGeneration_ = 0;
+    // generation_ is monotonic across the process; reset it so a case that raises it cannot leak
+    // its number into the next case.
+    watermark.generation_ = 0;
+    watermark.interfaceTypeChecker_ = [](const char *) { return true; };
     g_initTestFlags = INIT_TEST_FLAG_REAL;
     g_bpfObjGetCalls = 0;
     g_pollSeqCalls = 0;
@@ -477,7 +495,10 @@ void RunInitChild(int32_t mode)
     g_initTestFlags = mode;
     auto &watermark = WatermarkManager::GetInstance();
     int32_t result = watermark.Init();
-    EXPECT_EQ(result, 0);
+    EXPECT_NE(result, 0);
+    EXPECT_FALSE(watermark.ready_);
+    EXPECT_EQ(watermark.mapFd_, -1);
+    EXPECT_EQ(watermark.progFd_, -1);
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     EXPECT_EQ(watermark.linkFd_.load(), -1);
     EXPECT_EQ(watermark.wakeFd_.load(), -1);
@@ -520,7 +541,7 @@ void RunInitProgramPinFailureChild()
 // valid mark, including the disabled one.
 void RunSetMarkChild()
 {
-    g_initTestFlags = INIT_TEST_FLAG_NO_LINK_SOCKET;
+    g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET;
     auto &watermark = WatermarkManager::GetInstance();
     ASSERT_EQ(watermark.Init(), 0);
     EXPECT_TRUE(watermark.ready_);
@@ -535,7 +556,7 @@ void RunSetMarkChild()
 // publishes a fresh ready state without leftovers from the previous generation.
 void RunInitAfterStopChild()
 {
-    g_initTestFlags = INIT_TEST_FLAG_NO_LINK_SOCKET;
+    g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET;
     auto &watermark = WatermarkManager::GetInstance();
     ASSERT_EQ(watermark.Init(), 0);
     watermark.Stop();
@@ -666,7 +687,7 @@ HWTEST_F(WatermarkManagerInitTest, InitRestoresLastMarkTest001, TestSize.Level1)
     // netsysnative restart: a new generation must re-apply the mark the upper layer already set
     // instead of falling back to disabled, otherwise the watermark disappears without any error.
     ManagerStateGuard guard;
-    g_initTestFlags = INIT_TEST_FLAG_NO_LINK_SOCKET;
+    g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET;
     auto &watermark = WatermarkManager::GetInstance();
     ASSERT_EQ(watermark.Init(), 0);
     ASSERT_EQ(watermark.SetMark(5), 0);
@@ -689,18 +710,16 @@ HWTEST_F(WatermarkManagerInitTest, InitNoLinkSocketInProcessTest001, TestSize.Le
     ManagerStateGuard guard;
     g_initTestFlags = INIT_TEST_FLAG_NO_LINK_SOCKET;
     auto &watermark = WatermarkManager::GetInstance();
-    ASSERT_EQ(watermark.Init(), 0);
-    EXPECT_TRUE(watermark.ready_);
-    EXPECT_EQ(watermark.linkFd_.load(), -1);
-    EXPECT_EQ(watermark.wakeFd_.load(), -1);
-    EXPECT_EQ(watermark.listenerFd_.load(), -1);
-    EXPECT_EQ(watermark.SetMark(NETWORK_WATER_MARK_MIN), 0);
-    EXPECT_EQ(watermark.SetMark(NETWORK_WATER_MARK_MAX), 0);
-    EXPECT_EQ(watermark.SetMark(NETWORK_WATER_MARK_DISABLED), 0);
-    watermark.Stop();
+    EXPECT_NE(watermark.Init(), 0);
     EXPECT_FALSE(watermark.ready_);
     EXPECT_EQ(watermark.mapFd_, -1);
     EXPECT_EQ(watermark.progFd_, -1);
+    EXPECT_EQ(watermark.linkFd_.load(), -1);
+    EXPECT_EQ(watermark.wakeFd_.load(), -1);
+    EXPECT_EQ(watermark.listenerFd_.load(), -1);
+    EXPECT_NE(watermark.SetMark(NETWORK_WATER_MARK_MIN), 0);
+    watermark.Stop();
+    EXPECT_FALSE(watermark.ready_);
 }
 
 HWTEST_F(WatermarkManagerInitTest, InitNoWakeEventInProcessTest001, TestSize.Level1)
@@ -708,8 +727,8 @@ HWTEST_F(WatermarkManagerInitTest, InitNoWakeEventInProcessTest001, TestSize.Lev
     ManagerStateGuard guard;
     g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET | INIT_TEST_FLAG_NO_WAKE_EVENT;
     auto &watermark = WatermarkManager::GetInstance();
-    ASSERT_EQ(watermark.Init(), 0);
-    EXPECT_TRUE(watermark.ready_);
+    EXPECT_NE(watermark.Init(), 0);
+    EXPECT_FALSE(watermark.ready_);
     // the link socket must be dropped with the missing wake fd so no listener outlives Stop
     EXPECT_EQ(watermark.linkFd_.load(), -1);
     EXPECT_EQ(watermark.wakeFd_.load(), -1);
@@ -722,7 +741,7 @@ HWTEST_F(WatermarkManagerInitTest, InitSetSockOptFailureInProcessTest001, TestSi
 {
     ManagerStateGuard guard;
     // both rcvbuf attempts fail but the socket is still usable: CreateLinkSocket must keep going
-    g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET | INIT_TEST_FLAG_NO_WAKE_EVENT | INIT_TEST_FLAG_SETSOCKOPT_FAIL;
+    g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET | INIT_TEST_FLAG_SETSOCKOPT_FAIL;
     auto &watermark = WatermarkManager::GetInstance();
     ASSERT_EQ(watermark.Init(), 0);
     EXPECT_TRUE(watermark.ready_);
@@ -739,7 +758,7 @@ HWTEST_F(WatermarkManagerInitTest, InitSetSockOptForceFailureInProcessTest001, T
     auto &watermark = WatermarkManager::GetInstance();
     ASSERT_EQ(watermark.Init(), 0);
     EXPECT_TRUE(watermark.ready_);
-    EXPECT_EQ(watermark.linkFd_.load(), -1);
+    EXPECT_GE(watermark.linkFd_.load(), 0);
     watermark.Stop();
     EXPECT_FALSE(watermark.ready_);
 }
@@ -811,7 +830,7 @@ HWTEST_F(WatermarkManagerInitTest, ListenerRecvStoppedTest001, TestSize.Level1)
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
-    watermark.ListenLinkEvent(fds[0], wakeFd);
+    watermark.ListenLinkEvent(fds[0], wakeFd, watermark.generation_);
     EXPECT_TRUE(watermark.stopped_.load());
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     EXPECT_EQ(watermark.linkFd_.load(), -1);
@@ -824,9 +843,13 @@ HWTEST_F(WatermarkManagerInitTest, InitBindFailureInProcessTest001, TestSize.Lev
     ManagerStateGuard guard;
     g_initTestFlags = INIT_TEST_FLAG_FAKE_SOCKET | INIT_TEST_FLAG_BIND_FAIL;
     auto &watermark = WatermarkManager::GetInstance();
-    ASSERT_EQ(watermark.Init(), 0);
-    EXPECT_TRUE(watermark.ready_);
+    EXPECT_NE(watermark.Init(), 0);
+    EXPECT_FALSE(watermark.ready_);
+    EXPECT_EQ(watermark.mapFd_, -1);
+    EXPECT_EQ(watermark.progFd_, -1);
     EXPECT_EQ(watermark.linkFd_.load(), -1);
+    EXPECT_EQ(watermark.wakeFd_.load(), -1);
+    EXPECT_EQ(watermark.listenerFd_.load(), -1);
     watermark.Stop();
     EXPECT_FALSE(watermark.ready_);
 }
@@ -978,7 +1001,7 @@ HWTEST_F(WatermarkManagerInitTest, ListenerPollRetrySequenceTest001, TestSize.Le
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
-    watermark.ListenLinkEvent(fds[0], wakeFd);
+    watermark.ListenLinkEvent(fds[0], wakeFd, watermark.generation_);
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     EXPECT_EQ(watermark.linkFd_.load(), -1);
     EXPECT_EQ(watermark.wakeFd_.load(), -1);
@@ -1001,7 +1024,7 @@ HWTEST_F(WatermarkManagerInitTest, ListenerRecvErrorTest001, TestSize.Level1)
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
-    watermark.ListenLinkEvent(fds[0], wakeFd);
+    watermark.ListenLinkEvent(fds[0], wakeFd, watermark.generation_);
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     close(fds[1]);
 }
@@ -1022,9 +1045,112 @@ HWTEST_F(WatermarkManagerInitTest, ListenerRecvBadFdTest001, TestSize.Level1)
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
-    watermark.ListenLinkEvent(fds[0], wakeFd);
+    watermark.ListenLinkEvent(fds[0], wakeFd, watermark.generation_);
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     close(fds[1]);
+}
+
+HWTEST_F(WatermarkManagerInitTest, ListenerRecvEofWithStaleErrnoTest001, TestSize.Level1)
+{
+    // recv() returning 0 is EOF. errno may still hold ENOBUFS from an earlier overflow, so the
+    // listener must exit on len == 0 instead of treating it as another dropped-event burst.
+    ManagerStateGuard guard;
+    g_initTestFlags = INIT_TEST_FLAG_RECV_EOF;
+    int32_t fds[2] = {-1, -1};
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, fds), 0);
+    int32_t wakeFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    ASSERT_GE(wakeFd, 0);
+    const char payload = 'x';
+    ASSERT_EQ(write(fds[1], &payload, sizeof(payload)), static_cast<ssize_t>(sizeof(payload)));
+    auto &watermark = WatermarkManager::GetInstance();
+    watermark.stopped_ = false;
+    watermark.listenerFd_ = fds[0];
+    watermark.linkFd_ = fds[0];
+    watermark.wakeFd_ = wakeFd;
+    // A non-zero generation is what makes the assertion below meaningful: with 0 the monotonic
+    // write guard (0 > 0) would not fire and the case would pass even if the write were removed.
+    constexpr uint64_t EXIT_GENERATION = 5;
+    watermark.generation_ = EXIT_GENERATION;
+    watermark.ListenLinkEvent(fds[0], wakeFd, EXIT_GENERATION);
+    EXPECT_EQ(watermark.listenerFd_.load(), -1);
+    EXPECT_EQ(watermark.listenerExitedGeneration_, EXIT_GENERATION);
+    close(fds[1]);
+}
+
+HWTEST_F(WatermarkManagerInitTest, StopWaitsForOwnGenerationTest001, TestSize.Level1)
+{
+    // A delayed exit signal from generation N must not release a Stop() that waits for generation
+    // N + 1: only the matching generation may end the wait.
+    ManagerStateGuard guard;
+    auto &watermark = WatermarkManager::GetInstance();
+    constexpr uint64_t OLD_GENERATION = 1;
+    constexpr uint64_t OWN_GENERATION = 2;
+    watermark.generation_ = OWN_GENERATION;
+    // keep the "descriptor already released" fast path closed: use a value that can never collide
+    // with a real descriptor instead of 0, which is the test process stdin
+    watermark.listenerFd_ = FAKE_LISTENER_FD;
+    std::atomic<bool> stopped{false};
+    std::thread stopper([&watermark, &stopped]() {
+        watermark.Stop();
+        stopped = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(STOP_ENTER_WAIT_MS));
+    {
+        std::lock_guard<ffrt::mutex> lock(watermark.listenerExitMutex_);
+        watermark.listenerExitedGeneration_ = OLD_GENERATION;
+    }
+    watermark.listenerExitCv_.notify_all();
+    std::this_thread::sleep_for(std::chrono::milliseconds(OLD_GENERATION_EXIT_OBSERVE_MS));
+    EXPECT_FALSE(stopped.load());
+    {
+        std::lock_guard<ffrt::mutex> lock(watermark.listenerExitMutex_);
+        watermark.listenerExitedGeneration_ = OWN_GENERATION;
+    }
+    watermark.listenerExitCv_.notify_all();
+    stopper.join();
+    EXPECT_TRUE(stopped.load());
+}
+
+HWTEST_F(WatermarkManagerInitTest, ListenerExitGenerationNotOverwrittenTest001, TestSize.Level1)
+{
+    // A late exit of an older generation must not overwrite the number of a generation that exited
+    // before it: the record would otherwise move backwards, the predicate of the newer Stop() would
+    // never match again and that Stop() would wait out the full timeout although its listener is
+    // already gone.
+    ManagerStateGuard guard;
+    auto &watermark = WatermarkManager::GetInstance();
+    constexpr uint64_t NEW_GENERATION = 2;
+    constexpr uint64_t OLD_GENERATION = 1;
+    g_initTestFlags = INIT_TEST_FLAG_RECV_EOF;
+    const char payload = 'x';
+
+    // the newer generation exits first and records its number
+    int32_t newFds[2] = {-1, -1};
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, newFds), 0);
+    int32_t newWakeFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    ASSERT_GE(newWakeFd, 0);
+    ASSERT_EQ(write(newFds[1], &payload, sizeof(payload)), static_cast<ssize_t>(sizeof(payload)));
+    watermark.generation_ = NEW_GENERATION;
+    watermark.listenerFd_ = newFds[0];
+    watermark.linkFd_ = newFds[0];
+    watermark.wakeFd_ = newWakeFd;
+    watermark.ListenLinkEvent(newFds[0], newWakeFd, NEW_GENERATION);
+    ASSERT_EQ(watermark.listenerExitedGeneration_, NEW_GENERATION);
+
+    // the delayed exit of the older generation arrives afterwards and must keep the newer number,
+    // so the predicate of a Stop() waiting for NEW_GENERATION stays satisfied
+    int32_t oldFds[2] = {-1, -1};
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, oldFds), 0);
+    int32_t oldWakeFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    ASSERT_GE(oldWakeFd, 0);
+    ASSERT_EQ(write(oldFds[1], &payload, sizeof(payload)), static_cast<ssize_t>(sizeof(payload)));
+    watermark.listenerFd_ = oldFds[0];
+    watermark.linkFd_ = oldFds[0];
+    watermark.wakeFd_ = oldWakeFd;
+    watermark.ListenLinkEvent(oldFds[0], oldWakeFd, OLD_GENERATION);
+    EXPECT_EQ(watermark.listenerExitedGeneration_, NEW_GENERATION);
+    close(newFds[1]);
+    close(oldFds[1]);
 }
 
 HWTEST_F(WatermarkManagerInitTest, ListenerRecvInterruptedTest001, TestSize.Level1)
@@ -1047,7 +1173,9 @@ HWTEST_F(WatermarkManagerInitTest, ListenerRecvInterruptedTest001, TestSize.Leve
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
-    std::thread listener([&watermark, fd = fds[0], wakeFd]() { watermark.ListenLinkEvent(fd, wakeFd); });
+    std::thread listener([&watermark, fd = fds[0], wakeFd]() {
+        watermark.ListenLinkEvent(fd, wakeFd, watermark.generation_);
+    });
     std::this_thread::sleep_for(std::chrono::milliseconds(LISTENER_STARTUP_WAIT_MS));
     watermark.stopped_ = true;
     uint64_t token = 1;
@@ -1084,7 +1212,9 @@ HWTEST_F(WatermarkManagerInitTest, ListenerMultipleMessagesTest001, TestSize.Lev
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
-    std::thread listener([&watermark, fd = fds[0], wakeFd]() { watermark.ListenLinkEvent(fd, wakeFd); });
+    std::thread listener([&watermark, fd = fds[0], wakeFd]() {
+        watermark.ListenLinkEvent(fd, wakeFd, watermark.generation_);
+    });
     std::this_thread::sleep_for(std::chrono::milliseconds(LISTENER_STARTUP_WAIT_MS));
     watermark.stopped_ = true;
     uint64_t token = 1;
@@ -1134,7 +1264,7 @@ HWTEST_F(WatermarkLinkEventTest, LinkErrorDrainsRecvTest001, TestSize.Level1)
 
     std::atomic<bool> done{false};
     std::thread listener([&watermark, &done, fd = pipeFds[1], wake]() {
-        watermark.ListenLinkEvent(fd, wake);
+        watermark.ListenLinkEvent(fd, wake, watermark.generation_);
         done = true;
     });
     listener.join();
@@ -1146,6 +1276,34 @@ HWTEST_F(WatermarkLinkEventTest, LinkErrorDrainsRecvTest001, TestSize.Level1)
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     EXPECT_EQ(watermark.linkFd_.load(), -1);
     EXPECT_EQ(watermark.wakeFd_.load(), -1);
+}
+
+HWTEST_F(WatermarkManagerInitTest, IsEthernetTypeContentTest001, TestSize.Level1)
+{
+    EXPECT_TRUE(IsEthernetTypeContent("1\n"));
+    EXPECT_FALSE(IsEthernetTypeContent("65534\n"));
+    EXPECT_FALSE(IsEthernetTypeContent("512\n"));
+    EXPECT_TRUE(IsEthernetTypeContent("abc"));
+    EXPECT_TRUE(IsEthernetTypeContent(""));
+    EXPECT_TRUE(IsEthernetTypeContent(nullptr));
+}
+
+HWTEST_F(WatermarkManagerInitTest, AttachAllInterfacesSkipsNonEthernetTest001, TestSize.Level1)
+{
+    ManagerStateGuard guard;
+    g_initTestFlags = INIT_TEST_FLAG_FAKE_IFINDEX;
+    auto &watermark = WatermarkManager::GetInstance();
+    int32_t progFd = open("/dev/null", O_RDONLY);
+    ASSERT_GE(progFd, 0);
+    watermark.ready_ = true;
+    watermark.stopped_ = false;
+    watermark.progFd_ = progFd;
+    watermark.interfaceTypeChecker_ = [](const char *ifName) { return strcmp(ifName, "wm0") != 0; };
+    EXPECT_EQ(watermark.AttachAllInterfaces(), 0);
+
+    watermark.interfaceTypeChecker_ = [](const char *) { return true; };
+    EXPECT_EQ(watermark.AttachAllInterfaces(), 1);
+    watermark.DetachAllInterfaces();
 }
 } // namespace NetManagerStandard
 } // namespace OHOS

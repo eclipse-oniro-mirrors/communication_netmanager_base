@@ -1254,6 +1254,8 @@ static const uint32_t WATERMARK_IPV4_FRAG_OFFSET_POS = 6;
 static const uint32_t WATERMARK_IPV4_PROTOCOL_POS = 9;
 static const uint32_t WATERMARK_IPV6_HDR_LEN = 40;
 static const uint32_t WATERMARK_IPV6_NEXT_HDR_POS = 6;
+static const uint32_t WATERMARK_IPV6_VERSION = 6;
+static const uint32_t WATERMARK_IPV6_VERSION_SHIFT = 4;
 static const uint32_t WATERMARK_EXT_HDR_LEN_POS = 1;
 static const uint32_t WATERMARK_EXT_HDR_UNIT = 8;
 static const uint32_t WATERMARK_TCP_HDR_MIN = 20;
@@ -1268,6 +1270,11 @@ static const uint16_t WATERMARK_RESERVED_MASK = 0x000E;
 // byte7 keeps the offset low 8 bit in bit[15:8], so only these bits form the fragment offset
 static const uint16_t WATERMARK_IPV4_FRAG_OFFSET_MASK = 0xFF1F;
 static const int32_t WATERMARK_TC_ACT_OK = 0;
+// only used when even the rollback store fails: the packet would leave with new reserved bits but
+// the old checksum, so it is dropped here instead of being sent with an inconsistent header.
+// 2 is TC_ACT_SHOT of linux/pkt_cls.h, pinned locally because that header is not part of this
+// build; it is a kernel ABI value, not a value this file may change.
+static const int32_t WATERMARK_TC_ACT_SHOT = 2;
 static const int32_t WATERMARK_MAX_EXT_HDRS = 4;
 static const int32_t WATERMARK_MAX_VLAN_TAGS = 2;
 
@@ -1334,7 +1341,19 @@ static int watermark_ipv4_l4_offset(struct __sk_buff *skb, __u32 l3_offset, __u3
 
 static int watermark_ipv6_l4_offset(struct __sk_buff *skb, __u32 l3_offset, __u32 *l4_offset)
 {
+    __u8 version = 0;
     __u8 next_header = 0;
+    if (bpf_skb_load_bytes(skb, l3_offset, &version, sizeof(version)) < 0) {
+        return -1;
+    }
+    // the version nibble must be 6, otherwise this is not a real IPv6 header. This guards against
+    // L3 interfaces (tun/ppp/rmnet) that have no ethernet header: the ether type read at offset 12
+    // may coincidentally match 0x86DD from inside the payload, and without this check arbitrary
+    // bytes would be parsed as a TCP header and rewritten. Checked before reading next_header so an
+    // invalid packet is rejected with a single header load.
+    if ((version >> WATERMARK_IPV6_VERSION_SHIFT) != WATERMARK_IPV6_VERSION) {
+        return -1;
+    }
     if (bpf_skb_load_bytes(skb, l3_offset + WATERMARK_IPV6_NEXT_HDR_POS, &next_header, sizeof(next_header)) < 0) {
         return -1;
     }
@@ -1390,9 +1409,13 @@ static int watermark_l4_offset(struct __sk_buff *skb, __u32 *l4_offset)
 
 // The program is attached to the egress of every L2 interface. Two behaviours are intentional and
 // must be kept in mind:
-// 1. L3 (no ethernet header) interfaces such as tun/ppp/rmnet are not supported: the ether type read
-//    from offset 12 cannot match, so their traffic is passed through without any marking. For a VPN
-//    this is the desired result, the inner TCP header is encrypted before it leaves the device.
+// 1. L3 (no ethernet header) interfaces such as tun/ppp/rmnet are not supported: AttachAllInterfaces
+//    skips them by the ARPHRD_ETHER check on /sys/class/net/<if>/type (fail-open when the type is not
+//    readable), and the IPv4/IPv6 version nibble check is the second line of defence for any interface
+//    that is still attached: the ether type read at offset 12 lands inside the IP payload and may
+//    coincidentally match a valid ether type. Their traffic is passed through without any marking;
+//    for a VPN this is the desired result, the inner TCP header is encrypted before it leaves the
+//    device.
 // 2. tc egress also sees forwarded packets, so packets of devices behind a hotspot / tethering are
 //    stamped with this device's mark. The watermark protocol carries one mark per device, the
 //    forwarding case is out of the current scope and is documented as such.
@@ -1423,11 +1446,18 @@ int watermark_egress(struct __sk_buff *skb)
         return WATERMARK_TC_ACT_OK;
     }
 
-    // reserved bits are covered by the TCP checksum, keep it consistent
-    if (bpf_l4_csum_replace(skb, l4_offset + WATERMARK_TCP_CSUM_OFFSET, old_word, new_word, sizeof(new_word)) < 0) {
+    // write the reserved bits first, then update the checksum. If the checksum update fails, roll
+    // the header back so the packet never leaves with a checksum that does not match its content.
+    if (bpf_skb_store_bytes(skb, l4_offset + WATERMARK_TCP_WORD_OFFSET, &new_word, sizeof(new_word), 0) < 0) {
         return WATERMARK_TC_ACT_OK;
     }
-    if (bpf_skb_store_bytes(skb, l4_offset + WATERMARK_TCP_WORD_OFFSET, &new_word, sizeof(new_word), 0) < 0) {
+    // reserved bits are covered by the TCP checksum, keep it consistent
+    if (bpf_l4_csum_replace(skb, l4_offset + WATERMARK_TCP_CSUM_OFFSET, old_word, new_word, sizeof(new_word)) < 0) {
+        if (bpf_skb_store_bytes(skb, l4_offset + WATERMARK_TCP_WORD_OFFSET, &old_word, sizeof(old_word), 0) < 0) {
+            // the rollback failed as well: never emit a half modified header (new reserved bits
+            // with the old checksum), the receiver would drop it as corrupt anyway
+            return WATERMARK_TC_ACT_SHOT;
+        }
         return WATERMARK_TC_ACT_OK;
     }
     return WATERMARK_TC_ACT_OK;

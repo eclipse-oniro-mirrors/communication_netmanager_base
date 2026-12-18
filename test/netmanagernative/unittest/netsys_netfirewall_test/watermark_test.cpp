@@ -286,7 +286,9 @@ HWTEST_F(WatermarkManagerTest, ListenLinkEventTest001, TestSize.Level1)
     watermark.listenerFd_ = fds[0];
     watermark.linkFd_ = fds[0];
     watermark.wakeFd_ = wake;
-    std::thread listener([&watermark, fd = fds[0], wake]() { watermark.ListenLinkEvent(fd, wake); });
+    std::thread listener([&watermark, fd = fds[0], wake]() {
+        watermark.ListenLinkEvent(fd, wake, watermark.generation_);
+    });
     // give the listener time to consume the queued link event before it is asked to stop
     std::this_thread::sleep_for(std::chrono::milliseconds(LISTENER_STARTUP_WAIT_MS));
     watermark.stopped_ = true;
@@ -321,7 +323,7 @@ HWTEST_F(WatermarkManagerTest, ListenerGenerationOwnershipTest001, TestSize.Leve
 
     std::thread oldListener([&watermark, fd = oldFds[0], wakeFd = oldWake]() {
         errno = 0;
-        watermark.ListenLinkEvent(fd, wakeFd);
+        watermark.ListenLinkEvent(fd, wakeFd, watermark.generation_);
     });
     // the restarted manager publishes the new generation while the old listener may still run
     watermark.linkFd_ = newFds[0];
@@ -364,7 +366,9 @@ HWTEST_F(WatermarkManagerTest, StopWakesListenerTest001, TestSize.Level1)
     watermark.listenerFd_ = fds[0];
     watermark.wakeFd_ = wakeFd;
 
-    std::thread listener([&watermark, fd = fds[0], wakeFd]() { watermark.ListenLinkEvent(fd, wakeFd); });
+    std::thread listener([&watermark, fd = fds[0], wakeFd]() {
+        watermark.ListenLinkEvent(fd, wakeFd, watermark.generation_);
+    });
     std::this_thread::sleep_for(std::chrono::milliseconds(LISTENER_STARTUP_WAIT_MS));
     auto begin = std::chrono::steady_clock::now();
     watermark.Stop();
@@ -402,7 +406,7 @@ HWTEST_F(WatermarkManagerTest, StopBeforeListenerStartsTest001, TestSize.Level1)
 
     watermark.Stop();
     // the listener task only starts now, after Stop already exchanged wakeFd_ to -1
-    watermark.ListenLinkEvent(fds[0], wakeFd);
+    watermark.ListenLinkEvent(fds[0], wakeFd, watermark.generation_);
 
     EXPECT_EQ(watermark.listenerFd_.load(), -1);
     EXPECT_EQ(watermark.wakeFd_.load(), -1);
@@ -428,7 +432,7 @@ HWTEST_F(WatermarkManagerTest, DeadWakeFdTest001, TestSize.Level1)
 
     std::atomic<bool> done{false};
     std::thread listener([&watermark, &done, fd = fds[0], wakeFd]() {
-        watermark.ListenLinkEvent(fd, wakeFd);
+        watermark.ListenLinkEvent(fd, wakeFd, watermark.generation_);
         done = true;
     });
     auto begin = std::chrono::steady_clock::now();
@@ -467,7 +471,7 @@ HWTEST_F(WatermarkManagerTest, LinkFdInvalidTest001, TestSize.Level1)
 
     std::atomic<bool> done{false};
     std::thread listener([&watermark, &done, fd = linkFd, wakeFd]() {
-        watermark.ListenLinkEvent(fd, wakeFd);
+        watermark.ListenLinkEvent(fd, wakeFd, watermark.generation_);
         done = true;
     });
     auto begin = std::chrono::steady_clock::now();
@@ -510,7 +514,7 @@ HWTEST_F(WatermarkManagerTest, ListenerWithoutWakeFdTest001, TestSize.Level1)
 
     std::atomic<bool> done{false};
     std::thread listener([&watermark, &done, fd = fds[0]]() {
-        watermark.ListenLinkEvent(fd, -1);
+        watermark.ListenLinkEvent(fd, -1, watermark.generation_);
         done = true;
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(LISTENER_STARTUP_WAIT_MS));

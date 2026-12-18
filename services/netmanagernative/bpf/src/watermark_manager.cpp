@@ -18,7 +18,9 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -59,6 +61,9 @@ constexpr int32_t WATERMARK_WAIT_EXIT = -1;
 constexpr int32_t WATERMARK_WAIT_RETRY = -2;
 constexpr uint64_t WATERMARK_WAKE_TOKEN = 1;
 
+// ARPHRD_ETHER from <linux/if_arp.h>, kept as a constant so the parser has no magic number
+constexpr long SYSFS_ARPHRD_ETHER = 1;
+
 int32_t OpenPinnedObject(const char *path)
 {
     int32_t fd = bpf_obj_get(path);
@@ -68,6 +73,55 @@ int32_t OpenPinnedObject(const char *path)
     }
     return fd;
 }
+
+// Returns true only for Ethernet-like interfaces (ARPHRD_ETHER == 1). L3 interfaces such as
+// tun/ppp/rmnet carry no ethernet header, so the watermark classifier must not be attached to them:
+// the ether type read at offset 12 would land inside the IP payload and could be misparsed as a
+// TCP header. The bpf-side version nibble check is the second line of defence.
+bool IsEthernetInterface(const char *ifName)
+{
+    std::string path = std::string("/sys/class/net/") + ifName + "/type";
+    // O_CLOEXEC keeps the same no-leak contract as the other descriptors of this file
+    // (SOCK_CLOEXEC / EFD_CLOEXEC): without it a fork+exec in another thread could inherit the fd.
+    int32_t fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        // cannot determine the type, fall back to attaching; the bpf version check still guards
+        return true;
+    }
+    char buf[16] = {};
+    ssize_t n = 0;
+    // A signal may interrupt read(); retry instead of treating it as an unreadable type, otherwise
+    // a spurious EINTR would fall into the fail-open branch and attach to a non-Ethernet device.
+    do {
+        n = read(fd, buf, sizeof(buf) - 1);
+    } while (n < 0 && errno == EINTR);
+    close(fd);
+    if (n <= 0) {
+        return true;
+    }
+    return IsEthernetTypeContent(buf);
+}
+} // namespace
+
+bool IsEthernetTypeContent(const char *content)
+{
+    if (content == nullptr) {
+        return true;
+    }
+    char *end = nullptr;
+    long type = strtol(content, &end, 10);
+    if (end == content) {
+        // not a number: fail open and keep attaching, an unreadable type must not drop the feature
+        return true;
+    }
+    return type == SYSFS_ARPHRD_ETHER;
+}
+
+WatermarkManager::WatermarkManager() : interfaceTypeChecker_(IsEthernetInterface)
+{
+}
+
+namespace {
 
 // Split out from WatermarkManager::Init() so Init stays under 50 nb-nc lines. The helper lives in
 // the TU's anonymous namespace and is exercised transitively through InitStopRoundTripTest001 on
@@ -188,39 +242,60 @@ int32_t WatermarkManager::InitGeneration()
     progFd_ = progFd;
     if (UpdateMap(lastMark_.load()) != 0) {
         NETNATIVE_LOGE("watermark: update map failed");
-        close(mapFd_);
-        close(progFd_);
-        mapFd_ = -1;
-        progFd_ = -1;
+        ClosePinnedObjects();
         return -1;
     }
 
     linkFd_ = CreateLinkSocket();
     int32_t fd = linkFd_.load();
+    if (fd < 0) {
+        // creating the netlink socket failed: treat this as an Init failure so the caller does not
+        // mistake a half-initialized generation for a working one (ready_ must not be published).
+        NETNATIVE_LOGE("watermark: create link socket failed");
+        ClosePinnedObjects();
+        return -1;
+    }
     // publish this generation before re-arming stopped_: an older listener must not touch it
     listenerFd_ = fd;
     // the wake fd is passed by value, so Stop() clearing the member cannot close another generation
-    int32_t wakeFd = (fd >= 0) ? CreateWakeEvent() : -1;
-    if (fd >= 0 && wakeFd < 0) {
+    int32_t wakeFd = CreateWakeEvent();
+    if (wakeFd < 0) {
         // without a wake fd Stop() cannot interrupt poll(): drop the socket instead of leaking a listener
         NETNATIVE_LOGE("watermark: no wake event, listener not started");
         close(fd);
         linkFd_ = -1;
         listenerFd_ = -1;
-        fd = -1;
+        ClosePinnedObjects();
+        return -1;
     }
     wakeFd_ = wakeFd;
     stopped_ = false;
     ready_ = true;
+    // the listener is identified by a monotonic generation number, never by its fd: fds are
+    // recycled by the kernel and an fd based marker can be mistaken for a newer listener (ABA)
+    uint64_t generation = ++generation_;
     {
-        // no listener means nothing to wait for in Stop()
+        // reset the exit marker for this generation; 0 means the listener has not exited yet
         std::lock_guard<ffrt::mutex> exitLock(listenerExitMutex_);
-        listenerExited_ = (fd < 0);
+        listenerExitedGeneration_ = 0;
     }
-    if (fd >= 0) {
-        ffrt::submit([this, fd, wakeFd]() { ListenLinkEvent(fd, wakeFd); });
-    }
+    ffrt::submit([this, fd, wakeFd, generation]() { ListenLinkEvent(fd, wakeFd, generation); });
     return 0;
+}
+
+// Caller must hold mutex_: the fds are cleared under the same lock that publishes them in
+// InitGeneration(), so no other thread can observe or reuse a half cleared pair. close(-1) is
+// avoided explicitly because it would only surface as a meaningless EBADF.
+void WatermarkManager::ClosePinnedObjects()
+{
+    if (mapFd_ >= 0) {
+        close(mapFd_);
+        mapFd_ = -1;
+    }
+    if (progFd_ >= 0) {
+        close(progFd_);
+        progFd_ = -1;
+    }
 }
 
 int32_t WatermarkManager::Init()
@@ -245,13 +320,19 @@ int32_t WatermarkManager::Init()
 
 void WatermarkManager::Stop()
 {
+    // kept outside the shutdown block: the wait predicate below is bound to this generation
+    int32_t fd = -1;
+    uint64_t generation = 0;
+    bool hadListener = false;
     {
         // shutdown() is serialized with the listener's exit, so it can never hit a descriptor
         // the listener has already closed and the kernel has already reused
         std::lock_guard<ffrt::mutex> guard(mutex_);
         stopped_ = true;
+        generation = generation_;
         // take the fds out first so that the listener never touches a closed descriptor
-        int32_t fd = linkFd_.exchange(-1);
+        fd = linkFd_.exchange(-1);
+        hadListener = (fd >= 0 || listenerFd_.load() >= 0);
         int32_t wakeFd = wakeFd_.exchange(-1);
         if (fd >= 0) {
             // kept for socket types that support shutdown(); netlink returns EOPNOTSUPP here
@@ -266,12 +347,12 @@ void WatermarkManager::Stop()
     }
     // The listener reports its exit through a condition variable, so Stop() blocks until the
     // listener is really gone instead of burning a fixed sleep budget in the SA stop path. The
-    // listenerFd_ arm keeps the previous "wait while a listener is registered" semantics, the
-    // notification only makes the wait end as soon as the listener actually leaves.
+    // predicate is bound to this generation's number: a late exit from an older generation records
+    // its own number, which can never equal the generation we are waiting on here.
     {
         std::unique_lock<ffrt::mutex> exitLock(listenerExitMutex_);
         if (!listenerExitCv_.wait_for(exitLock, std::chrono::milliseconds(WATERMARK_LISTENER_WAIT_MS),
-            [this] { return listenerExited_ || listenerFd_.load() < 0; })) {
+            [this, generation, hadListener] { return !hadListener || listenerExitedGeneration_ == generation; })) {
             NETNATIVE_LOGW("watermark: listener not exited yet, fd left for listener to close");
         }
     }
@@ -280,14 +361,7 @@ void WatermarkManager::Stop()
         return;
     }
     DetachAllInterfaces();
-    if (mapFd_ >= 0) {
-        close(mapFd_);
-        mapFd_ = -1;
-    }
-    if (progFd_ >= 0) {
-        close(progFd_);
-        progFd_ = -1;
-    }
+    ClosePinnedObjects();
     ready_ = false;
 }
 
@@ -347,6 +421,11 @@ int32_t WatermarkManager::AttachAllInterfaces()
     int32_t attached = 0;
     for (struct if_nameindex *it = ifaces; it->if_index != 0 && it->if_name != nullptr; it++) {
         if (strcmp(it->if_name, "lo") == 0) {
+            continue;
+        }
+        // L3 interfaces (tun/ppp/rmnet) have no ethernet header, attaching would misparse payloads.
+        // An empty checker falls back to attaching, the bpf-side version check is the second defence.
+        if (interfaceTypeChecker_ && !interfaceTypeChecker_(it->if_name)) {
             continue;
         }
         if (AttachInterface(it->if_name) == 0) {
@@ -411,7 +490,7 @@ void WatermarkManager::DetachAllInterfaces()
     if_freenameindex(ifaces);
 }
 
-void WatermarkManager::ListenLinkEvent(int32_t fd, int32_t wakeFd)
+void WatermarkManager::ListenLinkEvent(int32_t fd, int32_t wakeFd, uint64_t generation)
 {
     char buf[WATERMARK_LINK_BUF_SIZE] = {};
     while (!stopped_ && listenerFd_.load() == fd) {
@@ -427,7 +506,12 @@ void WatermarkManager::ListenLinkEvent(int32_t fd, int32_t wakeFd)
             NETNATIVE_LOGW("watermark: netlink queued an error, draining it");
         }
         ssize_t len = recv(fd, buf, sizeof(buf), 0);
-        if (len <= 0) {
+        if (len == 0) {
+            // recv() returning 0 means EOF (peer closed); it does not set errno, so reading errno
+            // here would act on a stale value left over from a previous call. Exit the listener.
+            break;
+        }
+        if (len < 0) {
             if (stopped_ || errno == EBADF) {
                 break;
             }
@@ -458,7 +542,13 @@ void WatermarkManager::ListenLinkEvent(int32_t fd, int32_t wakeFd)
     // the descriptors are released instead of polling listenerFd_
     {
         std::lock_guard<ffrt::mutex> exitLock(listenerExitMutex_);
-        listenerExited_ = true;
+        // record the generation, not the fd: a recycled fd could alias a newer listener, while this
+        // number is unique per InitGeneration() and can only ever match its own Stop(). The number
+        // must never move backwards: a late exit of an older generation would otherwise overwrite
+        // the fresh one and let Stop() of that generation wait out the full timeout.
+        if (generation > listenerExitedGeneration_) {
+            listenerExitedGeneration_ = generation;
+        }
     }
     listenerExitCv_.notify_all();
 }
