@@ -27,6 +27,7 @@
 #include <unistd.h>
 #include <utility>
 #include <regex>
+#include <regex.h>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -171,20 +172,52 @@ void CloseFileOnCleanUp(FILE *file)
     }
 }
 
-void SyncParentDirOfRegexCopyFile(const std::string &filePath)
+bool IsDirInAllowedDirs(const std::string &canonicalDir, const std::vector<std::string> &allowedDirs)
+{
+    for (const auto &dir : allowedDirs) {
+        std::string allowedDir = dir;
+        while (!allowedDir.empty() && allowedDir.back() == '/') {
+            allowedDir.pop_back();
+        }
+        if (canonicalDir.size() < allowedDir.size() ||
+            canonicalDir.compare(0, allowedDir.size(), allowedDir) != 0) {
+            continue;
+        }
+        if (canonicalDir.size() == allowedDir.size() || canonicalDir[allowedDir.size()] == '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SyncParentDirOfRegexCopyFile(const std::string &filePath, const std::vector<std::string> &allowedDirs)
 {
     size_t lastSlash = filePath.find_last_of('/');
     std::string dirPath = (lastSlash == std::string::npos) ? "." : filePath.substr(0, lastSlash);
-    int dirFd = open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    char canonicalDir[PATH_MAX] = {0};
+    if (realpath(dirPath.c_str(), canonicalDir) == nullptr) {
+        NETMGR_LOG_E("canonicalize copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d",
+                     dirPath.c_str(), errno);
+        return false;
+    }
+    std::string canonicalDirStr(canonicalDir);
+    if (!IsDirInAllowedDirs(canonicalDirStr, allowedDirs)) {
+        NETMGR_LOG_E("copy file parent dir is not in expected directories, dir:%{private}s", dirPath.c_str());
+        return false;
+    }
+    int dirFd = open(canonicalDirStr.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (dirFd < 0) {
         NETMGR_LOG_E("open copy file parent dir for fsync failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(),
                      errno);
-        return;
+        return false;
     }
+    bool syncOk = true;
     if (fsync(dirFd) != 0) {
         NETMGR_LOG_E("fsync copy file parent dir failure, dir:%{private}s, errno:%{public}d", dirPath.c_str(), errno);
+        syncOk = false;
     }
     CloseFdOnCleanUp(dirFd);
+    return syncOk;
 }
 } // namespace
 
@@ -4319,14 +4352,8 @@ int32_t NetConnService::RegisterNetFactoryResetCallback(const sptr<INetFactoryRe
 
 void NetConnService::OnNetSysRestart()
 {
-    if (netConnEventHandler_) {
-        netConnEventHandler_->PostSyncTask([this]() {
-            NETMGR_LOG_I("OnNetSysRestart");
-            this->RecoverNetSys();
-            this->privateDnsLoadRetryCount_.store(0);
-            this->LoadPrivateDnsConfig();
-        });
-    }
+    return std::any_of(regexList.begin(), regexList.end(),
+                       [&hostName](const std::regex &regex) -> bool { return std::regex_match(hostName, regex); });
 }
 
 bool NetConnService::IsInPreferredList(const std::string &hostName, const std::vector<std::regex> &regexList)
@@ -4361,15 +4388,22 @@ std::vector<std::regex> NetConnService::CompilePreferredRegexList(const std::vec
     std::vector<std::regex> compiled;
     compiled.reserve(patterns.size());
     for (const auto &pattern : patterns) {
+        if (pattern.find('\0') != std::string::npos) {
+            NETMGR_LOG_W("discard invalid prefer cellular url regex, length:%{public}zu", pattern.size());
+            continue;
+        }
         if (pattern.size() > PREFER_CELLULAR_REGEX_PATTERN_MAX_LEN) {
             NETMGR_LOG_W("discard oversized prefer cellular url regex, length:%{public}zu", pattern.size());
             continue;
         }
-        try {
-            compiled.emplace_back(pattern);
-        } catch (const std::regex_error &e) {
-            NETMGR_LOG_W("discard invalid prefer cellular url regex, pattern:%{public}s", pattern.c_str());
+        regex_t posixRegex = {};
+        if (regcomp(&posixRegex, pattern.c_str(), REG_EXTENDED | REG_NOSUB) != 0) {
+            NETMGR_LOG_W("discard invalid prefer cellular url regex, length:%{public}zu", pattern.size());
+            continue;
         }
+        regfree(&posixRegex);
+        compiled.emplace_back(pattern, std::regex_constants::extended);
+
     }
     return compiled;
 }
@@ -4520,6 +4554,10 @@ bool NetConnService::CopyCloudPushRegexFile()
         return false;
     }
     SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_);
+    if (!SyncParentDirOfRegexCopyFile(cloudPushRegexCopyPath_, preferredRegexAllowedDirs_)) {
+        NETMGR_LOG_W("sync cloud push prefer cellular url copy file parent dir failed");
+        return false;
+    }
     NETMGR_LOG_I("cloud push prefer cellular url copy file replaced successfully");
     return true;
 }
