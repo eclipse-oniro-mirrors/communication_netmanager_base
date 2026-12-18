@@ -46,11 +46,8 @@ ohos_fuzztest("NetSysNetFirewallFuzzTest") {
     "-O0",
     "-Wno-unused-variable",
     "-fno-omit-frame-pointer",
-    "-flto",
     "-fvisibility=hidden",
   ]
-
-  ldflags = [ "-flto" ]
 
   sources = [
     "$NETMANAGER_BASE_ROOT/test/commonduplicatedcode/common_mock_netmanager_permission.cpp",
