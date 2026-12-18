@@ -4403,7 +4403,6 @@ std::vector<std::regex> NetConnService::CompilePreferredRegexList(const std::vec
         }
         regfree(&posixRegex);
         compiled.emplace_back(pattern, std::regex_constants::extended);
-
     }
     return compiled;
 }
