@@ -203,7 +203,7 @@ static int32_t NetSysGetResolvConfInternal(int sockFd, uint16_t netId, struct Re
     // LCOV_EXCL_STOP
 
     if (config->error < 0) {
-        HILOG_ERROR(LOG_CORE, "get Config error: %{public}d", config->error);
+        HILOG_DEBUG(LOG_CORE, "get Config error: %{public}d", config->error);
         return CloseSocketReturn(sockFd, config->error);
     }
 
@@ -233,7 +233,7 @@ static int32_t NetSysGetResolvConfInternalExt(int sockFd, uint16_t netId, struct
     // LCOV_EXCL_STOP
 
     if (config->error < 0) {
-        HILOG_ERROR(LOG_CORE, "get Config error: %{public}d", config->error);
+        HILOG_DEBUG(LOG_CORE, "get Config error: %{public}d", config->error);
         return CloseSocketReturn(sockFd, config->error);
     }
 
