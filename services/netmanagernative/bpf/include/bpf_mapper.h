@@ -235,7 +235,7 @@ public:
     ~BpfMapper<Key, Value>()
     {
         if (mapFd_ != NETMANAGER_ERROR) {
-            close(mapFd_);
+            NETMANAGER_FDSAN_CLOSE(mapFd_, NETMANAGER_FDSAN_TAG);
             mapFd_ = NETMANAGER_ERROR;
         }
     }
@@ -244,6 +244,7 @@ public:
         mapFd_ = NETMANAGER_ERROR;
         int32_t mapFd = BpfMapperImplement<Key, Value>::GetMap(pathName, flags);
         if (mapFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(mapFd, NETMANAGER_FDSAN_TAG);
             mapFd_ = mapFd;
         }
     }
@@ -260,7 +261,7 @@ public:
     {
         if (this != &other) {
             if (mapFd_ != NETMANAGER_ERROR) {
-                close(mapFd_);
+                NETMANAGER_FDSAN_CLOSE(mapFd_, NETMANAGER_FDSAN_TAG);
             }
             mapFd_ = other.mapFd_;
             other.mapFd_ = NETMANAGER_ERROR;

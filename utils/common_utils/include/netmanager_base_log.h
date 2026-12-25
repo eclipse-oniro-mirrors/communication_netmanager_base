@@ -31,6 +31,20 @@ extern "C" {
 #undef LOG_DOMAIN
 #define LOG_DOMAIN 0xD0015B0
 
+// fdsan is only available on OHOS targets; host/cross-platform builds fall back to close().
+#if defined(_WIN32) || defined(__APPLE__) || defined(LINUX_PLATFORM) || defined(CROSS_PLATFORM)
+#define NETMANAGER_FDSAN_TAG 0ULL
+#define NETMANAGER_FDSAN_EXCHANGE(fd, tag) ((void)0)
+#define NETMANAGER_FDSAN_CLOSE(fd, tag) close(fd)
+#define NETMANAGER_FDSAN_GET_OWNER_TAG(fd) 0ULL
+#else
+// fdsan owner tag: use hilog domain as the business tag
+#define NETMANAGER_FDSAN_TAG fdsan_create_owner_tag(FDSAN_OWNER_TYPE_DEFAULT, LOG_DOMAIN)
+#define NETMANAGER_FDSAN_EXCHANGE(fd, tag) fdsan_exchange_owner_tag((fd), 0, (tag))
+#define NETMANAGER_FDSAN_CLOSE(fd, tag) fdsan_close_with_tag((fd), (tag))
+#define NETMANAGER_FDSAN_GET_OWNER_TAG(fd) fdsan_get_owner_tag((fd))
+#endif
+
 // 日志宏主体,不额外输出源代码位置和函数名
 #define NETMANAGER_LOG(Level, fmt, ...)                                                  \
     (void)HILOG_IMPL(LOG_CORE, LOG_##Level, LOG_DOMAIN, LOG_TAG, fmt, ##__VA_ARGS__)

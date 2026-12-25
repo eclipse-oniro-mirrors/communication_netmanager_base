@@ -251,12 +251,13 @@ static long GetInterfaceTrafficByType(const std::string &path, const std::string
     if (fd == -1) {
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
     char buf[100] = {0};
     if (read(fd, buf, sizeof(buf)) == -1) {
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
-    close(fd);
+    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     long infBytes = atol(buf);
     return infBytes;
 }
@@ -319,39 +320,39 @@ static long GetUidTrafficFromBpf(int uid, int cgroupType)
 {
     int sock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sock < 0) {
-        close(sock);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sock, NETMANAGER_FDSAN_TAG);
     sockaddr_un sockAddrInfo;
     sockAddrInfo.sun_family = AF_UNIX;
     if (strcpy_s(sockAddrInfo.sun_path, sizeof(sockAddrInfo.sun_path), UID_TRAFFIC_BPF_PATH.c_str()) != 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     if (connect(sock, reinterpret_cast<sockaddr *>(&sockAddrInfo), sizeof(sockAddrInfo)) != 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     char buf[128];
     bzero(buf, sizeof(buf));
     std::string query = std::to_string(uid) + "," + std::to_string(cgroupType);
     if (strcpy_s(buf, sizeof(buf), query.c_str()) != 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     ssize_t writeRet = write(sock, buf, strlen(buf));
     if (writeRet < 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     bzero(buf, sizeof(buf));
     ssize_t readRet = read(sock, buf, sizeof(buf) - 1);
     if (readRet < 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     buf[readRet] = '\0';
-    close(sock);
+    NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
     return atol(buf);
 }
 
@@ -532,12 +533,13 @@ int32_t MockNetsysNativeClient::AddRoute(const std::string &ip, const std::strin
         NETMGR_LOG_E("create socket fd[%{public}d]", fd);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
     if (ioctl(fd, SIOCADDRT, &rt) < 0) {
         NETMGR_LOG_E("ioctl error");
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
-    close(fd);
+    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     return 0;
 }
 

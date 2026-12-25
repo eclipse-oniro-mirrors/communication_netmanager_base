@@ -33,6 +33,7 @@
 
 #include "fwmark.h"
 #include "netmanager_base_common_utils.h"
+#include "netmanager_base_log.h"
 #include "netnative_log_wrapper.h"
 #include "securec.h"
 namespace OHOS {
@@ -214,6 +215,10 @@ HWTEST_F(NetlinkSocketDiagTest, CloseNetlinkSocket001, TestSize.Level1)
     NetLinkSocketDiag netLinkSocketDiag;
     netLinkSocketDiag.dumpSock_ = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_INET_DIAG);
     netLinkSocketDiag.destroySock_ = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_INET_DIAG);
+    ASSERT_GE(netLinkSocketDiag.dumpSock_, 0);
+    ASSERT_GE(netLinkSocketDiag.destroySock_, 0);
+    NETMANAGER_FDSAN_EXCHANGE(netLinkSocketDiag.dumpSock_, NETMANAGER_FDSAN_TAG);
+    NETMANAGER_FDSAN_EXCHANGE(netLinkSocketDiag.destroySock_, NETMANAGER_FDSAN_TAG);
     netLinkSocketDiag.CloseNetlinkSocket();
     EXPECT_EQ(netLinkSocketDiag.dumpSock_, -1);
     EXPECT_EQ(netLinkSocketDiag.destroySock_, -1);

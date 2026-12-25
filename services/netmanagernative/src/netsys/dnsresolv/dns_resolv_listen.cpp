@@ -77,7 +77,7 @@ public:
     ~DnsResolvListenInternal()
     {
         if (serverSockFd_ > 0) {
-            close(serverSockFd_);
+            NETMANAGER_FDSAN_CLOSE(serverSockFd_, NETMANAGER_FDSAN_TAG);
         }
     }
 
@@ -446,17 +446,18 @@ void DnsResolvListenInternal::StartListen()
         NETNATIVE_LOGE("create socket failed %{public}d", errno);
         return;
     }
+    NETMANAGER_FDSAN_EXCHANGE(serverSockFd_, NETMANAGER_FDSAN_TAG);
 
     // listen
     if (listen(serverSockFd_, MAX_LISTEN_NUM) < 0) {
         NETNATIVE_LOGE("listen errno %{public}d", errno);
-        close(serverSockFd_);
+        NETMANAGER_FDSAN_CLOSE(serverSockFd_, NETMANAGER_FDSAN_TAG);
         serverSockFd_ = -1;
         return;
     }
 
     if (!MakeNonBlock(serverSockFd_)) {
-        close(serverSockFd_);
+        NETMANAGER_FDSAN_CLOSE(serverSockFd_, NETMANAGER_FDSAN_TAG);
         serverSockFd_ = -1;
         return;
     }

@@ -59,6 +59,7 @@ int32_t FwmarkClient::Send(FwmarkCommand *data, int32_t fd)
     if (socketFd == -1) {
         return HandleError(-1, ERROR_CODE_SOCKETFD_INVALID, socketFd);
     }
+    NETMANAGER_FDSAN_EXCHANGE(socketFd, NETMANAGER_FDSAN_TAG);
     if (connect(socketFd, reinterpret_cast<const sockaddr *>(&FWMARK_SERVER_PATH), sizeof(FWMARK_SERVER_PATH)) == -1) {
         return HandleError(-1, ERROR_CODE_CONNECT_FAILED, socketFd);
     }
@@ -96,12 +97,12 @@ int32_t FwmarkClient::Send(FwmarkCommand *data, int32_t fd)
     }
     if (error < 0) {
         NETNATIVE_LOGE("fwmarkd rejected the request, error: %{public}d", error);
-        close(socketFd);
+        NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
     // LCOV_EXCL_STOP
 
-    close(socketFd);
+    NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
     return NETMANAGER_SUCCESS;
 }
 
@@ -124,7 +125,7 @@ int32_t FwmarkClient::HandleError(int32_t ret, int32_t errorCode, int32_t sock)
             break;
     }
     if (sock > 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
     }
     return NETMANAGER_ERROR;
 }

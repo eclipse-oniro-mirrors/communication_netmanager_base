@@ -69,10 +69,13 @@ private:
     int32_t GetMultiVpnFd(const std::string &ifName, int32_t &multiVpnFd);
     void PushPendingIfNameLocked(const std::string &ifName);
     std::string ReceiveClientRequest(int32_t clientFd);
+    void HandleMultiVpnClientRequest(int32_t clientFd);
     int32_t DestroyMultiVpnFd(const std::string &ifName);
     int32_t CreateMultiTunInterface(const std::string &ifName);
     int32_t SetVpnAddressIPv6(const std::string &ifName, const std::string &vpnAddr, int32_t prefix);
     int32_t SetVpnAddressIPv4(const std::string &ifName, const std::string &vpnAddr, int32_t prefix);
+    int32_t ConfigureVpnIpv4Address(const std::string &ifName, std::atomic_int &sock, ifreq &ifr,
+                                    const std::string &vpnAddr, int32_t prefix);
     void StartMultiVpnSocketListen();
     void StartMultiVpnInterfaceFdListen();
     void ResetMultiVpnFdListenLocked();

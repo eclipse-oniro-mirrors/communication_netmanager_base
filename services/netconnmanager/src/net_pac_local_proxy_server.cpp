@@ -135,17 +135,18 @@ bool ProxyServer::Start()
         NETMGR_LOG_E("create socket fail");
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(serverSocket_, NETMANAGER_FDSAN_TAG);
     int opt = 1;
     if (setsockopt(serverSocket_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
         NETMGR_LOG_E("set socket SO_REUSEADDR fail");
-        close(serverSocket_);
+        NETMANAGER_FDSAN_CLOSE(serverSocket_, NETMANAGER_FDSAN_TAG);
         serverSocket_ = -1;
         return false;
     }
     int flags = fcntl(serverSocket_, F_GETFL, 0);
     if (flags < 0 || fcntl(serverSocket_, F_SETFL, static_cast<unsigned short>(flags) | O_NONBLOCK) < 0) {
         NETMGR_LOG_E("set socket O_NONBLOCK fail");
-        close(serverSocket_);
+        NETMANAGER_FDSAN_CLOSE(serverSocket_, NETMANAGER_FDSAN_TAG);
         serverSocket_ = -1;
         return false;
     }
@@ -154,12 +155,12 @@ bool ProxyServer::Start()
     inet_pton(AF_INET, DEFAULT_URL, &(serverAddr.sin_addr));
     serverAddr.sin_port = htons(port_);
     if (bind(serverSocket_, (struct sockaddr *)&serverAddr, sizeof(serverAddr)) < 0) {
-        close(serverSocket_);
+        NETMANAGER_FDSAN_CLOSE(serverSocket_, NETMANAGER_FDSAN_TAG);
         serverSocket_ = -1;
         return false;
     }
     if (listen(serverSocket_, BACKLOG) < 0) {
-        close(serverSocket_);
+        NETMANAGER_FDSAN_CLOSE(serverSocket_, NETMANAGER_FDSAN_TAG);
         serverSocket_ = -1;
         return false;
     }
@@ -190,12 +191,12 @@ void ProxyServer::Stop()
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         while (!taskQueue_.empty()) {
-            close(taskQueue_.front().clientSocket_);
+            NETMANAGER_FDSAN_CLOSE(taskQueue_.front().clientSocket_, NETMANAGER_FDSAN_TAG);
             taskQueue_.pop();
         }
     }
     if (serverSocket_ >= 0) {
-        close(serverSocket_);
+        NETMANAGER_FDSAN_CLOSE(serverSocket_, NETMANAGER_FDSAN_TAG);
         serverSocket_ = -1;
     }
 }
@@ -364,20 +365,21 @@ int ProxyServer::ConnectToServer(const std::string &host, int port)
         if (serverSocket < 0) {
             continue;
         }
+        NETMANAGER_FDSAN_EXCHANGE(serverSocket, NETMANAGER_FDSAN_TAG);
         struct timeval timeout;
         timeout.tv_sec = TIME_OUT_S;
         timeout.tv_usec = 0;
         if (setsockopt(serverSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
             setsockopt(serverSocket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
             NETMGR_LOG_E("set socket timeout fail: %s", strerror(errno));
-            close(serverSocket);
+            NETMANAGER_FDSAN_CLOSE(serverSocket, NETMANAGER_FDSAN_TAG);
             serverSocket = -1;
             continue;
         }
         if (connect(serverSocket, rp->ai_addr, rp->ai_addrlen) == 0) {
             break;
         }
-        close(serverSocket);
+        NETMANAGER_FDSAN_CLOSE(serverSocket, NETMANAGER_FDSAN_TAG);
         serverSocket = -1;
     }
     freeaddrinfo(result);
@@ -397,7 +399,7 @@ int ProxyServer::ConnectViaUpstreamProxy(const std::string &targetHost, int targ
         return -1;
     }
     if (SendAll(proxySocket, originalRequest.c_str(), originalRequest.length(), 0) < 0) {
-        close(proxySocket);
+        NETMANAGER_FDSAN_CLOSE(proxySocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     return proxySocket;
@@ -417,12 +419,12 @@ int ProxyServer::ConnectViaUpstreamProxyHttps(const std::string &targetHost, int
     std::string requestStr = connectRequest.str();
     if (SendAll(proxySocket, requestStr.c_str(), requestStr.length(), 0) < 0) {
         NETMGR_LOG_E("send CONNECT to upstream proxy fail ");
-        close(proxySocket);
+        NETMANAGER_FDSAN_CLOSE(proxySocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     std::string response = ReceiveResponseHeader(proxySocket);
     if (response.empty() || response.find(HTTP_1_1_200) == std::string::npos) {
-        close(proxySocket);
+        NETMANAGER_FDSAN_CLOSE(proxySocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     return proxySocket;
@@ -591,7 +593,7 @@ int ProxyServer::HandleDirectConnection(const std::string &targetHost, int targe
     int serverSocket = ConnectToServer(targetHost, targetPort);
     if (serverSocket >= 0 && !isHttps && !requestHeader.empty()) {
         if (SendAll(serverSocket, requestHeader.c_str(), requestHeader.length(), 0) < 0) {
-            close(serverSocket);
+            NETMANAGER_FDSAN_CLOSE(serverSocket, NETMANAGER_FDSAN_TAG);
             serverSocket = -1;
         }
     }
@@ -649,11 +651,11 @@ void ProxyServer::HandleConnectRequest(int clientSocket, const std::string &requ
     }
     if (SendAll(clientSocket, HTTP_1_1_200_CONNECTED, strlen(HTTP_1_1_200_CONNECTED), 0) < 0) {
         NETMGR_LOG_E("send CONNECT Response fail");
-        close(serverSocket);
+        NETMANAGER_FDSAN_CLOSE(serverSocket, NETMANAGER_FDSAN_TAG);
         return;
     }
     TunnelData(clientSocket, serverSocket);
-    close(serverSocket);
+    NETMANAGER_FDSAN_CLOSE(serverSocket, NETMANAGER_FDSAN_TAG);
 }
 
 void ProxyServer::ForwardData(int fromSocket, int toSocket)
@@ -686,14 +688,14 @@ void ProxyServer::HandleHttpRequest(int clientSocket, const std::string &request
         return;
     }
     ForwardData(serverSocket, clientSocket);
-    close(serverSocket);
+    NETMANAGER_FDSAN_CLOSE(serverSocket, NETMANAGER_FDSAN_TAG);
 }
 
 void ProxyServer::HandleClient(int clientSocket)
 {
     std::string requestHeader;
     if (!ReadRequestHeader(clientSocket, requestHeader)) {
-        close(clientSocket);
+        NETMANAGER_FDSAN_CLOSE(clientSocket, NETMANAGER_FDSAN_TAG);
         return;
     }
     std::string method = GetRequestMethod(requestHeader);
@@ -703,7 +705,7 @@ void ProxyServer::HandleClient(int clientSocket)
     } else {
         HandleHttpRequest(clientSocket, requestHeader, url);
     }
-    close(clientSocket);
+    NETMANAGER_FDSAN_CLOSE(clientSocket, NETMANAGER_FDSAN_TAG);
 }
 
 void ProxyServer::AddTask(const ClientTask &task)
@@ -764,6 +766,7 @@ void ProxyServer::AcceptLoop()
             }
             continue;
         }
+        NETMANAGER_FDSAN_EXCHANGE(clientSocket, NETMANAGER_FDSAN_TAG);
         AddTask(ClientTask(clientSocket, clientAddr));
     }
 }
@@ -774,15 +777,17 @@ bool ProxyServer::IsPortAvailable(int port)
     if (sockfd < 0) {
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sockfd, NETMANAGER_FDSAN_TAG);
     int optval = 1;
     if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&optval), sizeof(optval)) < 0) {
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return false;
     }
     sockaddr_in serverAddr;
     serverAddr.sin_family = AF_INET;
     serverAddr.sin_port = htons(static_cast<uint16_t>(port));
     if (!inet_pton(AF_INET, DEFAULT_URL, &(serverAddr.sin_addr))) {
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return false;
     }
     int bindResult = bind(sockfd, reinterpret_cast<struct sockaddr *>(&serverAddr), sizeof(serverAddr));
@@ -790,7 +795,7 @@ bool ProxyServer::IsPortAvailable(int port)
         const char *errmsg = strerror(errno);
         NETMGR_LOG_E("bind error %{private}s", errmsg);
     }
-    close(sockfd);
+    NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
     return (bindResult == 0);
 }
 

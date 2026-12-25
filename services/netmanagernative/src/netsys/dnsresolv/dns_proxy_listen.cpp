@@ -54,19 +54,19 @@ DnsProxyListen::DnsProxyListen() : proxySockFd_(-1), proxySockFd6_(-1) {}
 DnsProxyListen::~DnsProxyListen()
 {
     if (proxySockFd_ >= 0) {
-        close(proxySockFd_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd_, NETMANAGER_FDSAN_TAG);
         proxySockFd_ = -1;
     }
     if (proxySockFd6_ >= 0) {
-        close(proxySockFd6_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
         proxySockFd6_ = -1;
     }
     if (epollFd_ >= 0) {
-        close(epollFd_);
+        NETMANAGER_FDSAN_CLOSE(epollFd_, NETMANAGER_FDSAN_TAG);
         epollFd_ = -1;
     }
     if (exitFd_ >= 0) {
-        close(exitFd_);
+        NETMANAGER_FDSAN_CLOSE(exitFd_, NETMANAGER_FDSAN_TAG);
         exitFd_ = -1;
     }
     serverIdxOfSocket.clear();
@@ -91,9 +91,10 @@ void DnsProxyListen::DnsParseBySocket(std::unique_ptr<RecvBuff> &recvBuff, std::
         NETNATIVE_LOGE("socketFd create socket failed %{public}d", errno);
         return;
     }
+    NETMANAGER_FDSAN_EXCHANGE(socketFd, NETMANAGER_FDSAN_TAG);
     if (!PollUdpDataTransfer::MakeUdpNonBlock(socketFd)) {
         NETNATIVE_LOGE("MakeNonBlock error %{public}d: %{public}s", errno, strerror(errno));
-        close(socketFd);
+        NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
         return;
     }
     serverIdxOfSocket.emplace(std::piecewise_construct, std::forward_as_tuple(socketFd),
@@ -465,12 +466,13 @@ void DnsProxyListen::InitListenForIpv4()
             NETNATIVE_LOGE("proxySockFd_ create socket failed %{public}d", errno);
             return;
         }
+        NETMANAGER_FDSAN_EXCHANGE(proxySockFd_, NETMANAGER_FDSAN_TAG);
     }
     int on = 1;
     // LCOV_EXCL_START
     if (setsockopt(proxySockFd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0) {
         NETNATIVE_LOGE("setsockopt Ipv4 SO_REUSEADDR failed errno:%{public}d", errno);
-        close(proxySockFd_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd_, NETMANAGER_FDSAN_TAG);
         proxySockFd_ = -1;
         return;
     }
@@ -481,7 +483,7 @@ void DnsProxyListen::InitListenForIpv4()
     proxyAddr.sin_port = htons(DNS_PROXY_PORT);
     if (bind(proxySockFd_, (sockaddr *)&proxyAddr, sizeof(proxyAddr)) == -1) {
         NETNATIVE_LOGE("bind errno %{public}d: %{public}s", errno, strerror(errno));
-        close(proxySockFd_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd_, NETMANAGER_FDSAN_TAG);
         proxySockFd_ = -1;
         return;
     }
@@ -493,9 +495,10 @@ void DnsProxyListen::InitListenForIpv6()
     if (proxySockFd6_ < 0) {
         proxySockFd6_ = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
         if (proxySockFd6_ < 0) {
-            NETNATIVE_LOGE("proxySockFd_ create socket failed %{public}d", errno);
+            NETNATIVE_LOGE("proxySockFd6_ create socket failed %{public}d", errno);
             return;
         }
+        NETMANAGER_FDSAN_EXCHANGE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
     }
     sockaddr_in6 proxyAddr6{};
     proxyAddr6.sin6_family = AF_INET6;
@@ -505,20 +508,20 @@ void DnsProxyListen::InitListenForIpv6()
     // LCOV_EXCL_START
     if (setsockopt(proxySockFd6_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0) {
         NETNATIVE_LOGE("setsockopt Ipv6 SO_REUSEADDR failed errno:%{public}d", errno);
-        close(proxySockFd6_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
         proxySockFd6_ = -1;
         return;
     }
     if (setsockopt(proxySockFd6_, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on)) < 0) {
         NETNATIVE_LOGE("setsockopt failed");
-        close(proxySockFd6_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
         proxySockFd6_ = -1;
         return;
     }
     // LCOV_EXCL_STOP
     if (bind(proxySockFd6_, (sockaddr *)&proxyAddr6, sizeof(proxyAddr6)) == -1) {
         NETNATIVE_LOGE("bind6 errno %{public}d: %{public}s", errno, strerror(errno));
-        close(proxySockFd6_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
         proxySockFd6_ = -1;
         return;
     }
@@ -528,7 +531,7 @@ bool DnsProxyListen::InitExitFdforListening()
 {
     // LCOV_EXCL_START
     if (exitFd_ >= 0) {
-        close(exitFd_);
+        NETMANAGER_FDSAN_CLOSE(exitFd_, NETMANAGER_FDSAN_TAG);
         exitFd_ = -1;
     }
     exitFd_ = eventfd(0, EFD_NONBLOCK);
@@ -536,6 +539,7 @@ bool DnsProxyListen::InitExitFdforListening()
         NETNATIVE_LOGE("eventfd errno %{public}d: %{public}s", errno, strerror(errno));
         return false;
     } else {
+        NETMANAGER_FDSAN_EXCHANGE(exitFd_, NETMANAGER_FDSAN_TAG);
         epoll_event exitEvent;
         exitEvent.data.fd = exitFd_;
         exitEvent.events = EPOLLIN;
@@ -554,7 +558,7 @@ bool DnsProxyListen::InitForListening(epoll_event &proxyEvent, epoll_event &prox
     InitListenForIpv6();
     // LCOV_EXCL_START
     if (epollFd_ >= 0) {
-        close(epollFd_);
+        NETMANAGER_FDSAN_CLOSE(epollFd_, NETMANAGER_FDSAN_TAG);
         epollFd_ = -1;
     }
     epollFd_ = epoll_create1(0);
@@ -563,7 +567,8 @@ bool DnsProxyListen::InitForListening(epoll_event &proxyEvent, epoll_event &prox
         clearResource();
         return false;
     }
-    if (proxySockFd_ > 0) {
+    NETMANAGER_FDSAN_EXCHANGE(epollFd_, NETMANAGER_FDSAN_TAG);
+    if (proxySockFd_ >= 0) {
         proxyEvent.data.fd = proxySockFd_;
         proxyEvent.events = EPOLLIN;
         if (epoll_ctl(epollFd_, EPOLL_CTL_ADD, proxySockFd_, &proxyEvent) < 0) {
@@ -678,12 +683,12 @@ void DnsProxyListen::OnListen()
 void DnsProxyListen::OffListen()
 {
     DnsProxyListen::proxyListenSwitch_ = false;
-    if (proxySockFd_ > 0) {
-        close(proxySockFd_);
+    if (proxySockFd_ >= 0) {
+        NETMANAGER_FDSAN_CLOSE(proxySockFd_, NETMANAGER_FDSAN_TAG);
         proxySockFd_ = -1;
     }
     if (proxySockFd6_ > 0) {
-        close(proxySockFd6_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
         proxySockFd6_ = -1;
     }
     uint64_t val = EPOLL_LOOP_EXIT;
@@ -727,19 +732,19 @@ bool DnsProxyListen::WaitListenStopped(int32_t timeoutMs)
 void DnsProxyListen::clearResource()
 {
     if (proxySockFd_ >= 0) {
-        close(proxySockFd_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd_, NETMANAGER_FDSAN_TAG);
         proxySockFd_ = -1;
     }
     if (proxySockFd6_ >= 0) {
-        close(proxySockFd6_);
+        NETMANAGER_FDSAN_CLOSE(proxySockFd6_, NETMANAGER_FDSAN_TAG);
         proxySockFd6_ = -1;
     }
     if (epollFd_ >= 0) {
-        close(epollFd_);
+        NETMANAGER_FDSAN_CLOSE(epollFd_, NETMANAGER_FDSAN_TAG);
         epollFd_ = -1;
     }
     if (exitFd_ >= 0) {
-        close(exitFd_);
+        NETMANAGER_FDSAN_CLOSE(exitFd_, NETMANAGER_FDSAN_TAG);
         exitFd_ = -1;
     }
     serverIdxOfSocket.clear();

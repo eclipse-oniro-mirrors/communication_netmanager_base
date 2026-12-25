@@ -38,6 +38,8 @@ constexpr int32_t PRET_SIZE = 2;
 
 WrapperListener::WrapperListener(int32_t socket, std::function<void(int32_t)> recvFunc)
 {
+    // The socket fd is already tagged by CreateNetlinkDistributor() before ownership is handed over here.
+    // Tagging it again with an "expected unowned" exchange would fail the CAS and abort under fdsan=fatal.
     socket_ = socket;
     startReceiveFunc_ = recvFunc;
 }
@@ -55,6 +57,10 @@ int32_t WrapperListener::Start()
     }
 
     int pipeRet = pipe2(pipe_, O_CLOEXEC);
+    if (pipeRet == 0) {
+        NETMANAGER_FDSAN_EXCHANGE(pipe_[0], NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_EXCHANGE(pipe_[1], NETMANAGER_FDSAN_TAG);
+    }
     if (pipeRet != 0) {
         NETNATIVE_LOGE("pipeRes = %{public}d, pipe create failed errno = %{public}d, %{public}s", pipeRet, errno,
                        strerror(errno));
@@ -74,7 +80,7 @@ int32_t WrapperListener::Stop()
     }
 
     if (socket_ > -1) {
-        close(socket_);
+        NETMANAGER_FDSAN_CLOSE(socket_, NETMANAGER_FDSAN_TAG);
         socket_ = -1;
     }
     const int32_t exitDelay = 1500;
@@ -124,7 +130,7 @@ void WrapperListener::Listen()
     
     for (auto &pi : pipe_) {
         if (pi > 0) {
-            close(pi);
+            NETMANAGER_FDSAN_CLOSE(pi, NETMANAGER_FDSAN_TAG);
         }
     }
 }

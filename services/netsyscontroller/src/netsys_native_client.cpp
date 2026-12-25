@@ -1209,6 +1209,7 @@ int32_t NetsysNativeClient::EnableVirtualNetIfaceCard(int32_t socketFd, struct i
         NETMGR_LOG_E("VPN tunnel device open was failed.");
         return NETSYS_ERR_VPN;
     }
+    NETMANAGER_FDSAN_EXCHANGE(ifaceFdTemp, NETMANAGER_FDSAN_TAG);
 
     /*
      * Flags:
@@ -1224,7 +1225,7 @@ int32_t NetsysNativeClient::EnableVirtualNetIfaceCard(int32_t socketFd, struct i
      **/
     if (ioctl(ifaceFdTemp, TUNSETIFF, &ifRequest) < 0) {
         NETMGR_LOG_E("The TUNSETIFF of ioctl failed, ifRequest.ifr_name[%{public}s]", ifRequest.ifr_name);
-        close(ifaceFdTemp);
+        NETMANAGER_FDSAN_CLOSE(ifaceFdTemp, NETMANAGER_FDSAN_TAG);
         return NETSYS_ERR_VPN;
     }
 
@@ -1232,7 +1233,7 @@ int32_t NetsysNativeClient::EnableVirtualNetIfaceCard(int32_t socketFd, struct i
     ifRequest.ifr_flags = IFF_UP;
     if (ioctl(socketFd, SIOCSIFFLAGS, &ifRequest) < 0) {
         NETMGR_LOG_E("The SIOCSIFFLAGS of ioctl failed.");
-        close(ifaceFdTemp);
+        NETMANAGER_FDSAN_CLOSE(ifaceFdTemp, NETMANAGER_FDSAN_TAG);
         return NETSYS_ERR_VPN;
     }
 

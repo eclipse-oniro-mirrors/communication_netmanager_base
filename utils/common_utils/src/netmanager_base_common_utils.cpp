@@ -618,13 +618,13 @@ int32_t ForkExecChildProcess(const int32_t *pipeFd, int32_t count, const std::ve
         _exit(-1);
     }
     // LCOV_EXCL_STOP
-    if (close(pipeFd[PIPE_OUT]) != 0) {
+    if (NETMANAGER_FDSAN_CLOSE(pipeFd[PIPE_OUT], NETMANAGER_FDSAN_TAG) != 0) {
         _exit(-1);
     }
     if (dup2(pipeFd[PIPE_IN], STDOUT_FILENO) == -1) {
         _exit(-1);
     }
-    if (close(pipeFd[PIPE_IN]) != 0) {
+    if (NETMANAGER_FDSAN_CLOSE(pipeFd[PIPE_IN], NETMANAGER_FDSAN_TAG) != 0) {
         _exit(-1);
     }
     if (execv(args[0], const_cast<char *const *>(&args[0])) == -1) {
@@ -739,20 +739,20 @@ static int32_t ForkExecParentProcessInternal(const int32_t *pipeFd, int32_t coun
         NETMGR_LOG_E("fork exec parent process failed");
         return NETMANAGER_ERROR;
     }
-    if (close(pipeFd[PIPE_IN]) != 0) {
+    if (NETMANAGER_FDSAN_CLOSE(pipeFd[PIPE_IN], NETMANAGER_FDSAN_TAG) != 0) {
         NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
     }
     if (out != nullptr) {
         int32_t res = ReadFromChildProcess(pipeFd, childPid, out);
         if (res != NETMANAGER_SUCCESS) {
-            close(pipeFd[PIPE_OUT]);
+            NETMANAGER_FDSAN_CLOSE(pipeFd[PIPE_OUT], NETMANAGER_FDSAN_TAG);
             // 读子进程输出失败也必须回收子进程，否则泄漏为 zombie；此处保留原始读错误码返回。
             (void)WaitChildProcessExit(childPid, nullptr);
             return res;
         }
     }
     NETMGR_LOG_D("read done");
-    if (close(pipeFd[PIPE_OUT]) != 0) {
+    if (NETMANAGER_FDSAN_CLOSE(pipeFd[PIPE_OUT], NETMANAGER_FDSAN_TAG) != 0) {
         NETMGR_LOG_E("close failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
     }
     return WaitChildProcessExit(childPid, exitCode);
@@ -779,11 +779,13 @@ static int32_t ForkExecInternal(const std::string &command, std::string *out, in
         NETMGR_LOG_E("creat pipe failed, errorno:%{public}d, errormsg:%{public}s", errno, strerror(errno));
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(pipeFd[0], NETMANAGER_FDSAN_TAG);
+    NETMANAGER_FDSAN_EXCHANGE(pipeFd[1], NETMANAGER_FDSAN_TAG);
     NETMGR_LOG_D("ForkExec");
     pid_t pid = fork();
     if (pid < 0) {
-        close(pipeFd[0]);
-        close(pipeFd[1]);
+        NETMANAGER_FDSAN_CLOSE(pipeFd[0], NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(pipeFd[1], NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
     if (pid == 0) {
@@ -864,12 +866,15 @@ bool WriteFile(const std::string &filePath, const std::string &fileContent)
 bool HasInternetPermission()
 {
     int testSock = socket(AF_INET, SOCK_STREAM, 0);
+    if (testSock >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(testSock, NETMANAGER_FDSAN_TAG);
+    }
     if (testSock < 0 && errno == EPERM) {
         NETMGR_LOG_E("make tcp testSock failed errno is %{public}d %{public}s", errno, strerror(errno));
         return false;
     }
-    if (testSock > 0) {
-        close(testSock);
+    if (testSock >= 0) {
+        NETMANAGER_FDSAN_CLOSE(testSock, NETMANAGER_FDSAN_TAG);
     }
     return true;
 }
@@ -1267,8 +1272,9 @@ void RemoveDeleteControlFromPath(const char *path)
     }
     int fd = open(realPath, O_RDONLY);
     if (fd > 0) {
+        NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
         RemoveDeleteControlFlag(fd);
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     }
 }
 

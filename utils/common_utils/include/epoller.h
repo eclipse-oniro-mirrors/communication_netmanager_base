@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "netmanager_base_log.h"
 #include "securec.h"
 
 namespace OHOS::NetManagerStandard {
@@ -73,11 +74,16 @@ struct Epoller {
     Epoller()
     {
         underlying_ = epoll_create1(EPOLL_CLOEXEC);
+        if (underlying_ >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(underlying_, NETMANAGER_FDSAN_TAG);
+        }
     }
 
     ~Epoller()
     {
-        close(underlying_);
+        if (underlying_ >= 0) {
+            NETMANAGER_FDSAN_CLOSE(underlying_, NETMANAGER_FDSAN_TAG);
+        }
     }
 
     Epoller(const Epoller &) = delete;
@@ -206,7 +212,7 @@ public:
             if (eventsToHandle == 0) {
                 for (const auto &[fd, receiver] : receivers_) {
                     epoller_->UnregisterMe(fd);
-                    close(fd);
+                    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
                 }
                 receivers_.clear();
                 continue;
@@ -223,13 +229,13 @@ private:
             if (receiver->Run() != FixedLengthReceiverState::CONTINUE) {
                 receivers_.erase(fd);
                 epoller_->UnregisterMe(fd);
-                close(fd);
+                NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
             }
         } else {
             // my fd, UnregisterMe and close
             receivers_.erase(fd);
             epoller_->UnregisterMe(fd);
-            close(fd);
+            NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         }
     }
 
@@ -237,17 +243,7 @@ private:
     {
         for (int idx = 0; idx < eventsToHandle; ++idx) {
             if (serverFd_ == events[idx].data.fd) {
-                sockaddr_un clientAddr{};
-                socklen_t len = sizeof(clientAddr);
-                auto clientFd = accept(serverFd_, reinterpret_cast<sockaddr *>(&clientAddr), &len);
-                if (!MakeNonBlock(clientFd)) {
-                    close(clientFd);
-                    continue;
-                }
-                if (clientFd > 0) {
-                    epoller_->RegisterMe(clientFd);
-                    AddReceiver(clientFd, firstPackageSize_, firstPackageRunner_);
-                }
+                AcceptClient();
             } else if (receivers_.count(events[idx].data.fd) > 0) {
                 RunForFd(events[idx].data.fd);
             } else {
@@ -256,6 +252,26 @@ private:
                 // not in receivers and not serverFd, just unregister
                 epoller_->UnregisterMe(events[idx].data.fd);
             }
+        }
+    }
+
+    void AcceptClient()
+    {
+        sockaddr_un clientAddr{};
+        socklen_t len = sizeof(clientAddr);
+        auto clientFd = accept(serverFd_, reinterpret_cast<sockaddr *>(&clientAddr), &len);
+        if (clientFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(clientFd, NETMANAGER_FDSAN_TAG);
+        }
+        if (!MakeNonBlock(clientFd)) {
+            if (clientFd >= 0) {
+                NETMANAGER_FDSAN_CLOSE(clientFd, NETMANAGER_FDSAN_TAG);
+            }
+            return;
+        }
+        if (clientFd > 0) {
+            epoller_->RegisterMe(clientFd);
+            AddReceiver(clientFd, firstPackageSize_, firstPackageRunner_);
         }
     }
 

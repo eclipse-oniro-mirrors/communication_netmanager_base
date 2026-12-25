@@ -179,7 +179,7 @@ int32_t ClatManager::ClatStart(const std::string &v6Iface, int32_t netId, const 
     int writeSock6 = -1;
     ret = CreateAndConfigureClatSocket(v6Iface, v6Addr, fwmark, readSock6, writeSock6);
     if (ret != NETMANAGER_SUCCESS) {
-        close(tunFd);
+        NETMANAGER_FDSAN_CLOSE(tunFd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Fail to create and configure read/write sockets for clat");
         return ret;
     }
@@ -197,9 +197,9 @@ int32_t ClatManager::ClatStart(const std::string &v6Iface, int32_t netId, const 
         }
         clatds_[v6Iface].Stop();
         clatds_.erase(v6Iface);
-        close(tunFd);
-        close(readSock6);
-        close(writeSock6);
+        NETMANAGER_FDSAN_CLOSE(tunFd, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(writeSock6, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Add route on %{public}s failed", tunIface.c_str());
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
@@ -237,9 +237,9 @@ int32_t ClatManager::ClatStop(const std::string &v6Iface, NetManagerNative *nets
 
     FreeTunV4Addr(clatdTrackers_[v6Iface].v4Addr.address_);
 
-    close(clatdTrackers_[v6Iface].tunFd);
-    close(clatdTrackers_[v6Iface].readSock6);
-    close(clatdTrackers_[v6Iface].writeSock6);
+    NETMANAGER_FDSAN_CLOSE(clatdTrackers_[v6Iface].tunFd, NETMANAGER_FDSAN_TAG);
+    NETMANAGER_FDSAN_CLOSE(clatdTrackers_[v6Iface].readSock6, NETMANAGER_FDSAN_TAG);
+    NETMANAGER_FDSAN_CLOSE(clatdTrackers_[v6Iface].writeSock6, NETMANAGER_FDSAN_TAG);
     clatdTrackers_.erase(v6Iface);
 
     NETNATIVE_LOGI("clatd on %{public}s stopped", v6Iface.c_str());
@@ -296,14 +296,14 @@ int32_t ClatManager::CreateAndConfigureTunIface(const std::string &v6Iface, cons
 
     uint32_t tunIfIndex = if_nametoindex(tunIface.c_str());
     if (tunIfIndex == INVALID_IFINDEX) {
-        close(tunFd);
+        NETMANAGER_FDSAN_CLOSE(tunFd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Fail to get interface index for interface %{public}s", tunIface.c_str());
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
     ret = netsysService->SetEnableIpv6(tunIface, 0, false);
     if (ret != NETMANAGER_SUCCESS) {
-        close(tunFd);
+        NETMANAGER_FDSAN_CLOSE(tunFd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("SetEnableIpv6 on %{public}s failed", tunIface.c_str());
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
@@ -311,7 +311,7 @@ int32_t ClatManager::CreateAndConfigureTunIface(const std::string &v6Iface, cons
     int mtu = CLAT_IPV6_MIN_MTU - MTU_DELTA;
     ret = netsysService->SetInterfaceMtu(tunIface, mtu);
     if (ret != NETMANAGER_SUCCESS) {
-        close(tunFd);
+        NETMANAGER_FDSAN_CLOSE(tunFd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Set MTU on %{public}s failed", tunIface.c_str());
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
@@ -329,7 +329,7 @@ int32_t ClatManager::CreateAndConfigureTunIface(const std::string &v6Iface, cons
 
     ret = SetTunInterfaceAddress(tunIface, v4Addr.address_, v4AddrPrefixLen);
     if (ret != NETMANAGER_SUCCESS) {
-        close(tunFd);
+        NETMANAGER_FDSAN_CLOSE(tunFd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Set tun interface address on %{public}s failed", tunIface.c_str());
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
@@ -348,31 +348,31 @@ int32_t ClatManager::CreateAndConfigureClatSocket(const std::string &v6Iface, co
 
     ret = OpenRawSocket6(fwmark, writeSock6);
     if (ret != NETMANAGER_SUCCESS) {
-        close(readSock6);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Open raw socket failed");
         return ret;
     }
 
     uint32_t v6IfIndex = if_nametoindex(v6Iface.c_str());
     if (v6IfIndex == INVALID_IFINDEX) {
-        close(readSock6);
-        close(writeSock6);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(writeSock6, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Fail to get interface index for interface %{public}s", v6Iface.c_str());
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
     ret = ConfigureWriteSocket(writeSock6, v6Iface);
     if (ret != NETMANAGER_SUCCESS) {
-        close(readSock6);
-        close(writeSock6);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(writeSock6, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Configure write sockopt failed");
         return ret;
     }
 
     ret = ConfigureReadSocket(readSock6, v6Addr.address_, v6IfIndex);
     if (ret != NETMANAGER_SUCCESS) {
-        close(readSock6);
-        close(writeSock6);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(writeSock6, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("Configure read socket failed");
         return ret;
     }

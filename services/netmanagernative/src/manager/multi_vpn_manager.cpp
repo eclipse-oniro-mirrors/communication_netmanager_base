@@ -132,24 +132,26 @@ int32_t MultiVpnManager::SetVpnMtu(const std::string &ifName, int32_t mtu)
     bool ipv6Success = false;
     std::atomic_int net4Sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (net4Sock >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(net4Sock, NETMANAGER_FDSAN_TAG);
         if (SetVpnResult(net4Sock, SIOCSIFMTU, ifr) == NETMANAGER_SUCCESS) {
             ipv4Success = true;
         } else {
             NETNATIVE_LOGE("set MTU failed for IPv4: %{public}d", errno);
         }
-        close(net4Sock);
+        NETMANAGER_FDSAN_CLOSE(net4Sock, NETMANAGER_FDSAN_TAG);
     } else {
         NETNATIVE_LOGE("create IPv4 socket failed: %{public}d", errno);
     }
 
     std::atomic_int net6Sock = socket(AF_INET6, SOCK_DGRAM, 0);
     if (net6Sock >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(net6Sock, NETMANAGER_FDSAN_TAG);
         if (SetVpnResult(net6Sock, SIOCSIFMTU, ifr) == NETMANAGER_SUCCESS) {
             ipv6Success = true;
         } else {
             NETNATIVE_LOGE("set MTU failed for IPv6: %{public}d", errno);
         }
-        close(net6Sock);
+        NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
     } else {
         NETNATIVE_LOGE("create IPv6 socket failed: %{public}d", errno);
     }
@@ -218,9 +220,10 @@ int32_t MultiVpnManager::SetVpnUp(const std::string &ifName, bool isIpv6)
         NETNATIVE_LOGE("create SOCK_DGRAM failed for %{public}s", isIpv6 ? "IPv6" : "IPv4");
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sock, NETMANAGER_FDSAN_TAG);
 
     int32_t ret = SetVpnResult(sock, SIOCSIFFLAGS, ifr);
-    close(sock);
+    NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
     if (ret == NETMANAGER_ERROR) {
         NETNATIVE_LOGE("set interface up failed for %{public}s", isIpv6 ? "IPv6" : "IPv4");
         return NETMANAGER_ERROR;
@@ -241,24 +244,26 @@ int32_t MultiVpnManager::SetVpnDown(const std::string &ifName)
 
     std::atomic_int net4Sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (net4Sock >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(net4Sock, NETMANAGER_FDSAN_TAG);
         if (SetVpnResult(net4Sock, SIOCSIFFLAGS, ifr) == NETMANAGER_SUCCESS) {
             ipv4Success = true;
         } else {
             NETNATIVE_LOGE("set interface down failed for IPv4");
         }
-        close(net4Sock);
+        NETMANAGER_FDSAN_CLOSE(net4Sock, NETMANAGER_FDSAN_TAG);
     } else {
         NETNATIVE_LOGE("create IPv4 socket failed");
     }
 
     std::atomic_int net6Sock = socket(AF_INET6, SOCK_DGRAM, 0);
     if (net6Sock >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(net6Sock, NETMANAGER_FDSAN_TAG);
         if (SetVpnResult(net6Sock, SIOCSIFFLAGS, ifr) == NETMANAGER_SUCCESS) {
             ipv6Success = true;
         } else {
             NETNATIVE_LOGE("set interface down failed for IPv6");
         }
-        close(net6Sock);
+        NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
     } else {
         NETNATIVE_LOGE("create IPv6 socket failed");
     }
@@ -354,8 +359,9 @@ int32_t MultiVpnManager::CreatePppInterface(const std::string &ifName)
         NETNATIVE_LOGE("create SOCK_DGRAM ipv4 failed: %{public}d", errno);
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(net4Sock, NETMANAGER_FDSAN_TAG);
     int32_t ioRet = ioctl(net4Sock, SIOCSIFNAME, &ifr);
-    close(net4Sock);
+    NETMANAGER_FDSAN_CLOSE(net4Sock, NETMANAGER_FDSAN_TAG);
     if (ioRet < 0) {
         NETNATIVE_LOGE("ioctl failed errno: %{public}d", errno);
         return NETMANAGER_ERROR;
@@ -416,7 +422,7 @@ int32_t MultiVpnManager::CreateMultiTunInterface(const std::string &ifName)
     // LCOV_EXCL_START
     if (ioctl(multiVpnFd, TUNSETIFF, &ifr) < 0) {
         NETNATIVE_LOGE("multi tun set iff error: %{public}d", errno);
-        close(multiVpnFd);
+        NETMANAGER_FDSAN_CLOSE(multiVpnFd, NETMANAGER_FDSAN_TAG);
         multiVpnFdMap_.erase(ifName);
         return NETMANAGER_ERROR;
     }
@@ -450,6 +456,7 @@ int32_t MultiVpnManager::GetMultiVpnFd(const std::string &ifName, int32_t &multi
         return NETMANAGER_ERROR;
     }
     // LCOV_EXCL_STOP
+    NETMANAGER_FDSAN_EXCHANGE(multiVpnFd, NETMANAGER_FDSAN_TAG);
     multiVpnFdMap_[ifName] = multiVpnFd;
     return NETMANAGER_SUCCESS;
 }
@@ -517,7 +524,7 @@ int32_t MultiVpnManager::DestroyMultiVpnFd(const std::string &ifName)
             pendingIfNames_.end());
         auto multiVpnFd = it->second.load();
         if (multiVpnFd >= 0) {
-            close(multiVpnFd);
+            NETMANAGER_FDSAN_CLOSE(multiVpnFd, NETMANAGER_FDSAN_TAG);
         }
         multiVpnFdMap_.erase(it);
         if (multiVpnFdMap_.empty() && pendingIfNames_.empty()) {
@@ -535,7 +542,7 @@ void MultiVpnManager::ResetMultiVpnFdListenLocked()
 {
     multiVpnListeningFlag_ = false;
     if (multiVpnStopFd_ >= 0) {
-        close(multiVpnStopFd_);
+        NETMANAGER_FDSAN_CLOSE(multiVpnStopFd_, NETMANAGER_FDSAN_TAG);
         multiVpnStopFd_ = -1;
     }
 }
@@ -563,8 +570,9 @@ void MultiVpnManager::StartMultiVpnInterfaceFdListen()
             NETNATIVE_LOGE("create eventfd error: %{public}d", errno);
             return;
         }
+        NETMANAGER_FDSAN_EXCHANGE(efd, NETMANAGER_FDSAN_TAG);
         if (multiVpnStopFd_ >= 0) {
-            close(multiVpnStopFd_);
+            NETMANAGER_FDSAN_CLOSE(multiVpnStopFd_, NETMANAGER_FDSAN_TAG);
         }
         // LCOV_EXCL_STOP
         multiVpnStopFd_ = efd;
@@ -580,6 +588,9 @@ void MultiVpnManager::StartMultiVpnSocketListen()
 {
     NETNATIVE_LOGI("StartMultiVpnSocketListen...");
     int32_t serverfd = GetControlSocket("multivpnfd");
+    if (serverfd >= 0 && NETMANAGER_FDSAN_GET_OWNER_TAG(serverfd) == 0) {
+        NETMANAGER_FDSAN_EXCHANGE(serverfd, NETMANAGER_FDSAN_TAG);
+    }
     if (serverfd < 0) {
         NETNATIVE_LOGE("get control socket error: %{public}d", errno);
         std::lock_guard<std::mutex> autoLock(mutex_);
@@ -588,7 +599,7 @@ void MultiVpnManager::StartMultiVpnSocketListen()
     }
     // LCOV_EXCL_START
     if (listen(serverfd, MAX_UNIX_SOCKET_CLIENT) < 0) {
-        close(serverfd);
+        NETMANAGER_FDSAN_CLOSE(serverfd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGE("listen socket error: %{public}d", errno);
         std::lock_guard<std::mutex> autoLock(mutex_);
         ResetMultiVpnFdListenLocked();
@@ -631,6 +642,9 @@ void MultiVpnManager::StartMultiVpnSocketListen()
             continue;
         }
         int32_t clientFd = accept(serverfd, reinterpret_cast<sockaddr *>(&clientAddr), &len);
+        if (clientFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(clientFd, NETMANAGER_FDSAN_TAG);
+        }
         if (clientFd < 0) {
             if (errno == EINTR) {
                 continue;
@@ -643,36 +657,42 @@ void MultiVpnManager::StartMultiVpnSocketListen()
         int32_t peerUid = -1;
         if (!CommonUtils::IsTrustedVpnFdClient(clientFd, peerUid)) {
             NETNATIVE_LOGE("reject unauthorized multivpnfd client, peer uid: %{public}d", peerUid);
-            close(clientFd);
+            NETMANAGER_FDSAN_CLOSE(clientFd, NETMANAGER_FDSAN_TAG);
             continue;
         }
 
-        std::string requestedIfName = ReceiveClientRequest(clientFd);
-        {
-            std::lock_guard<std::mutex> autoLock(mutex_);
-            if (!requestedIfName.empty()) {
-                auto it = multiVpnFdMap_.find(requestedIfName);
-                if (it != multiVpnFdMap_.end()) {
-                    SendVpnInterfaceFdToClient(clientFd, it->second.load());
-                } else {
-                    NETNATIVE_LOGE("requested ifName %{public}s not exist", requestedIfName.c_str());
-                }
-            } else {
-                std::string ifName = multiVpnListeningName_;
-                if (!pendingIfNames_.empty()) {
-                    ifName = pendingIfNames_.front();
-                    pendingIfNames_.pop_front();
-                }
-                int32_t multiVpnFd = -1;
-                if (GetMultiVpnFd(ifName, multiVpnFd) == NETMANAGER_SUCCESS) {
-                    SendVpnInterfaceFdToClient(clientFd, multiVpnFd);
-                }
-            }
-        }
-        close(clientFd);
+        HandleMultiVpnClientRequest(clientFd);
+        NETMANAGER_FDSAN_CLOSE(clientFd, NETMANAGER_FDSAN_TAG);
     }
     // LCOV_EXCL_STOP
 }
+
+// LCOV_EXCL_START
+void MultiVpnManager::HandleMultiVpnClientRequest(int32_t clientFd)
+{
+    std::string requestedIfName = ReceiveClientRequest(clientFd);
+    std::lock_guard<std::mutex> autoLock(mutex_);
+    if (!requestedIfName.empty()) {
+        auto it = multiVpnFdMap_.find(requestedIfName);
+        if (it == multiVpnFdMap_.end()) {
+            NETNATIVE_LOGE("requested ifName %{public}s not exist", requestedIfName.c_str());
+            return;
+        }
+        SendVpnInterfaceFdToClient(clientFd, it->second.load());
+        return;
+    }
+
+    std::string ifName = multiVpnListeningName_;
+    if (!pendingIfNames_.empty()) {
+        ifName = pendingIfNames_.front();
+        pendingIfNames_.pop_front();
+    }
+    int32_t multiVpnFd = -1;
+    if (GetMultiVpnFd(ifName, multiVpnFd) == NETMANAGER_SUCCESS) {
+        SendVpnInterfaceFdToClient(clientFd, multiVpnFd);
+    }
+}
+// LCOV_EXCL_STOP
 
 void MultiVpnManager::SetXfrmPhyIfName(const std::string &phyName)
 {
@@ -701,17 +721,18 @@ int32_t MultiVpnManager::SetVpnAddressIPv6(const std::string &ifName, const std:
         NETNATIVE_LOGE("create SOCK_DGRAM ipv6 failed: %{public}d", errno);
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(net6Sock, NETMANAGER_FDSAN_TAG);
 
     ifreq ifr = {};
     if (InitIfreq(ifr, ifName) != NETMANAGER_SUCCESS) {
-        close(net6Sock);
+        NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
 
     int32_t ifindex = 0;
     if (ioctl(net6Sock, SIOCGIFINDEX, &ifr) < 0) {
         NETNATIVE_LOGE("get ifindex failed: %{public}d", errno);
-        close(net6Sock);
+        NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
 // LCOV_EXCL_START
@@ -723,18 +744,18 @@ int32_t MultiVpnManager::SetVpnAddressIPv6(const std::string &ifName, const std:
 
     if (inet_pton(AF_INET6, vpnAddr.c_str(), &ifr6.ifr6_addr) != 1) {
         NETNATIVE_LOGE("inet_pton ipv6 address failed");
-        close(net6Sock);
+        NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
 
     if (ioctl(net6Sock, SIOCSIFADDR, &ifr6) < 0) {
         NETNATIVE_LOGE("ioctl set ipv6 address failed: %{public}d", errno);
-        close(net6Sock);
+        NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
 
     int32_t ret = SetVpnUp(ifName, true);
-    close(net6Sock);
+    NETMANAGER_FDSAN_CLOSE(net6Sock, NETMANAGER_FDSAN_TAG);
 
     if (ret != NETMANAGER_SUCCESS) {
         NETNATIVE_LOGE("SetVpnUp failed after setting ipv6 address");
@@ -762,11 +783,34 @@ int32_t MultiVpnManager::SetVpnAddressIPv4(const std::string &ifName, const std:
         NETNATIVE_LOGE("create SOCK_DGRAM ipv4 failed: %{public}d", errno);
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sock, NETMANAGER_FDSAN_TAG);
 
+    int32_t ret = ConfigureVpnIpv4Address(ifName, sock, ifr, vpnAddr, prefix);
+    if (ret != NETMANAGER_SUCCESS) {
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
+        return ret;
+    }
+
+    ret = SetVpnUp(ifName, false);
+    NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
+
+    if (ret != NETMANAGER_SUCCESS) {
+        NETNATIVE_LOGE("SetVpnUp failed after setting ipv4 address");
+        return ret;
+    }
+
+    NETNATIVE_LOGI("set ipv4 address success");
+    return NETMANAGER_SUCCESS;
+}
+// LCOV_EXCL_STOP
+
+// LCOV_EXCL_START
+int32_t MultiVpnManager::ConfigureVpnIpv4Address(const std::string &ifName, std::atomic_int &sock, ifreq &ifr,
+                                                 const std::string &vpnAddr, int32_t prefix)
+{
     in_addr ipv4Addr = {};
     if (inet_aton(vpnAddr.c_str(), &ipv4Addr) == 0) {
         NETNATIVE_LOGE("addr inet_aton error");
-        close(sock);
         return NETMANAGER_ERROR;
     }
 
@@ -775,12 +819,10 @@ int32_t MultiVpnManager::SetVpnAddressIPv4(const std::string &ifName, const std:
     sin->sin_addr = ipv4Addr;
     if (ioctl(sock, SIOCSIFADDR, &ifr) < 0) {
         NETNATIVE_LOGE("ioctl set ipv4 address failed: %{public}d", errno);
-        close(sock);
         return NETMANAGER_ERROR;
     }
 
     if (AddVpnRemoteAddress(ifName, sock, ifr) != NETMANAGER_SUCCESS) {
-        close(sock);
         return NETMANAGER_ERROR;
     }
 
@@ -790,19 +832,8 @@ int32_t MultiVpnManager::SetVpnAddressIPv4(const std::string &ifName, const std:
     sin->sin_addr.s_addr = htonl(mask);
     if (ioctl(sock, SIOCSIFNETMASK, &ifr) < 0) {
         NETNATIVE_LOGE("ioctl set ip mask failed: %{public}d", errno);
-        close(sock);
         return NETMANAGER_ERROR;
     }
-
-    int32_t ret = SetVpnUp(ifName, false);
-    close(sock);
-
-    if (ret != NETMANAGER_SUCCESS) {
-        NETNATIVE_LOGE("SetVpnUp failed after setting ipv4 address");
-        return ret;
-    }
-
-    NETNATIVE_LOGI("set ipv4 address success");
     return NETMANAGER_SUCCESS;
 }
 // LCOV_EXCL_STOP

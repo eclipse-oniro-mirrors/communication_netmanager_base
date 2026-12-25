@@ -128,16 +128,19 @@ bool NetPolicyFileEventHandler::DeleteBak()
             return false;
         }
         int fd = open(POLICY_FILE_BAK_PATH, O_RDONLY);
+        if (fd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
+        }
         if (fd == -1) {
             NETMGR_LOG_E("open the file path failed.");
             return false;
         }
         if (fsync(fd) != 0) {
             NETMGR_LOG_E("fsync the file path failed.");
-            close(fd);
+            NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
             return false;
         }
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     }
     return true;
 }

@@ -266,12 +266,20 @@ int32_t NetStatsTrafficPlanService::OnBackup(MessageParcel& data, MessageParcel&
         replyCode = EXTENSION_FAIL;
     }
     if (reply.WriteFileDescriptor(fd) == false || reply.WriteString(replyCode) == false) {
-        close(fd.Release());
+        int rawFd = fd.Release();
+        if (rawFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(rawFd, NETMANAGER_FDSAN_TAG);
+            NETMANAGER_FDSAN_CLOSE(rawFd, NETMANAGER_FDSAN_TAG);
+        }
         CommonUtils::DeleteFile(NET_STATS_DATA_BACKUP_FILE);
         NETMGR_LOG_E("OnBackup fail: reply write fail!");
         return -1;
     }
-    close(fd.Release());
+    int rawFd = fd.Release();
+    if (rawFd >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(rawFd, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(rawFd, NETMANAGER_FDSAN_TAG);
+    }
     CommonUtils::DeleteFile(NET_STATS_DATA_BACKUP_FILE);
     return 0;
 }
@@ -289,12 +297,20 @@ int32_t NetStatsTrafficPlanService::OnRestore(MessageParcel& data, MessageParcel
         return -1;
     }
     if (reply.WriteString(replyCode) == false) {
-        close(fd.Release());
+        int rawFd = fd.Release();
+        if (rawFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(rawFd, NETMANAGER_FDSAN_TAG);
+            NETMANAGER_FDSAN_CLOSE(rawFd, NETMANAGER_FDSAN_TAG);
+        }
         CommonUtils::DeleteFile(NET_STATS_DATA_BACKUP_FILE);
         NETMGR_LOG_E("OnRestore fail: reply write fail!");
         return -1;
     }
-    close(fd.Release());
+    int rawFd = fd.Release();
+    if (rawFd >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(rawFd, NETMANAGER_FDSAN_TAG);
+        NETMANAGER_FDSAN_CLOSE(rawFd, NETMANAGER_FDSAN_TAG);
+    }
     CommonUtils::DeleteFile(NET_STATS_DATA_BACKUP_FILE);
     return 0;
 }

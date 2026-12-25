@@ -35,7 +35,7 @@ DnsProxyRequestSocket::~DnsProxyRequestSocket()
 {
     NETNATIVE_LOG_D("dns_proxy_listen ~DnsProxyRequestSocket sock: %{public}d", sock);
     if (sock >= 0) {
-        close(sock);
+        NETMANAGER_FDSAN_CLOSE(sock, NETMANAGER_FDSAN_TAG);
     }
 }
 

@@ -82,15 +82,16 @@ long GetInterfaceTrafficByType(const std::string &path, const std::string &type)
         NETNATIVE_LOGE("GetInterfaceTrafficByType open %{private}s failed", INTERFACE_LIST_DIR);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
 
     char buf[100] = {0};
     int nread = read(fd, buf, sizeof(buf) - 1);
     if (nread == -1) {
         NETNATIVE_LOGE("GetInterfaceTrafficByType read %{private}s failed", INTERFACE_LIST_DIR);
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
-    close(fd);
+    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
 
     return atol(buf);
 }
