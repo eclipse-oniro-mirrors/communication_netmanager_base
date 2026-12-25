@@ -69,6 +69,7 @@
 #include <ifaddrs.h>
 #include <netinet/ip_icmp.h>
 #include "ffrt.h"
+#include "netmanager_base_log.h"
 
 #define TRACE_ROUTE_DATA_SIZE 1024
 #define TIME_BASE_MS 1000
@@ -216,6 +217,7 @@ void ReSend(struct IpInfo &ipinfo, int i)
     if (sockfd < 0) {
         return;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sockfd, NETMANAGER_FDSAN_TAG);
     unsigned char buffer[sizeof(struct icmphdr) + TRACE_ROUTE_DATA_SIZE] = {0};   /* icmp header and data */
     struct icmphdr *ih = reinterpret_cast<struct icmphdr*>(buffer);
     ih->type = (ai->ai_family == AF_INET) ? ICMP_ECHO_REQUEST : ICMPV6_ECHO_REQUEST;
@@ -226,12 +228,12 @@ void ReSend(struct IpInfo &ipinfo, int i)
     ih->checksum = TraceRouteCkSum(reinterpret_cast<uint16_t *>(ih), sizeof(*ih));
     long long timeSend = Now();
     if (sendto(sockfd, buffer, sizeof(buffer), 0, ai->ai_addr, sizeof(*(ai->ai_addr))) < 0) {
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return;
     }
     if (WaitResponse(sockfd, 0) < 0) {
         TimeOutHandle(ipinfo, ai, i + 1); // 超时处理
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return;
     }
     struct sockaddr_in srcAddr;
@@ -239,12 +241,12 @@ void ReSend(struct IpInfo &ipinfo, int i)
     char recvBuffer[1024];
     if (recvfrom(sockfd, recvBuffer, sizeof(recvBuffer), 0,
         reinterpret_cast<struct sockaddr *>(&srcAddr), &addrLen) <= 0) {
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return;
     }
     long long timeRecv = Now() - timeSend;
     ipinfo.delay[i] = timeRecv; // 记录rtt
-    close(sockfd);
+    NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
     return;
 }
 
@@ -317,6 +319,7 @@ static int doTraceRoute(struct addrinfo *ai, int32_t maxJumpNumber, int32_t pack
     if (sockfd < 0) {
         return 0;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sockfd, NETMANAGER_FDSAN_TAG);
     int32_t count = 0;
     for (int32_t ttl = 1; ttl <= maxJumpNumber; ttl++) {
         struct IpInfo info; // 每次循环创建一个IpInfo对象
@@ -354,7 +357,7 @@ static int doTraceRoute(struct addrinfo *ai, int32_t maxJumpNumber, int32_t pack
         }
     }
     CreateTasks(ipinfo);
-    close(sockfd);
+    NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
     for (uint i = 0; i < ipinfo.size(); ++i) {
         traceRouteInfo += std::to_string(ipinfo[i].ttl) + " " + ipinfo[i].ip + " " + ipinfo[i].rtt;
     }

@@ -107,20 +107,21 @@ bool CreateNetlinkDistributor(int32_t netlinkType, const DistributorParam &param
                        strerror(errno), errno);
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(socketFd, NETMANAGER_FDSAN_TAG);
 
     // LCOV_EXCL_START
     if (setsockopt(socketFd, SOL_SOCKET, SO_RCVBUFFORCE, &size, sizeof(size)) < 0 &&
         setsockopt(socketFd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) < 0) {
         NETNATIVE_LOGE("Set buffer for revieve msg failed the error is : %{public}d, EMSG: %{public}s", errno,
                        strerror(errno));
-        close(socketFd);
+        NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
         return false;
     }
 
     if (setsockopt(socketFd, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) < 0) {
         NETNATIVE_LOGE("Uevent socket SO_PASSCRED set failed dump for this: %{public}d, EMSG: %{public}s", errno,
                        strerror(errno));
-        close(socketFd);
+        NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
         return false;
     }
     // LCOV_EXCL_STOP
@@ -128,7 +129,7 @@ bool CreateNetlinkDistributor(int32_t netlinkType, const DistributorParam &param
     if (bind(socketFd, reinterpret_cast<sockaddr *>(&sockAddr), sizeof(sockAddr)) < 0) {
         NETNATIVE_LOGE("Bind netlink socket failed dumps is this : %{public}d, EMSG: %{public}s", errno,
                        strerror(errno));
-        close(socketFd);
+        NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
         return false;
     }
 #ifdef FEATURE_NET_FIREWALL_ENABLE
@@ -137,7 +138,7 @@ bool CreateNetlinkDistributor(int32_t netlinkType, const DistributorParam &param
         !SendNflogConfig(socketFd, groupId, NFULNL_COPY_PACKET, PACKET_COPY_LENGTH)) {
         bool unbindResult = SendNflogUnbind(socketFd, groupId);
         NETNATIVE_LOGE("Configure NFLOG failed, unbindResult=%{public}d, group=%{public}d", unbindResult, groupId);
-        close(socketFd);
+        NETMANAGER_FDSAN_CLOSE(socketFd, NETMANAGER_FDSAN_TAG);
         return false;
     }
 #endif

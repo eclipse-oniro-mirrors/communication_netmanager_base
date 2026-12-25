@@ -38,6 +38,7 @@
 
 #define private public
 #include "dns_proxy_listen.h"
+#include "netmanager_base_log.h"
 
 namespace OHOS {
 namespace NetsysNative {
@@ -105,6 +106,15 @@ HWTEST_F(DnsProxyListenTest, DnsProxyListenTest01, TestSize.Level1)
     EXPECT_GE(listener.proxySockFd_, 0);
     EXPECT_GE(listener.proxySockFd6_, 0);
     EXPECT_GE(listener.epollFd_, 0);
+    if (listener.proxySockFd_ >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(listener.proxySockFd_, NETMANAGER_FDSAN_TAG);
+    }
+    if (listener.proxySockFd6_ >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(listener.proxySockFd6_, NETMANAGER_FDSAN_TAG);
+    }
+    if (listener.epollFd_ >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(listener.epollFd_, NETMANAGER_FDSAN_TAG);
+    }
 }
 
 HWTEST_F(DnsProxyListenTest, GetDnsProxyServersTest01, TestSize.Level1)

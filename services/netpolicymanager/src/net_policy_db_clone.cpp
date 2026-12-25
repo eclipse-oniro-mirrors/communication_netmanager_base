@@ -224,14 +224,15 @@ bool NetPolicyDBClone::FdClone(UniqueFd &fd)
         NETMGR_LOG_E("OnRestore open file fail.");
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(destFd, NETMANAGER_FDSAN_TAG);
     ssize_t sentSize = sendfile(destFd, fd.Get(), nullptr, statBuf.st_size);
     if (sentSize < 0 || sentSize != statBuf.st_size) {
         NETMGR_LOG_E("OnRestore fd sendfile(size: %{public}d, sent: %{public}zd) to destFd fail.",
             static_cast<int>(statBuf.st_size), sentSize);
-        close(destFd);
+        NETMANAGER_FDSAN_CLOSE(destFd, NETMANAGER_FDSAN_TAG);
         return false;
     }
-    close(destFd);
+    NETMANAGER_FDSAN_CLOSE(destFd, NETMANAGER_FDSAN_TAG);
     return true;
 }
 

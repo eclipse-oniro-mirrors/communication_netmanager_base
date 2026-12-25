@@ -224,15 +224,16 @@ bool WriteToFile(const char *fileName, const char *value)
         NETNATIVE_LOGE("failed to open file: %{public}s", strerror(errno));
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
 
     const ssize_t len = strlen(value);
     if (write(fd, value, len) != len) {
         NETNATIVE_LOGE("faield to write %{public}s: %{public}s", value, strerror(errno));
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return false;
     }
 
-    close(fd);
+    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     return true;
 }
 

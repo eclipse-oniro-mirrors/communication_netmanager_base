@@ -100,15 +100,16 @@ int InterfaceManager::GetMtu(const char *interfaceName)
         NETNATIVE_LOGE("GetMtu open fail %{public}d", errno);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
 
     char originMtuValue[MAX_MTU_LEN] = {0};
     int nread = read(fd, originMtuValue, (sizeof(char) * (MAX_MTU_LEN - 1)));
     if (nread == -1 || nread == 0) {
         NETNATIVE_LOGE("GetMtu read fail %{public}d", errno);
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
-    close(fd);
+    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
 
     originMtuValue[nread] = '\0';
     while (nread > 0 && (originMtuValue[nread - 1] == '\n' || originMtuValue[nread - 1] == '\r')) {
@@ -135,14 +136,15 @@ int InterfaceManager::SetMtu(const char *interfaceName, const char *mtuValue)
         NETNATIVE_LOGE("SetMtu socket fail %{public}d", errno);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(sockfd, NETMANAGER_FDSAN_TAG);
 
     struct ifreq ifr;
     if (memset_s(&ifr, sizeof(ifr), 0, sizeof(ifr)) != EOK) {
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     if (strncpy_s(ifr.ifr_name, IFNAMSIZ, interfaceName, strlen(interfaceName)) != EOK) {
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
 
@@ -151,11 +153,11 @@ int InterfaceManager::SetMtu(const char *interfaceName, const char *mtuValue)
 
     if (ioctl(sockfd, SIOCSIFMTU, &ifr) < 0) {
         NETNATIVE_LOGE("SetMtu ioctl fail %{public}d", errno);
-        close(sockfd);
+        NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
 
-    close(sockfd);
+    NETMANAGER_FDSAN_CLOSE(sockfd, NETMANAGER_FDSAN_TAG);
     return 0;
 }
 
@@ -350,6 +352,7 @@ InterfaceConfigurationParcel InterfaceManager::GetIfaceConfig(const std::string 
         return ifaceConfig;
     }
     // LCOV_EXCL_STOP
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
     struct ifreq ifr = {};
     auto ret = strncpy_s(ifr.ifr_name, IFNAMSIZ, ifName.c_str(), ifName.length());
     if (ret != 0) {
@@ -377,7 +380,7 @@ InterfaceConfigurationParcel InterfaceManager::GetIfaceConfig(const std::string 
     if (ioctl(fd, SIOCGIFHWADDR, &ifr) != -1) {
         ifaceConfig.hwAddr = HwAddrToStr(ifr.ifr_hwaddr.sa_data);
     }
-    close(fd);
+    NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     return ifaceConfig;
 }
 
@@ -398,11 +401,12 @@ int InterfaceManager::SetIfaceConfig(const nmd::InterfaceConfigurationParcel &if
         NETNATIVE_LOGE("ifaceConfig socket error, errno[%{public}d]", errno);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
     if (ioctl(fd, SIOCGIFFLAGS, &ifr) == -1) {
         char errmsg[INTERFACE_ERR_MAX_LEN] = {0};
         strerror_r(errno, errmsg, INTERFACE_ERR_MAX_LEN);
         NETNATIVE_LOGE("fail to set interface config. strerror[%{public}s]", errmsg);
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     short flags = ifr.ifr_flags;
@@ -417,7 +421,7 @@ int InterfaceManager::SetIfaceConfig(const nmd::InterfaceConfigurationParcel &if
         ifr.ifr_flags = (short)((uint16_t)ifr.ifr_flags & (~IFF_UP));
     }
     if (ifr.ifr_flags == flags) {
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return 1;
     }
     uint32_t retry = 0;
@@ -460,12 +464,13 @@ int InterfaceManager::SetIpAddress(const std::string &ifaceName, const std::stri
         return -1;
     }
     // LCOV_EXCL_STOP
+    NETMANAGER_FDSAN_EXCHANGE(inetSocket, NETMANAGER_FDSAN_TAG);
     if (ioctl(inetSocket, SIOCSIFADDR, &ifr) < 0) {
         NETNATIVE_LOGE("set ip address ioctl SIOCSIFADDR error: %{public}s", strerror(errno));
-        close(inetSocket);
+        NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
-    close(inetSocket);
+    NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
     return 0;
 }
 
@@ -491,14 +496,15 @@ int InterfaceManager::SetIffUp(const std::string &ifaceName)
         return -1;
     }
     // LCOV_EXCL_STOP
+    NETMANAGER_FDSAN_EXCHANGE(inetSocket, NETMANAGER_FDSAN_TAG);
     if (ioctl(inetSocket, SIOCSIFFLAGS, &ifr) < 0) {
         char errmsg[INTERFACE_ERR_MAX_LEN] = {0};
         strerror_r(errno, errmsg, INTERFACE_ERR_MAX_LEN);
         NETNATIVE_LOGE("set iface up ioctl SIOCSIFFLAGS error: %{public}s", errmsg);
-        close(inetSocket);
+        NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
-    close(inetSocket);
+    NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
     return 0;
 }
 
@@ -519,15 +525,16 @@ int32_t InterfaceManager::AddStaticArp(const std::string &ipAddr, const std::str
         NETNATIVE_LOGE("AddStaticArp socket fail %{public}d", errno);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
+    NETMANAGER_FDSAN_EXCHANGE(inetSocket, NETMANAGER_FDSAN_TAG);
     if (ioctl(inetSocket, SIOCSARP, &req) < 0) {
         char errmsg[INTERFACE_ERR_MAX_LEN] = {0};
         strerror_r(errno, errmsg, INTERFACE_ERR_MAX_LEN);
         NETNATIVE_LOGE("AddStaticArp ioctl SIOCSARP error: %{public}s", errmsg);
-        close(inetSocket);
+        NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
     // LCOV_EXCL_STOP
-    close(inetSocket);
+    NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
     return NETMANAGER_SUCCESS;
 }
 
@@ -548,15 +555,16 @@ int32_t InterfaceManager::DelStaticArp(const std::string &ipAddr, const std::str
         NETNATIVE_LOGE("DelStaticArp socket fail %{public}d", errno);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
+    NETMANAGER_FDSAN_EXCHANGE(inetSocket, NETMANAGER_FDSAN_TAG);
     if (ioctl(inetSocket, SIOCDARP, &req) < 0) {
         char errmsg[INTERFACE_ERR_MAX_LEN] = {0};
         strerror_r(errno, errmsg, INTERFACE_ERR_MAX_LEN);
         NETNATIVE_LOGE("DelStaticArp ioctl SIOCDARP error: %{public}s", errmsg);
-        close(inetSocket);
+        NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
     // LCOV_EXCL_STOP
-    close(inetSocket);
+    NETMANAGER_FDSAN_CLOSE(inetSocket, NETMANAGER_FDSAN_TAG);
     return NETMANAGER_SUCCESS;
 }
 

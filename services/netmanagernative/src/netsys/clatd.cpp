@@ -53,12 +53,13 @@ Clatd::Clatd(int tunFd, int readSock6, int writeSock6, const std::string &v6Ifac
     if (stopFd_ < 0) {
         return;
     }
+    NETMANAGER_FDSAN_EXCHANGE(stopFd_, NETMANAGER_FDSAN_TAG);
     tunIface_ = std::string(CLAT_PREFIX) + v6Iface;
     if (inet_pton(AF_INET6, v6AddrStr.c_str(), &v6Addr_) != 1 ||
         inet_pton(AF_INET, v4AddrStr.c_str(), &v4Addr_.s_addr) != 1 ||
         inet_pton(AF_INET6, prefixAddrStr.c_str(), &prefixAddr_) != 1) {
         NETNATIVE_LOGE("inet_pton failed");
-        close(stopFd_);
+        NETMANAGER_FDSAN_CLOSE(stopFd_, NETMANAGER_FDSAN_TAG);
         stopFd_ = -1;
         return;
     }
@@ -68,7 +69,9 @@ Clatd::Clatd(int tunFd, int readSock6, int writeSock6, const std::string &v6Ifac
 
 Clatd::~Clatd()
 {
-    close(stopFd_);
+    if (stopFd_ >= 0) {
+        NETMANAGER_FDSAN_CLOSE(stopFd_, NETMANAGER_FDSAN_TAG);
+    }
 }
 
 // LCOV_EXCL_START

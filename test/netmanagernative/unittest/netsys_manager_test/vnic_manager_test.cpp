@@ -23,6 +23,9 @@
 #include "net_manager_constants.h"
 #include "netnative_log_wrapper.h"
 #include "vnic_manager.h"
+#include "netmanager_base_log.h"
+#include <sys/eventfd.h>
+#include <sys/socket.h>
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -162,13 +165,22 @@ HWTEST_F(VnicManagerTest, CreateVnicUidInvalid001, TestSize.Level1)
 HWTEST_F(VnicManagerTest, DestroyVnicInterface001, TestSize.Level1)
 {
     VnicManager vnicmanager;
-    vnicmanager.net4Sock_ = 0;
-    vnicmanager.net6Sock_ = 0;
-    vnicmanager.tunFd_ = 0;
+    int fd4 = socket(AF_INET, SOCK_STREAM, 0);
+    int fd6 = socket(AF_INET6, SOCK_STREAM, 0);
+    int tunFd = eventfd(0, 0);
+    ASSERT_GE(fd4, 0);
+    ASSERT_GE(fd6, 0);
+    ASSERT_GE(tunFd, 0);
+    NETMANAGER_FDSAN_EXCHANGE(fd4, NETMANAGER_FDSAN_TAG);
+    NETMANAGER_FDSAN_EXCHANGE(fd6, NETMANAGER_FDSAN_TAG);
+    NETMANAGER_FDSAN_EXCHANGE(tunFd, NETMANAGER_FDSAN_TAG);
+    vnicmanager.net4Sock_ = fd4;
+    vnicmanager.net6Sock_ = fd6;
+    vnicmanager.tunFd_ = tunFd;
     vnicmanager.DestroyVnicInterface();
-    EXPECT_GE(vnicmanager.net4Sock_, -1);
-    EXPECT_GE(vnicmanager.net6Sock_, -1);
-    EXPECT_GE(vnicmanager.tunFd_, -1);
+    EXPECT_EQ(vnicmanager.net4Sock_, -1);
+    EXPECT_EQ(vnicmanager.net6Sock_, -1);
+    EXPECT_EQ(vnicmanager.tunFd_, -1);
 }
 
 HWTEST_F(VnicManagerTest, SetVnicMtu002, TestSize.Level1)

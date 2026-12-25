@@ -31,6 +31,7 @@
 #include "vpn_manager.h"
 #include "netlink_msg.h"
 #include "netlink_socket.h"
+#include "netmanager_base_log.h"
 
 namespace OHOS {
 namespace NetManagerStandard {
@@ -348,6 +349,7 @@ HWTEST_F(VpnManagerTest, VpnFdListenLifecycle001, TestSize.Level1)
     VpnManager &instance = *holder;
     int fds[2] = {-1, -1};
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    NETMANAGER_FDSAN_EXCHANGE(fds[0], NETMANAGER_FDSAN_TAG);
     int32_t stopFd = -1;
     {
         std::lock_guard<std::mutex> lock(instance.listenMutex_);
@@ -357,6 +359,7 @@ HWTEST_F(VpnManagerTest, VpnFdListenLifecycle001, TestSize.Level1)
         instance.listeningFlag_ = true;
         instance.stopFd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         ASSERT_GE(instance.stopFd_, 0);
+        NETMANAGER_FDSAN_EXCHANGE(instance.stopFd_, NETMANAGER_FDSAN_TAG);
         stopFd = instance.stopFd_;
     }
 

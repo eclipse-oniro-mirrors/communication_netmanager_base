@@ -257,10 +257,11 @@ int32_t NetProbe::QueryProbeResult(std::string &dest, int32_t duration, NetConn_
 
     int32_t fd = socket(ai->ai_family, SOCK_DGRAM, (ai->ai_family == AF_INET) ? IPPROTO_ICMP : IPPROTO_ICMPV6);
     if (fd >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
         InitialProbeResult(result);
 
         rc = DoPing(fd, ai, static_cast<uint32_t>(duration), result);
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
     } else {
         (void)ResetToFullLoss(result, duration);
     }

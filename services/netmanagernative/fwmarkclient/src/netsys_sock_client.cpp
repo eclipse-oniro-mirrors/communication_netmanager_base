@@ -62,7 +62,7 @@ int HookSocket(int (*fn)(int, int, int), int domain, int type, int protocol)
             NETNATIVE_LOGE("BindSocket [%{public}d] to netid [%{public}d] failed",
                 fd, g_netIdForApp.load(std::memory_order_relaxed));
 // LCOV_EXCL_START
-            close(fd);
+            NETMANAGER_FDSAN_CLOSE(fd, 0);
 // LCOV_EXCL_STOP
             return -1;
         }

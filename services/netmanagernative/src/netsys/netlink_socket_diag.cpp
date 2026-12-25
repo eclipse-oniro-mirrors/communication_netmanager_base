@@ -83,15 +83,17 @@ bool NetLinkSocketDiag::CreateNetlinkSocket()
         NETNATIVE_LOGE("Create netlink socket for dump failed, error[%{public}d]: %{public}s", errno, strerror(errno));
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(dumpSock_, NETMANAGER_FDSAN_TAG);
 
     destroySock_ = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_INET_DIAG);
     if (destroySock_ < 0) {
         NETNATIVE_LOGE("Create netlink socket for destroy failed, error[%{public}d]: %{public}s", errno,
                        strerror(errno));
-        close(dumpSock_);
+        NETMANAGER_FDSAN_CLOSE(dumpSock_, NETMANAGER_FDSAN_TAG);
         dumpSock_ = -1;
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(destroySock_, NETMANAGER_FDSAN_TAG);
 
     sockaddr_nl nl = {.nl_family = AF_NETLINK};
     // LCOV_EXCL_START
@@ -109,13 +111,13 @@ void NetLinkSocketDiag::CloseNetlinkSocket()
 {
     // avoid double close
     if (dumpSock_ >= 0) {
-        close(dumpSock_);
+        NETMANAGER_FDSAN_CLOSE(dumpSock_, NETMANAGER_FDSAN_TAG);
     }
     if (destroySock_ >= 0) {
-        close(destroySock_);
+        NETMANAGER_FDSAN_CLOSE(destroySock_, NETMANAGER_FDSAN_TAG);
     }
     if (queryUidSock_ >= 0) {
-        close(queryUidSock_);
+        NETMANAGER_FDSAN_CLOSE(queryUidSock_, NETMANAGER_FDSAN_TAG);
     }
     dumpSock_ = -1;
     destroySock_ = -1;
@@ -766,6 +768,7 @@ bool NetLinkSocketDiag::CreateNetlinkSocketForQueryUid()
                        strerror(errno));
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(queryUidSock_, NETMANAGER_FDSAN_TAG);
 
     sockaddr_nl nl = {.nl_family = AF_NETLINK};
     if (connect(queryUidSock_, reinterpret_cast<sockaddr *>(&nl), sizeof(nl)) < 0) {

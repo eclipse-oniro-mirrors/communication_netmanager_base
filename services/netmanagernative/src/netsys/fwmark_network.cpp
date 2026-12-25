@@ -92,7 +92,7 @@ void CloseSocket(int32_t *socket, int32_t ret, int32_t errorCode)
             NETNATIVE_LOG_D("NO_ERROR_CODE CloseSocket socket:%{public}d, ret:%{public}d", *socket, ret);
             break;
     }
-    close(*socket);
+    NETMANAGER_FDSAN_CLOSE(*socket, NETMANAGER_FDSAN_TAG);
     *socket = -1;
 }
 
@@ -196,6 +196,8 @@ void RunForClientFd(int32_t clientSockfd)
         CloseSocket(&clientSockfd, ret, ERROR_CODE_SOCKETFD_INVALID);
         return;
     }
+    // The fd received via SCM_RIGHTS carries no fdsan tag in this process, tag it before any CloseSocket.
+    NETMANAGER_FDSAN_EXCHANGE(socketFd, NETMANAGER_FDSAN_TAG);
 
     int32_t ownerRet = CheckSocketOwnership(socketFd, cred.uid);
     // LCOV_EXCL_START
@@ -224,22 +226,26 @@ void RunForClientFd(int32_t clientSockfd)
 void StartListener()
 {
     int32_t serverSockfd = GetControlSocket("fwmarkd");
+    if (serverSockfd < 0) {
+        return;
+    }
+    NETMANAGER_FDSAN_EXCHANGE(serverSockfd, NETMANAGER_FDSAN_TAG);
 
     int32_t result = listen(serverSockfd, MAX_CONCURRENT_CONNECTION_REQUESTS);
     if (result < 0) {
         NETNATIVE_LOGE("FwmarkNetwork: listen failed result %{public}d, errno: %{public}d", result, errno);
-        close(serverSockfd);
+        NETMANAGER_FDSAN_CLOSE(serverSockfd, NETMANAGER_FDSAN_TAG);
         serverSockfd = -1;
         return;
     }
     if (!FwmarkTool::MakeNonBlock(serverSockfd)) {
-        close(serverSockfd);
+        NETMANAGER_FDSAN_CLOSE(serverSockfd, NETMANAGER_FDSAN_TAG);
         serverSockfd = -1;
         return;
     }
     FwmarkTool::FwmarkEpollServer server(serverSockfd, RunForClientFd);
     server.Run();
-    close(serverSockfd);
+    NETMANAGER_FDSAN_CLOSE(serverSockfd, NETMANAGER_FDSAN_TAG);
     serverSockfd = -1;
 }
 

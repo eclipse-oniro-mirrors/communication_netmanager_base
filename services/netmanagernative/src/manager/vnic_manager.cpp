@@ -56,6 +56,9 @@ std::atomic_int& VnicManager::GetNetSock(bool ipv4)
         // LCOV_EXCL_START
         if (net4Sock_ < 0) {
             net4Sock_ = socket(AF_INET, SOCK_DGRAM, 0);
+            if (net4Sock_ >= 0) {
+                NETMANAGER_FDSAN_EXCHANGE(net4Sock_, NETMANAGER_FDSAN_TAG);
+            }
         }
         // LCOV_EXCL_STOP
         return net4Sock_;
@@ -63,6 +66,9 @@ std::atomic_int& VnicManager::GetNetSock(bool ipv4)
         // LCOV_EXCL_START
         if (net6Sock_ < 0) {
             net6Sock_ = socket(AF_INET6, SOCK_DGRAM, 0);
+            if (net6Sock_ >= 0) {
+                NETMANAGER_FDSAN_EXCHANGE(net6Sock_, NETMANAGER_FDSAN_TAG);
+            }
         }
         // LCOV_EXCL_STOP
         return net6Sock_;
@@ -88,10 +94,11 @@ int32_t VnicManager::CreateVnicInterface()
         NETNATIVE_LOGE("open virtual device failed: %{public}d", errno);
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(tunfd, NETMANAGER_FDSAN_TAG);
 
     ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
     if (ioctl(tunfd, TUNSETIFF, &ifr) < 0) {
-        close(tunfd);
+        NETMANAGER_FDSAN_CLOSE(tunfd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGE("tun set iff error: %{public}d", errno);
         return NETMANAGER_ERROR;
     }
@@ -99,14 +106,18 @@ int32_t VnicManager::CreateVnicInterface()
     net4Sock_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (net4Sock_ < 0) {
         NETNATIVE_LOGE("create SOCK_DGRAM ipv4 failed: %{public}d", errno);
+    } else {
+        NETMANAGER_FDSAN_EXCHANGE(net4Sock_, NETMANAGER_FDSAN_TAG);
     }
     net6Sock_ = socket(AF_INET6, SOCK_DGRAM, 0);
     if (net6Sock_ < 0) {
         NETNATIVE_LOGE("create SOCK_DGRAM ipv6 failed: %{public}d", errno);
+    } else {
+        NETMANAGER_FDSAN_EXCHANGE(net6Sock_, NETMANAGER_FDSAN_TAG);
     }
 
     if (net4Sock_ < 0 && net6Sock_ < 0) {
-        close(tunfd);
+        NETMANAGER_FDSAN_CLOSE(tunfd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGE("create SOCK_DGRAM ip failed");
         DestroyVnicInterface();
         return NETMANAGER_ERROR;
@@ -126,15 +137,15 @@ void VnicManager::DestroyVnicInterface()
 {
     SetVnicDown();
     if (net4Sock_ >= 0) {
-        close(net4Sock_);
+        NETMANAGER_FDSAN_CLOSE(net4Sock_, NETMANAGER_FDSAN_TAG);
         net4Sock_ = -1;
     }
     if (net6Sock_ >= 0) {
-        close(net6Sock_);
+        NETMANAGER_FDSAN_CLOSE(net6Sock_, NETMANAGER_FDSAN_TAG);
         net6Sock_ = -1;
     }
     if (tunFd_ >= 0) {
-        close(tunFd_);
+        NETMANAGER_FDSAN_CLOSE(tunFd_, NETMANAGER_FDSAN_TAG);
         tunFd_ = -1;
     }
 }

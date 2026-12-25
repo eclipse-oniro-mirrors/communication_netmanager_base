@@ -1097,14 +1097,15 @@ private:
                     NETNATIVE_LOGE("open CGROUP_DIR failed: errno = %{public}d", errno);
                     return false;
                 }
+                NETMANAGER_FDSAN_EXCHANGE(cgroupFd, NETMANAGER_FDSAN_TAG);
 
                 if (SysBpfObjAttach(prog.attachType, progFd, cgroupFd) < NETSYS_SUCCESS) {
                     NETNATIVE_LOGE("attach %{public}s failed: errno = %{public}d", progName.c_str(), errno);
-                    close(cgroupFd);
+                    NETMANAGER_FDSAN_CLOSE(cgroupFd, NETMANAGER_FDSAN_TAG);
                     return false;
                 }
 
-                close(cgroupFd);
+                NETMANAGER_FDSAN_CLOSE(cgroupFd, NETMANAGER_FDSAN_TAG);
                 return true;
             }
         }
@@ -1127,20 +1128,21 @@ private:
                     NETNATIVE_LOGE("open CGROUP_DIR failed: errno = %{public}d", errno);
                     return;
                 }
+                NETMANAGER_FDSAN_EXCHANGE(cgroupFd, NETMANAGER_FDSAN_TAG);
 
                 auto progFd = SysBpfObjGet(progPinLocation, 0);
                 if (progFd < NETSYS_SUCCESS) {
-                    close(cgroupFd);
+                    NETMANAGER_FDSAN_CLOSE(cgroupFd, NETMANAGER_FDSAN_TAG);
                     return;
                 }
 
                 if (SysBpfObjDetach(prog.attachType, progFd, cgroupFd) < NETSYS_SUCCESS) {
                     NETNATIVE_LOGE("detach %{public}s failed: errno = %{public}d", progName.c_str(), errno);
-                    close(cgroupFd);
+                    NETMANAGER_FDSAN_CLOSE(cgroupFd, NETMANAGER_FDSAN_TAG);
                     return;
                 }
 
-                close(cgroupFd);
+                NETMANAGER_FDSAN_CLOSE(cgroupFd, NETMANAGER_FDSAN_TAG);
                 return;
             }
         }
@@ -1165,6 +1167,7 @@ private:
             NETNATIVE_LOGE("Failed to load bpf prog, error = %{public}d", errno);
             return false;
         }
+        NETMANAGER_FDSAN_EXCHANGE(progFd, NETMANAGER_FDSAN_TAG);
 
         std::string progPinLocation = std::string(PROGS_DIR) + "/" + progName;
         if (access(progPinLocation.c_str(), F_OK) == 0) {
@@ -1172,7 +1175,7 @@ private:
         } else {
             if (SysBpfObjPin(progFd, progPinLocation) < NETSYS_SUCCESS) {
                 NETNATIVE_LOGE("Failed to pin prog: %{public}s, errno = %{public}d", progPinLocation.c_str(), errno);
-                close(progFd);
+                NETMANAGER_FDSAN_CLOSE(progFd, NETMANAGER_FDSAN_TAG);
                 return false;
             }
         }
@@ -1181,20 +1184,20 @@ private:
         if (progType == BPF_PROG_TYPE_SOCKET_FILTER) {
             if (g_sockFd < 0) {
                 NETNATIVE_LOGE("create socket failed, %{public}d, err: %{public}d", g_sockFd, errno);
-                close(progFd);
+                NETMANAGER_FDSAN_CLOSE(progFd, NETMANAGER_FDSAN_TAG);
                 /* return true to ignore this prog */
                 return true;
             }
             if (setsockopt(g_sockFd, SOL_SOCKET, SO_ATTACH_BPF, &progFd, sizeof(progFd)) < 0) {
                 NETNATIVE_LOGE("attach socket failed, err: %{public}d", errno);
-                close(g_sockFd);
+                NETMANAGER_FDSAN_CLOSE(g_sockFd, NETMANAGER_FDSAN_TAG);
                 g_sockFd = -1;
             }
-            close(progFd);
+            NETMANAGER_FDSAN_CLOSE(progFd, NETMANAGER_FDSAN_TAG);
             return true;
         } else {
             auto ret = DoAttach(progFd, progName);
-            close(progFd);
+            NETMANAGER_FDSAN_CLOSE(progFd, NETMANAGER_FDSAN_TAG);
             return ret;
         }
     }
@@ -1248,7 +1251,7 @@ private:
     bool UnloadProgs()
     {
         if (g_sockFd > 0) {
-            close(g_sockFd);
+            NETMANAGER_FDSAN_CLOSE(g_sockFd, NETMANAGER_FDSAN_TAG);
             g_sockFd = -1;
         }
         return std::all_of(elfIo_.sections.begin(), elfIo_.sections.end(), [this](const auto &section) -> bool {
@@ -1271,9 +1274,12 @@ private:
     bool LoadProgs()
     {
         if (g_sockFd > 0) {
-            close(g_sockFd);
+            NETMANAGER_FDSAN_CLOSE(g_sockFd, NETMANAGER_FDSAN_TAG);
         }
         g_sockFd = socket(PF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+        if (g_sockFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(g_sockFd, NETMANAGER_FDSAN_TAG);
+        }
         /* elfIo_.sections preserves the ELF section order, so the progs are
          * loaded (and attached through LoadProg -> DoAttach) exactly in the
          * order the BPF build laid them out: the *_dns gate programs land

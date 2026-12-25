@@ -95,10 +95,11 @@ int32_t SendNetlinkMsgToKernel(struct nlmsghdr *msg, uint32_t table, bool needAc
         NETNATIVE_LOGE("[NetlinkSocket] create socket failed: %{public}d", errno);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(kernelSocket, NETMANAGER_FDSAN_TAG);
     ssize_t msgState = SendMsgToKernel(msg, kernelSocket);
     if (msgState <= 0) {
         NETNATIVE_LOGE("[NetlinkSocket] send msg failed");
-        close(kernelSocket);
+        NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     if ((msg->nlmsg_flags & NLM_F_DUMP) || needAck) {
@@ -107,7 +108,7 @@ int32_t SendNetlinkMsgToKernel(struct nlmsghdr *msg, uint32_t table, bool needAc
     if (msgState != 0) {
         NETNATIVE_LOGE("netlink read socket[%{public}d] failed, msgState=%{public}zd", kernelSocket, msgState);
     }
-    close(kernelSocket);
+    NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
     return static_cast<int32_t>(msgState);
 }
 
@@ -213,6 +214,7 @@ int32_t SendNetlinkMsgsToKernel(std::vector<NetlinkMsg> &msgs)
         NETNATIVE_LOGE("[SendNetlinkMsgsToKernel] create socket failed: %{public}d", errno);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(kernelSocket, NETMANAGER_FDSAN_TAG);
     std::vector<struct iovec> ioVector;
     ioVector.reserve(msgs.size());
     for (auto &nl : msgs) {
@@ -240,15 +242,15 @@ int32_t SendNetlinkMsgsToKernel(std::vector<NetlinkMsg> &msgs)
     NETNATIVE_LOG_D("[NetlinkSocket] msgState is %{public}zd", msgState);
     if (msgState == -1) {
         NETNATIVE_LOGE("[NetlinkSocket] msg can not be null ");
-        close(kernelSocket);
+        NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
         return -1;
     } else if (msgState == 0) {
         NETNATIVE_LOGE("[NetlinkSocket] 0 bytes send.");
-        close(kernelSocket);
+        NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
 
-    close(kernelSocket);
+    NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
     return msgState;
 }
 
@@ -472,10 +474,11 @@ int32_t ReceiveMsgFromKernel(struct nlmsghdr *msg, uint32_t table, void* rcvMsg)
         NETNATIVE_LOGE("[NetlinkSocket] create socket failed: %{public}d", errno);
         return -1;
     }
+    NETMANAGER_FDSAN_EXCHANGE(kernelSocket, NETMANAGER_FDSAN_TAG);
     ssize_t msgState = SendMsgToKernel(msg, kernelSocket);
     if (msgState <= 0) {
         NETNATIVE_LOGE("[NetlinkSocket] send msg failed");
-        close(kernelSocket);
+        NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
         return -1;
     }
     if (msg->nlmsg_flags & NLM_F_DUMP) {
@@ -485,7 +488,7 @@ int32_t ReceiveMsgFromKernel(struct nlmsghdr *msg, uint32_t table, void* rcvMsg)
         NETNATIVE_LOGE("ReceiveMsgFromKernel netlink read socket[%{public}d] failed, msgState=%{public}zd",
             kernelSocket, msgState);
     }
-    close(kernelSocket);
+    NETMANAGER_FDSAN_CLOSE(kernelSocket, NETMANAGER_FDSAN_TAG);
     return static_cast<int32_t>(msgState);
 }
 

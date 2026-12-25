@@ -54,6 +54,7 @@ bool IsIpv4AddressFree(const in_addr_t v4Addr)
     if (s == -1) {
         return false;
     }
+    NETMANAGER_FDSAN_EXCHANGE(s, NETMANAGER_FDSAN_TAG);
 
     // check if the address is available by trying to connect to it
     sockaddr_in sin = {
@@ -66,7 +67,7 @@ bool IsIpv4AddressFree(const in_addr_t v4Addr)
                        !getsockname(s, reinterpret_cast<sockaddr *>(&sin), &len) &&
                        len == static_cast<socklen_t>(sizeof(sin)) && sin.sin_addr.s_addr == v4Addr;
 
-    close(s);
+    NETMANAGER_FDSAN_CLOSE(s, NETMANAGER_FDSAN_TAG);
     // LCOV_EXCL_START
     if (!inuse) {
         g_tunV4AddrInUse.emplace_back(v4Addr);
@@ -185,11 +186,12 @@ int32_t GetSuitableIpv6Address(const std::string &v6IfaceStr, const in_addr v4Ad
     int s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (s == -1)
         return NETMANAGER_ERR_OPERATION_FAILED;
+    NETMANAGER_FDSAN_EXCHANGE(s, NETMANAGER_FDSAN_TAG);
 
     if (setsockopt(s, SOL_SOCKET, SO_MARK, &mark, sizeof(mark))) {
         auto err = errno;
         NETNATIVE_LOGW("setsockopt(SOL_SOCKET, SO_MARK) failed: %{public}s", strerror(err));
-        close(s);
+        NETMANAGER_FDSAN_CLOSE(s, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
@@ -197,7 +199,7 @@ int32_t GetSuitableIpv6Address(const std::string &v6IfaceStr, const in_addr v4Ad
         auto err = errno;
         NETNATIVE_LOGW("setsockopt(SOL_SOCKET, SO_BINDTODEVICE, '%{public}s') failed: %{public}s", v6IfaceStr.c_str(),
                        strerror(err));
-        close(s);
+        NETMANAGER_FDSAN_CLOSE(s, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
@@ -205,20 +207,20 @@ int32_t GetSuitableIpv6Address(const std::string &v6IfaceStr, const in_addr v4Ad
     sin6.sin6_family = AF_INET6;
     sin6.sin6_addr = nat64Prefix;
     if (connect(s, reinterpret_cast<sockaddr *>(&sin6), sizeof(sin6))) {
-        close(s);
+        NETMANAGER_FDSAN_CLOSE(s, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
     socklen_t len = sizeof(sin6);
     if (getsockname(s, reinterpret_cast<sockaddr *>(&sin6), &len)) {
-        close(s);
+        NETMANAGER_FDSAN_CLOSE(s, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
     v6Addr = sin6.sin6_addr;
 
     MakeChecksumNeutral(v6Addr, v4Addr, nat64Prefix);
-    close(s);
+    NETMANAGER_FDSAN_CLOSE(s, NETMANAGER_FDSAN_TAG);
 
     return 0;
 }
@@ -273,16 +275,17 @@ int32_t CreateTunInterface(const std::string &tunIface, int &fd)
         NETNATIVE_LOGW("open tun device failed, errno: %{public}d", errno);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
+    NETMANAGER_FDSAN_EXCHANGE(fd, NETMANAGER_FDSAN_TAG);
 
     struct ifreq ifr = {};
     ifr.ifr_flags = static_cast<short>(IFF_TUN | IFF_TUN_EXCL);
 
     if (strncpy_s(ifr.ifr_name, IFNAMSIZ, tunIface.c_str(), tunIface.length()) != EOK) {
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
     if (ioctl(fd, TUNSETIFF, &ifr, sizeof(ifr))) {
-        close(fd);
+        NETMANAGER_FDSAN_CLOSE(fd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGW("ioctl(TUNSETIFF) failed");
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
@@ -297,17 +300,18 @@ int32_t OpenPacketSocket(int &readSock6)
         NETNATIVE_LOGW("packet socket failed");
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
+    NETMANAGER_FDSAN_EXCHANGE(readSock6, NETMANAGER_FDSAN_TAG);
     const int on = 1;
 
     if (setsockopt(readSock6, SOL_PACKET, PACKET_AUXDATA, &on, sizeof(on))) {
         NETNATIVE_LOGW("packet socket auxdata enablement failed");
-        close(readSock6);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
     if (setsockopt(readSock6, SOL_PACKET, PACKET_VNET_HDR, &on, sizeof(on))) {
         NETNATIVE_LOGW("packet socket vnet_hdr enablement failed");
-        close(readSock6);
+        NETMANAGER_FDSAN_CLOSE(readSock6, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
     return NETMANAGER_SUCCESS;
@@ -320,10 +324,11 @@ int32_t OpenRawSocket6(const uint32_t mark, int &writeSock6)
         NETNATIVE_LOGW("raw socket failed");
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
+    NETMANAGER_FDSAN_EXCHANGE(writeSock6, NETMANAGER_FDSAN_TAG);
 
     if (setsockopt(writeSock6, SOL_SOCKET, SO_MARK, &mark, sizeof(mark)) < 0) {
         NETNATIVE_LOGW("could not set mark on raw socket");
-        close(writeSock6);
+        NETMANAGER_FDSAN_CLOSE(writeSock6, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERR_OPERATION_FAILED;
     }
 
@@ -431,18 +436,19 @@ int32_t SetTunInterfaceAddress(const std::string &ifName, const std::string &tun
         return NETMANAGER_ERROR;
     }
     // LCOV_EXCL_STOP
+    NETMANAGER_FDSAN_EXCHANGE(socketfd, NETMANAGER_FDSAN_TAG);
     auto sin = reinterpret_cast<sockaddr_in *>(&ifr.ifr_addr);
     sin->sin_family = AF_INET;
     sin->sin_addr = ipv4Addr;
     if (ioctl(socketfd, SIOCSIFADDR, &ifr) < 0) {
         NETNATIVE_LOGE("ioctl set ipv4 address failed: %{public}d", errno);
-        close(socketfd);
+        NETMANAGER_FDSAN_CLOSE(socketfd, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
 
     if (prefix <= 0 || prefix > V4ADDR_BIT_LEN) {
         NETNATIVE_LOGE("prefix: %{public}d error", prefix);
-        close(socketfd);
+        NETMANAGER_FDSAN_CLOSE(socketfd, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
     in_addr_t mask = prefix ? (~0 << (V4ADDR_BIT_LEN - prefix)) : 0;
@@ -451,10 +457,10 @@ int32_t SetTunInterfaceAddress(const std::string &ifName, const std::string &tun
     sin->sin_addr.s_addr = htonl(mask);
     if (ioctl(socketfd, SIOCSIFNETMASK, &ifr) < 0) {
         NETNATIVE_LOGE("ioctl set ip mask failed: %{public}d", errno);
-        close(socketfd);
+        NETMANAGER_FDSAN_CLOSE(socketfd, NETMANAGER_FDSAN_TAG);
         return NETMANAGER_ERROR;
     }
-    close(socketfd);
+    NETMANAGER_FDSAN_CLOSE(socketfd, NETMANAGER_FDSAN_TAG);
     return NETMANAGER_SUCCESS;
 }
 

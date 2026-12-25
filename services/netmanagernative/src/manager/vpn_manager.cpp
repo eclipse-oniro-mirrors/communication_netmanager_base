@@ -72,10 +72,11 @@ int32_t VpnManager::CreateVpnInterface()
         DestroyVpnInterface();
         return NETMANAGER_ERROR;
     }
+    NETMANAGER_FDSAN_EXCHANGE(tunfd, NETMANAGER_FDSAN_TAG);
 
     ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
     if (ioctl(tunfd, TUNSETIFF, &ifr) < 0) {
-        close(tunfd);
+        NETMANAGER_FDSAN_CLOSE(tunfd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGE("tun set iff error: %{public}d", errno);
         return NETMANAGER_ERROR;
     }
@@ -83,13 +84,17 @@ int32_t VpnManager::CreateVpnInterface()
     net4Sock_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (net4Sock_ < 0) {
         NETNATIVE_LOGE("create SOCK_DGRAM ipv4 failed: %{public}d", errno);
+    } else {
+        NETMANAGER_FDSAN_EXCHANGE(net4Sock_, NETMANAGER_FDSAN_TAG);
     }
     net6Sock_ = socket(AF_INET6, SOCK_DGRAM, 0);
     if (net6Sock_ < 0) {
         NETNATIVE_LOGE("create SOCK_DGRAM ipv6 failed: %{public}d", errno);
+    } else {
+        NETMANAGER_FDSAN_EXCHANGE(net6Sock_, NETMANAGER_FDSAN_TAG);
     }
     if (net4Sock_ < 0 && net6Sock_ < 0) {
-        close(tunfd);
+        NETMANAGER_FDSAN_CLOSE(tunfd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGE("create SOCK_DGRAM ip failed");
         DestroyVpnInterface();
         return NETMANAGER_ERROR;
@@ -106,15 +111,15 @@ void VpnManager::DestroyVpnInterface()
 {
     SetVpnDown();
     if (net4Sock_ >= 0) {
-        close(net4Sock_);
+        NETMANAGER_FDSAN_CLOSE(net4Sock_, NETMANAGER_FDSAN_TAG);
         net4Sock_ = -1;
     }
     if (net6Sock_ >= 0) {
-        close(net6Sock_);
+        NETMANAGER_FDSAN_CLOSE(net6Sock_, NETMANAGER_FDSAN_TAG);
         net6Sock_ = -1;
     }
     if (tunFd_ >= 0) {
-        close(tunFd_);
+        NETMANAGER_FDSAN_CLOSE(tunFd_, NETMANAGER_FDSAN_TAG);
         tunFd_ = -1;
     }
 
@@ -328,7 +333,7 @@ void VpnManager::ResetVpnFdListenLocked()
 {
     listeningFlag_ = false;
     if (stopFd_ >= 0) {
-        close(stopFd_);
+        NETMANAGER_FDSAN_CLOSE(stopFd_, NETMANAGER_FDSAN_TAG);
         stopFd_ = -1;
     }
 }
@@ -346,6 +351,9 @@ void VpnManager::StartUnixSocketListen()
 {
     NETNATIVE_LOGI("StartUnixSocketListen...");
     int32_t serverfd = GetControlSocket("tunfd");
+    if (serverfd >= 0) {
+        NETMANAGER_FDSAN_EXCHANGE(serverfd, NETMANAGER_FDSAN_TAG);
+    }
     if (serverfd < 0) {
         NETNATIVE_LOGE("get control socket error: %{public}d", errno);
         std::lock_guard<std::mutex> lock(listenMutex_);
@@ -354,7 +362,7 @@ void VpnManager::StartUnixSocketListen()
     }
     // LCOV_EXCL_START
     if (listen(serverfd, MAX_UNIX_SOCKET_CLIENT) < 0) {
-        close(serverfd);
+        NETMANAGER_FDSAN_CLOSE(serverfd, NETMANAGER_FDSAN_TAG);
         NETNATIVE_LOGE("listen socket error: %{public}d", errno);
         std::lock_guard<std::mutex> lock(listenMutex_);
         ResetVpnFdListenLocked();
@@ -367,6 +375,7 @@ void VpnManager::StartUnixSocketListen()
         stopFd = stopFd_;
     }
     if (stopFd < 0) {
+        NETMANAGER_FDSAN_CLOSE(serverfd, NETMANAGER_FDSAN_TAG);
         return;
     }
 
@@ -397,6 +406,9 @@ void VpnManager::StartUnixSocketListen()
             continue;
         }
         int32_t clientFd = accept(serverfd, reinterpret_cast<sockaddr *>(&clientAddr), &len);
+        if (clientFd >= 0) {
+            NETMANAGER_FDSAN_EXCHANGE(clientFd, NETMANAGER_FDSAN_TAG);
+        }
         if (clientFd < 0) {
             if (errno == EINTR) {
                 continue;
@@ -409,12 +421,12 @@ void VpnManager::StartUnixSocketListen()
         int32_t peerUid = -1;
         if (!CommonUtils::IsTrustedVpnFdClient(clientFd, peerUid)) {
             NETNATIVE_LOGE("reject unauthorized tunfd client, peer uid: %{public}d", peerUid);
-            close(clientFd);
+            NETMANAGER_FDSAN_CLOSE(clientFd, NETMANAGER_FDSAN_TAG);
             continue;
         }
 
         SendVpnInterfaceFdToClient(clientFd, tunFd_.load());
-        close(clientFd);
+        NETMANAGER_FDSAN_CLOSE(clientFd, NETMANAGER_FDSAN_TAG);
     }
     // LCOV_EXCL_STOP
 }
@@ -433,8 +445,9 @@ void VpnManager::StartVpnInterfaceFdListen()
             NETNATIVE_LOGE("create eventfd error: %{public}d", errno);
             return;
         }
+        NETMANAGER_FDSAN_EXCHANGE(efd, NETMANAGER_FDSAN_TAG);
         if (stopFd_ >= 0) {
-            close(stopFd_);
+            NETMANAGER_FDSAN_CLOSE(stopFd_, NETMANAGER_FDSAN_TAG);
         }
         // LCOV_EXCL_STOP
         stopFd_ = efd;
